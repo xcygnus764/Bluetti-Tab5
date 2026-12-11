@@ -110,10 +110,12 @@ static bool liveUnit(int u) {
   return L.connected;
 }
 static int capFor(const char *model) {
-  if (strstr(model, "AORA300") || strstr(model, "ELITE")) return 3072;
+  // Rated capacities (Wh), matching the CoreS3 capDefaultFor table.
+  // Per-unit override available on the DEVICE screen.
+  if (strstr(model, "AORA300") || strstr(model, "ELITE")) return 3014;  // 3014.4 Wh
   if (strstr(model, "AC500")) return 5120;
   if (strstr(model, "AC180")) return 1152;
-  if (strstr(model, "AORA10")) return 1024;
+  if (strstr(model, "AORA10")) return 128;    // AORA 10: 128 Wh
   return 0;
 }
 
@@ -217,6 +219,20 @@ static void energyStep(int i, const bluetti_live_t &L, int cap) {
 static void energyClear(int i) {
   if (en[i].init) totalSave(i);  // flush lifetime totals on disconnect
   en[i].init = false;
+}
+// Recompute the remaining-energy meter from the current effective capacity and
+// live SOC. Called after the user edits (or clears to AUTO) a unit's capacity,
+// so the change shows immediately instead of waiting for the next SOC tick.
+static void energyResyncCap(int i) {
+  if (i < 0 || i >= BLUETTI_MAX_UNITS || !en[i].init) return;
+  bluetti_live_t L;
+  bluetti_ble_get_live(i, &L);
+  int cap = bluetti_ble_slot_cap_wh(i);
+  if (cap == 0) cap = capFor(L.model);  // 0 = AUTO: use the model default
+  if (cap > 0) {
+    en[i].remWh = cap * L.soc / 100.0f;
+    en[i].lastSoc = L.soc;
+  }
 }
 
 // ---- accessors for the web / Siri module (bluetti_web.cpp) ----
@@ -323,10 +339,7 @@ static void fmtW(char *b, size_t n, int w) {
     snprintf(b, n, "%d W", w);
 }
 static void fmtWh(char *b, size_t n, int wh) {
-  if (wh >= 1000 || wh <= -1000)
-    snprintf(b, n, "%.2f kWh", wh / 1000.0);
-  else
-    snprintf(b, n, "%d Wh", wh);
+  snprintf(b, n, "%d Wh", wh);  // main screen: always Wh (no kWh)
 }
 
 // ---- tiny widget helpers ----
@@ -661,7 +674,7 @@ static void showDashboard() {
   // tiles: col1 battery, col2 AC, col3 DC / row1 in-side, row2 out-side
   int ty1 = 180, ty2 = ty1 + th + 14;
   char acin[16], dcin[16], acout[16], dcout[16], rem[16], tmp[16];
-  snprintf(rem, sizeof(rem), "%.2f kWh", u.remainKWh);
+  snprintf(rem, sizeof(rem), "%d Wh", (int)(u.remainKWh * 1000.0f + 0.5f));
   snprintf(tmp, sizeof(tmp), "%d C", u.tempC);
   fmtW(acin, sizeof(acin), u.acInW);
   fmtW(dcin, sizeof(dcin), u.dcInW);
@@ -682,7 +695,7 @@ static void showDashboard() {
   char a[28], b[28];
   if (panelMode == 2) {
     // remaining energy + a finer % derived from the energy estimate
-    snprintf(a, sizeof(a), "%.2f kWh", u.remainKWh);
+    snprintf(a, sizeof(a), "%d Wh", (int)(u.remainKWh * 1000.0f + 0.5f));
     snprintf(b, sizeof(b), "%.1f %%", u.calcPct);
   } else if (panelMode == 3) {
     // CoreS3's battery view: pack voltage and cell-side power (V x A)
@@ -1856,9 +1869,22 @@ static void onReconnect(lv_event_t *) {
   showSlot();
 }
 static void onCapDelta(lv_event_t *e) {
-  int c = bluetti_ble_slot_cap_wh(g_slotEdit) + (int)(intptr_t)lv_event_get_user_data(e);
-  if (c < 0) c = 0;
+  int delta = (int)(intptr_t)lv_event_get_user_data(e);
+  int cur = bluetti_ble_slot_cap_wh(g_slotEdit);
+  if (cur == 0) {  // currently AUTO: start the manual override from the model default
+    char nm[24];
+    bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
+    cur = capFor(nm);
+  }
+  int c = cur + delta;
+  if (c < 0) c = 0;  // step below the floor -> back to 0 = AUTO
   bluetti_ble_slot_set_cap_wh(g_slotEdit, c);
+  energyResyncCap(g_slotEdit);  // re-sync the remaining meter to the new capacity
+  showSlot();
+}
+static void onCapAuto(lv_event_t *) {  // clear to 0 = AUTO (re-detect from model)
+  bluetti_ble_slot_set_cap_wh(g_slotEdit, 0);
+  energyResyncCap(g_slotEdit);
   showSlot();
 }
 static void onSbAcDelta(lv_event_t *e) {
@@ -1909,16 +1935,18 @@ static void showSlot() {
   snprintf(title, sizeof(title), "Unit %d  -  %.20s", g_slotEdit + 1, nm[0] ? nm : "BLUETTI");
   lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
 
-  int capDef = 0;  // show the effective default when unset
-  {
-    if (strstr(nm, "AORA300") || strstr(nm, "ELITE")) capDef = 3072;
-    else if (strstr(nm, "AC500")) capDef = 5120;
-    else if (strstr(nm, "AC180")) capDef = 1152;
-    else if (strstr(nm, "AORA10")) capDef = 1024;
-  }
+  int capDef = capFor(nm);  // effective default from the central model table
   int cap = bluetti_ble_slot_cap_wh(g_slotEdit);
-  stepperRow(scr, 250, 130, cap == 0 ? "RATED CAPACITY (0 = model default)" : "RATED CAPACITY",
+  stepperRow(scr, 250, 130, cap == 0 ? "RATED CAPACITY (AUTO = model default)" : "RATED CAPACITY",
              cap == 0 ? capDef : cap, "Wh", 100, onCapDelta);
+  // AUTO button: clear the override back to 0 so the capacity re-detects from model
+  {
+    lv_obj_t *ab = panel(scr, 770, 158, 150, 80, 0x0C141B, C_GRAY);
+    lv_obj_set_style_border_width(ab, 2, 0);
+    lv_obj_t *al = lbl(ab, "AUTO", cap == 0 ? C_DIM : C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(al);
+    clk(ab, onCapAuto, LV_EVENT_CLICKED, nullptr);
+  }
   stepperRow(scr, 250, 258, "AC STANDBY POWER", bluetti_ble_slot_sb_ac(g_slotEdit), "W", 1, onSbAcDelta);
   stepperRow(scr, 250, 386, "DC STANDBY POWER", bluetti_ble_slot_sb_dc(g_slotEdit), "W", 1, onSbDcDelta);
 

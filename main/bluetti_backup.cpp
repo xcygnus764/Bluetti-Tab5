@@ -78,14 +78,17 @@ void bluetti_backup_save(void) {
   ESP_LOGI(TAG, "settings backed up to SD");
 }
 
-static bool slotsEmpty() {
+// Is this NVS key already present (any type)? Used so restore only fills keys
+// the device is missing and never overwrites a value the user has since changed.
+static bool nvsKeyExists(const char *ns, const char *key) {
   nvs_handle_t h;
-  if (nvs_open("btslots", NVS_READONLY, &h) != ESP_OK) return true;  // namespace absent = fresh
-  uint8_t buf[256];
-  size_t sz = sizeof(buf);
-  bool has = nvs_get_blob(h, "s0", buf, &sz) == ESP_OK;
+  if (nvs_open(ns, NVS_READONLY, &h) != ESP_OK) return false;
+  size_t sz = 0;
+  esp_err_t e = nvs_get_blob(h, key, nullptr, &sz);
+  if (e != ESP_OK) { sz = 0; e = nvs_get_str(h, key, nullptr, &sz); }
+  if (e != ESP_OK) { int32_t v; e = nvs_get_i32(h, key, &v); }
   nvs_close(h);
-  return !has;
+  return e == ESP_OK;
 }
 
 static bool readByte(FILE *f, uint8_t *b) { return fread(b, 1, 1, f) == 1; }
@@ -99,7 +102,6 @@ static int readStr(FILE *f, char *out, int max) {
 }
 
 bool bluetti_backup_restore_if_needed(void) {
-  if (!slotsEmpty()) return false;  // device already has settings
   FILE *f = fopen(PATH, "rb");
   if (!f) return false;
   char magic[8];
@@ -107,7 +109,10 @@ bool bluetti_backup_restore_if_needed(void) {
     fclose(f);
     return false;
   }
-  int restored = 0;
+  // Fill only the NVS keys the device is currently missing. Keys that already
+  // exist keep their value, so this is safe to run on every boot and restores
+  // partial losses too (e.g. Wi-Fi gone but registered units still present).
+  int restored = 0, present = 0;
   while (true) {
     char ns[32], key[32];
     int nl = readStr(f, ns, sizeof(ns));
@@ -120,6 +125,7 @@ bool bluetti_backup_restore_if_needed(void) {
     uint8_t buf[256];
     if (len > sizeof(buf)) break;
     if (len && fread(buf, 1, len, f) != len) break;
+    if (nvsKeyExists(ns, key)) { present++; continue; }  // already set: don't overwrite
     nvs_handle_t h;
     if (nvs_open(ns, NVS_READWRITE, &h) != ESP_OK) continue;
     if (type == 'b')
@@ -133,10 +139,11 @@ bool bluetti_backup_restore_if_needed(void) {
     }
     nvs_commit(h);
     nvs_close(h);
+    ESP_LOGI(TAG, "restored %s/%s from SD", ns, key);
     restored++;
   }
   fclose(f);
-  ESP_LOGI(TAG, "restored %d settings from SD", restored);
+  ESP_LOGI(TAG, "restore: %d filled, %d already present", restored, present);
   return restored > 0;
 }
 

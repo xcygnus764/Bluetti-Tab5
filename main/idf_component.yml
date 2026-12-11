@@ -4,3 +4,10 @@ dependencies:
   # M5Stack Tab5 Board Support Package (display, touch, power, IMU, RTC).
   # Auto-detects the panel revision (ILI9881 / ST7123 / ST7121).
   espp/m5stack-tab5: "^1.5.1"
+  # esp-hosted: carries BLE (and Wi-Fi) HCI to the ESP32-C6 over SDIO.
+  # 3.x needs IDF >=5.5; we're on 5.4.5, so pin the 2.x line (>=2.4.2 for C6).
+  espressif/esp_hosted: ">=2.4.2,<3.0.0"
+  # esp_wifi_remote: required alongside esp-hosted on the P4. Enabling Wi-Fi
+  # Remote is what makes the ESP32-C6 co-processor + SDIO transport selectable;
+  # without it esp-hosted only offers BT-only chips (H2/H4) over SPI/UART.
+  espressif/esp_wifi_remote: "^1.0"

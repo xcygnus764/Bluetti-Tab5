@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "bluetti_ble.h"
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
 #include "esp_log.h"
@@ -381,6 +382,10 @@ extern "C" void app_main(void) {
 
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
+
+  // Bring up BLE over the C6 (esp-hosted VHCI) and scan. Non-fatal: the UI
+  // keeps running even if the radio path isn't ready.
+  bluetti_ble_start();
 
   uint32_t beat = 0;
   while (true) {

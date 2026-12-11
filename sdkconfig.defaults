@@ -24,7 +24,9 @@ CONFIG_CACHE_L2_CACHE_256KB=y
 CONFIG_CACHE_L2_CACHE_LINE_128B=y
 
 # Stacks / timing
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768
+# 16KB main-task stack: esp-hosted uses a lot of internal RAM, so a 32KB stack
+# can't be allocated (assert esp_startup_start_app). 16KB fits LVGL fine.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 CONFIG_ESP_TIMER_TASK_STACK_SIZE=6144
 CONFIG_FREERTOS_HZ=1000
@@ -47,3 +49,38 @@ CONFIG_LV_FONT_MONTSERRAT_48=y
 # Bigger app partition for the BSP + LVGL
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# ---- BLE via the ESP32-C6 (esp-hosted VHCI) ----
+# The P4 has no radio. NimBLE host runs on the P4; its HCI is carried to the
+# C6 controller over SDIO by esp-hosted (esp_hosted 2.x — no Tab5 board preset,
+# so the SDIO pins are set BY HAND in the SDK Configuration Editor).
+#
+# Co-processor = ESP32-C6 over SDIO, with Wi-Fi Remote enabled. Enabling
+# Wi-Fi Remote is REQUIRED: it's what makes the C6 + SDIO transport appear
+# (without it esp-hosted only offers BT-only chips H2/H4 over SPI/UART).
+CONFIG_ESP_WIFI_REMOTE_ENABLED=y
+CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+# P4 has little internal RAM; put the SDIO transport buffers and the hosted
+# task in the 32MB PSRAM, or the SDIO mempool fails at boot
+# (assert sdio_mempool_create buf_mp_g) and the P4 panic-loops.
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
+
+# NimBLE host on the P4; HCI goes to the C6 over SDIO (VHCI). Controller off.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_DISABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
+# Do not use the on-chip UART HCI transport; esp-hosted provides VHCI instead.
+CONFIG_BT_NIMBLE_TRANSPORT_UART=n
+
+# AFTER `idf.py set-target esp32p4`, the "Hosted SDIO Configuration" menu now
+# appears (Transport is SDIO). Set the Tab5 GPIOs there, then Save, then Build:
+#   Component config -> ESP-Hosted config -> Hosted SDIO Configuration :
+#       CLK=12  CMD=13  D0=11  D1=10  D2=9  D3=8   slave RESET=15  (4-bit)
+#   Also confirm: Bluetooth -> controller = Disabled, NimBLE transport UART off,
+#   ESP-Hosted -> Bluetooth Support -> Enable Hosted Nimble BT support = on.

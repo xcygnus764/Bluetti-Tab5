@@ -52,11 +52,24 @@ dashboard built
 
 1. ✅ 土台（暗号・Modbus）を実機確認
 2. ✅ 横向きLVGL画面
-3. ⬜ ダッシュボードv1の仕上げ（レイアウト微調整）
-4. ⬜ 日本語フォント(CJK)
-5. ⬜ タッチ操作（号機切替・パネル切替・長押しで4画面一覧）
-6. ⬜ Wi-Fi (C6 / esp-hosted) → BLE (esp-nimble-cpp) で接続・ハンドシェイク・実データ
-7. ⬜ 統計画面 / 照明(G53 MOSFET) / 設定（サイドバー）
+3. ✅ ダッシュボードv1
+4. ✅ タッチ操作（号機切替・パネル切替・AC/DC/LED・長押しで4画面一覧）
+5. ✅ C6(esp-hosted/SDIO/VHCI) 経由の BLE スキャン — AORA300 を検出
+6. ⬜ BLE接続 → FF00/FF01/FF02 探索 → `bluetti_crypto` ハンドシェイク → 実データ反映
+7. ⬜ 日本語フォント(CJK)
+8. ⬜ 統計画面 / 照明(G53 MOSFET) / 設定（サイドバー）
+
+## 無線スタック（確定）
+
+- ESP32-P4 は無線なし → **ESP32-C6** が esp-hosted(SDIO, VHCI) で BLE を担当
+- 依存: `espressif/esp_hosted ^2.4`, `espressif/esp_wifi_remote ^1.0`
+- 必須 sdkconfig: `ESP_WIFI_REMOTE_ENABLED`, `SLAVE_IDF_TARGET_ESP32C6`,
+  `ESP_HOSTED_SDIO_HOST_INTERFACE`, `ESP_HOSTED_MEMPOOL_PREFER_SPIRAM`,
+  `ESP_HOSTED_DFLT_TASK_FROM_SPIRAM`, `BT_CONTROLLER_DISABLED`,
+  `BT_NIMBLE_ENABLED`, `BT_NIMBLE_TRANSPORT_UART=n`, 主タスクスタック 16KB
+- menuconfig で手動: ESP-Hosted → **Enable Hosted Nimble Bluetooth support (VHCI)**
+- SDIO GPIO(Tab5): CLK=12 CMD=13 D0=11 D1=10 D2=9 D3=8 Reset=15（4bit, 20MHz）
+- BLUETTI BLE: Service FF00 / Notify FF01 / Write FF02
 
 ## 注意
 

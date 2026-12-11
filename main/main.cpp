@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "bluetti_ble.h"
 #include "bluetti_crypto.h"
@@ -40,7 +41,7 @@ using bluetti::Bytes;
 
 // ---- mock unit state (replaced by live BLE data later) ----
 struct Unit {
-  const char *model;
+  char model[24];
   int soc;
   bool charging;
   float remainKWh;
@@ -63,6 +64,45 @@ static Unit units[4] = {
 static int numUnits = 2;  // units currently "paired"
 static int cur = 0;
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT
+
+// Unit 0 mirrors the live BLE station once connected.
+static bool g_live_connected = false;
+static int g_screen = 0;  // 0 dashboard, 1 overview, 2 sub-screen
+static bool liveUnit(int u) { return u == 0 && g_live_connected; }
+
+// Pull the latest BLE snapshot into units[0]. Returns true if it changed.
+static bool applyLive() {
+  if (!bluetti_ble_dirty_take()) return false;
+  bluetti_live_t L;
+  bluetti_ble_get_live(&L);
+  g_live_connected = L.connected;
+  Unit &u = units[0];
+  if (L.model[0]) {
+    strncpy(u.model, L.model, sizeof(u.model) - 1);
+    u.model[sizeof(u.model) - 1] = 0;
+  }
+  u.soc = L.soc;
+  u.charging = (L.chgState == 1);
+  u.tempC = (L.tempC > -100) ? L.tempC : 0;
+  u.acInW = L.acIn;
+  u.acOutW = L.acOut;
+  u.dcInW = L.dcIn;
+  u.dcOutW = L.dcOut;
+  u.acOn = L.acOn;
+  u.dcOn = L.dcOn;
+  u.ledOn = L.ledOn;
+  u.leftMin = L.minEmpty;
+  u.fullMin = L.minFull;
+  int cap = 0;
+  if (strstr(L.model, "AORA300")) cap = 3072;
+  else if (strstr(L.model, "AC500")) cap = 5120;
+  else if (strstr(L.model, "AC180")) cap = 1152;
+  u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
+  // keep live power flow visible on the HOUR panel (instantaneous W)
+  u.hourInWh = L.acIn + L.dcIn;
+  u.hourOutWh = L.acOut + L.dcOut;
+  return true;
+}
 
 // ---- formatting (auto kW / kWh over 1000) ----
 static void fmtW(char *b, size_t n, int w) {
@@ -128,15 +168,19 @@ static void onPanelTap(lv_event_t *) {
   panelMode = (panelMode + 1) % 3;
   showDashboard();
 }
+static bool liveUnit(int u);  // unit u is the live BLE-connected station
 static void onAC(lv_event_t *) {
+  if (liveUnit(cur)) { bluetti_ble_set_output(0, !units[cur].acOn); return; }
   units[cur].acOn = !units[cur].acOn;
   showDashboard();
 }
 static void onDC(lv_event_t *) {
+  if (liveUnit(cur)) { bluetti_ble_set_output(1, !units[cur].dcOn); return; }
   units[cur].dcOn = !units[cur].dcOn;
   showDashboard();
 }
 static void onLED(lv_event_t *) {
+  if (liveUnit(cur)) { bluetti_ble_set_output(2, !units[cur].ledOn); return; }
   units[cur].ledOn = !units[cur].ledOn;
   showDashboard();
 }
@@ -162,7 +206,8 @@ static void statusBar(lv_obj_t *scr) {
   lv_obj_set_style_radius(status, 0, 0);
   lbl(status, "11:12", 0x39F0DF, &lv_font_montserrat_28, 16, 8);
   lbl(status, "11 DEC 2026", 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
-  lv_obj_t *w = lbl(status, "WIFI --   BLE --", 0x79B4C7, &lv_font_montserrat_14, 0, 18);
+  lv_obj_t *w = lbl(status, g_live_connected ? "BLE  LIVE" : "BLE  scan", g_live_connected ? C_GREEN : C_DIM,
+                    &lv_font_montserrat_14, 0, 18);
   lv_obj_align(w, LV_ALIGN_TOP_RIGHT, -20, 18);
 }
 
@@ -199,15 +244,16 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
 }
 
 static void showDashboard() {
+  g_screen = 0;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, false);
   Unit &u = units[cur];
 
   const int mx = 230, gx = 20, tw = 320, th = 84, bw = 320;
-  char buf[24], l1[48];
+  char buf[24], l1[64];
 
-  snprintf(l1, sizeof(l1), "Unit %d   -   %s", cur + 1, u.model);
+  snprintf(l1, sizeof(l1), "Unit %d   -   %.23s", cur + 1, u.model);
   lbl(scr, l1, C_LIGHT, &lv_font_montserrat_28, mx, 64);
   snprintf(buf, sizeof(buf), "%d%%", u.soc);
   uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
@@ -291,6 +337,7 @@ static void showDashboard() {
 
 // 4-up overview: tap a card to select that unit (no LED here)
 static void showOverview() {
+  g_screen = 1;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_28, 24, 64);
@@ -307,8 +354,8 @@ static void showOverview() {
     Unit &u = units[i];
     lv_obj_t *c = panel(scr, cx, cy, ow, oh, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(c, i == cur ? 3 : 1, 0);
-    char t[40];
-    snprintf(t, sizeof(t), "Unit %d  -  %s", i + 1, u.model);
+    char t[64];
+    snprintf(t, sizeof(t), "Unit %d  -  %.23s", i + 1, u.model);
     lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 20, 16);
     char soc[16];
     snprintf(soc, sizeof(soc), "%d%%", u.soc);
@@ -329,6 +376,7 @@ static void showOverview() {
 }
 
 static void showScreen(int which) {
+  g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
@@ -390,6 +438,8 @@ extern "C" void app_main(void) {
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
+    // live BLE data -> redraw the dashboard when it's the active screen
+    if (applyLive() && g_screen == 0) showDashboard();
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }

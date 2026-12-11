@@ -15,7 +15,9 @@
 #include "bluetti_modbus.h"
 #include "bluetti_stats.h"
 #include "bluetti_trend.h"
+#include "nvs.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
@@ -59,6 +61,7 @@ struct Unit {
   int ledMode;     // 0 off, 1 cool, 2 warm, 3 SOS
   int packV;       // battery voltage, 0.01 V units
   int packI;       // battery current, 0.1 A units (signed)
+  float calcPct;   // finer % from the energy estimate
 };
 
 static Unit units[4] = {
@@ -96,6 +99,60 @@ static int capFor(const char *model) {
   return 0;
 }
 
+// ---- per-unit energy integration (real hourly Wh, session total, remaining) ----
+struct UEnergy {
+  bool init;
+  int64_t last;               // us of last integration step
+  double totIn, totOut;       // session cumulative Wh
+  double hrIn[60], hrOut[60];  // one-minute buckets -> rolling last hour
+  int bucket;
+  int64_t bucketStart;
+  double remWh;               // remaining-energy estimate (finer than integer SOC)
+  int lastSoc;
+};
+static UEnergy en[BLUETTI_MAX_UNITS];
+
+static void energyReset(UEnergy &e, int cap, int soc, int64_t now) {
+  e.last = now;
+  e.bucketStart = now;
+  e.bucket = 0;
+  for (int k = 0; k < 60; k++) { e.hrIn[k] = 0; e.hrOut[k] = 0; }
+  e.remWh = cap * soc / 100.0f;
+  e.lastSoc = soc;
+  e.init = true;
+}
+static void energyStep(int i, const bluetti_live_t &L, int cap) {
+  UEnergy &e = en[i];
+  int64_t now = esp_timer_get_time();
+  if (!e.init) { e.totIn = e.totOut = 0; energyReset(e, cap, L.soc, now); return; }
+  float dt_h = (now - e.last) / 3.6e9f;  // microseconds -> hours
+  e.last = now;
+  if (dt_h <= 0) return;
+  if (dt_h > 0.5f) { energyReset(e, cap, L.soc, now); return; }  // long gap
+  int inW = L.acIn + L.dcIn, outW = L.acOut + L.dcOut;
+  int rolls = 0;
+  while (now - e.bucketStart >= 60000000LL && rolls < 60) {
+    e.bucketStart += 60000000LL;
+    e.bucket = (e.bucket + 1) % 60;
+    e.hrIn[e.bucket] = 0;
+    e.hrOut[e.bucket] = 0;
+    rolls++;
+  }
+  e.hrIn[e.bucket] += inW * dt_h;
+  e.hrOut[e.bucket] += outW * dt_h;
+  e.totIn += inW * dt_h;
+  e.totOut += outW * dt_h;
+  // remaining energy: integrate cell-side watts (V x A, signed) for finer %
+  float cellW = (L.packV / 100.0f) * (L.packI / 10.0f);
+  e.remWh += cellW * dt_h;
+  if (cap > 0) {
+    if (e.remWh < 0) e.remWh = 0;
+    if (e.remWh > cap) e.remWh = cap;
+  }
+  if (L.soc != e.lastSoc) { e.remWh = cap * L.soc / 100.0f; e.lastSoc = L.soc; }  // resync drift
+}
+static void energyClear(int i) { en[i].init = false; }
+
 // Pull every slot's BLE snapshot into units[]. Returns true if anything changed.
 static bool applyLive() {
   bool changed = false;
@@ -114,6 +171,8 @@ static bool applyLive() {
       // soc>0 skips the pre-first-poll 0 reading that would dent the SOC chart
       // and min-SOC; a real station reports a nonzero SOC.
       if (d && L.soc > 0) bluetti_trend_sample(i, L.soc, L.acIn + L.dcIn, L.acOut + L.dcOut + sb);
+    } else {
+      energyClear(i);  // integrator restarts fresh on reconnect
     }
     if (!L.present) continue;
     Unit &u = units[i];
@@ -137,9 +196,20 @@ static bool applyLive() {
     u.fullMin = L.minFull;
     int cap = bluetti_ble_slot_cap_wh(i);  // user override, else model default
     if (cap == 0) cap = capFor(L.model);
-    u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
-    u.hourInWh = L.acIn + L.dcIn;
-    u.hourOutWh = L.acOut + L.dcOut;
+    if (L.connected) {
+      energyStep(i, L, cap);
+      double hi = 0, ho = 0;
+      for (int k = 0; k < 60; k++) { hi += en[i].hrIn[k]; ho += en[i].hrOut[k]; }
+      u.hourInWh = (int)(hi + 0.5);
+      u.hourOutWh = (int)(ho + 0.5);
+      u.totalInWh = (int)(en[i].totIn + 0.5f);
+      u.totalOutWh = (int)(en[i].totOut + 0.5f);
+      u.remainKWh = en[i].remWh / 1000.0f;
+      u.calcPct = cap > 0 ? en[i].remWh / cap * 100.0f : 0;
+    } else {
+      u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
+      u.calcPct = L.soc;
+    }
   }
   numUnits = count > 0 ? count : 1;
   if (cur >= numUnits) cur = 0;
@@ -195,8 +265,8 @@ static void clk(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data)
 static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label, const char *value,
                  uint32_t valColor) {
   lv_obj_t *t = panel(parent, x, y, w, h, C_TILE, C_TILE_BD);
-  lbl(t, label, C_LABEL, &lv_font_montserrat_14, 12, 8);
-  lbl(t, value, valColor, &lv_font_montserrat_28, 12, 34);
+  lbl(t, label, C_LABEL, &lv_font_montserrat_28, 14, 12);
+  lbl(t, value, valColor, &lv_font_montserrat_28, 14, 54);
 }
 
 // ---- screens ----
@@ -340,11 +410,15 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
 static bool dashChanged() {
   if (cur != g_dashShownCur || panelMode != g_dashShownPanel) return true;
   const Unit &a = units[cur], &b = g_dashShown;
+  // compare the continuously-integrated values at the precision they're shown,
+  // so the constant tiny drift doesn't trigger constant full-screen rebuilds
   return a.soc != b.soc || a.charging != b.charging || a.tempC != b.tempC ||
          a.acInW != b.acInW || a.dcInW != b.dcInW || a.acOutW != b.acOutW || a.dcOutW != b.dcOutW ||
          a.acOn != b.acOn || a.dcOn != b.dcOn || a.ledMode != b.ledMode ||
          a.packV != b.packV || a.packI != b.packI ||
-         a.leftMin != b.leftMin || a.fullMin != b.fullMin || a.remainKWh != b.remainKWh ||
+         a.leftMin != b.leftMin || a.fullMin != b.fullMin ||
+         (int)(a.remainKWh * 100) != (int)(b.remainKWh * 100) ||
+         (int)(a.calcPct * 10) != (int)(b.calcPct * 10) ||
          a.hourInWh != b.hourInWh || a.hourOutWh != b.hourOutWh ||
          a.totalInWh != b.totalInWh || a.totalOutWh != b.totalOutWh ||
          strncmp(a.model, b.model, sizeof(a.model)) != 0;
@@ -370,7 +444,7 @@ static void showDashboard() {
   lbl(scr, buf, socCol, &lv_font_montserrat_48, mx, 98);
   bool curLive = liveUnit(cur);
   const char *dstate = !curLive ? "CONNECTING" : (u.charging ? "CHARGING" : "IDLE");
-  lbl(scr, dstate, !curLive ? C_AMBER : (u.charging ? C_GREEN : C_DIM), &lv_font_montserrat_14, mx + 150, 120);
+  lbl(scr, dstate, !curLive ? C_AMBER : (u.charging ? C_GREEN : C_DIM), &lv_font_montserrat_28, mx + 160, 108);
 
   char lf[40];
   snprintf(lf, sizeof(lf), "LEFT %dh%02dm", u.leftMin / 60, u.leftMin % 60);
@@ -397,15 +471,16 @@ static void showDashboard() {
   tile(scr, mx + 1 * (tw + gx), ty2, tw, th, "AC OUT", acout, C_SKY);
   tile(scr, mx + 2 * (tw + gx), ty2, tw, th, "DC OUT", dcout, C_SKY);
 
-  // switch panel: tap cycles HOUR -> TOTAL -> BATT -> CELL
+  // switch panel: tap cycles HOUR -> TOTAL -> REMAIN -> CELL (all real values)
   lv_obj_t *sw = panel(scr, mx, 418, 3 * tw + 2 * gx, 72, C_PANEL, C_PANEL_BD);
   clk(sw, onPanelTap, LV_EVENT_CLICKED, nullptr);
-  const char *modeName = panelMode == 0 ? "HOUR" : panelMode == 1 ? "TOTAL" : panelMode == 2 ? "BATT" : "CELL";
+  const char *modeName = panelMode == 0 ? "HOUR" : panelMode == 1 ? "TOTAL" : panelMode == 2 ? "REMAIN" : "CELL";
   lbl(sw, modeName, C_CYAN, &lv_font_montserrat_28, 18, 20);
   char a[28], b[28];
   if (panelMode == 2) {
-    snprintf(a, sizeof(a), "CYCLES %d", u.battCycles);
-    snprintf(b, sizeof(b), "HEALTH %d%%", u.battHealth);
+    // remaining energy + a finer % derived from the energy estimate
+    snprintf(a, sizeof(a), "%.2f kWh", u.remainKWh);
+    snprintf(b, sizeof(b), "%.1f %%", u.calcPct);
   } else if (panelMode == 3) {
     // CoreS3's battery view: pack voltage and cell-side power (V x A)
     float v = u.packV / 100.0f, amp = u.packI / 10.0f;
@@ -626,11 +701,45 @@ static void showLight() {
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 }
 
-// ---- settings screen (screen brightness) ----
-static int g_brightness = 80;  // current screen brightness %
-static void onBrightness(lv_event_t *e) {
-  g_brightness = (int)(intptr_t)lv_event_get_user_data(e);
-  espp::M5StackTab5::get().brightness((float)g_brightness);
+// ---- settings: brightness slider + screen-sleep timeout (persisted) ----
+static int g_brightness = 80;  // screen brightness %
+static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
+static bool g_slept = false;
+static lv_obj_t *g_briSlider = nullptr;
+static lv_obj_t *g_briVal = nullptr;
+
+static void ui_settings_save() {
+  nvs_handle_t h;
+  if (nvs_open("uisettings", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "bri", g_brightness);
+  nvs_set_i32(h, "slp", g_sleepMin);
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void ui_settings_load() {
+  nvs_handle_t h;
+  if (nvs_open("uisettings", NVS_READONLY, &h) != ESP_OK) return;
+  int32_t v;
+  if (nvs_get_i32(h, "bri", &v) == ESP_OK && v >= 10 && v <= 100) g_brightness = v;
+  if (nvs_get_i32(h, "slp", &v) == ESP_OK && v >= 0) g_sleepMin = v;
+  nvs_close(h);
+}
+static void onBriSlider(lv_event_t *) {
+  if (!g_briSlider) return;
+  int v = lv_slider_get_value(g_briSlider);
+  g_brightness = v;
+  espp::M5StackTab5::get().brightness((float)v);
+  if (g_briVal) {
+    char t[8];
+    snprintf(t, sizeof(t), "%d%%", v);
+    lv_label_set_text(g_briVal, t);
+  }
+}
+static void onBriReleased(lv_event_t *) { ui_settings_save(); }
+static void onSleepSel(lv_event_t *e) {
+  g_sleepMin = (int)(intptr_t)lv_event_get_user_data(e);
+  g_slept = false;
+  ui_settings_save();
   showSettings();
 }
 static void showSettings() {
@@ -638,21 +747,38 @@ static void showSettings() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 60);
-  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_14, 250, 150);
-  const int b[4] = {20, 50, 80, 100};
-  for (int i = 0; i < 4; i++) {
-    bool on = g_brightness == b[i];
-    lv_obj_t *p = panel(scr, 250 + i * 250, 180, 230, 150, 0x0C141B, on ? C_CYAN : C_GRAY);
+  lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  // brightness slider (live)
+  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 122);
+  g_briSlider = lv_slider_create(scr);
+  lv_obj_set_pos(g_briSlider, 250, 166);
+  lv_obj_set_size(g_briSlider, 820, 34);
+  lv_slider_set_range(g_briSlider, 10, 100);
+  lv_slider_set_value(g_briSlider, g_brightness, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_CYAN), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_CYAN), LV_PART_KNOB);
+  lv_obj_add_event_cb(g_briSlider, onBriSlider, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(g_briSlider, onBriReleased, LV_EVENT_RELEASED, nullptr);
+  char bv[8];
+  snprintf(bv, sizeof(bv), "%d%%", g_brightness);
+  g_briVal = lbl(scr, bv, C_LIGHT, &lv_font_montserrat_28, 1110, 160);
+
+  // screen-sleep timeout
+  lbl(scr, "SCREEN SLEEP  (touch wakes)", C_DIM, &lv_font_montserrat_28, 250, 248);
+  const int mins[6] = {0, 1, 3, 5, 10, 30};
+  const char *mn[6] = {"NEVER", "1m", "3m", "5m", "10m", "30m"};
+  for (int i = 0; i < 6; i++) {
+    bool on = g_sleepMin == mins[i];
+    lv_obj_t *p = panel(scr, 250 + i * 166, 290, 150, 120, 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(p, on ? 2 : 1, 0);
-    char t[8];
-    snprintf(t, sizeof(t), "%d%%", b[i]);
-    lv_obj_t *l = lbl(p, t, on ? C_CYAN : C_SKY, &lv_font_montserrat_48, 0, 0);
+    lv_obj_t *l = lbl(p, mn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
-    clk(p, onBrightness, LV_EVENT_CLICKED, (void *)(intptr_t)b[i]);
+    clk(p, onSleepSel, LV_EVENT_CLICKED, (void *)(intptr_t)mins[i]);
   }
-  lbl(scr, "More settings coming soon", C_DIM, &lv_font_montserrat_14, 250, 372);
-  lv_obj_t *back = panel(scr, 250, 410, 220, 70, 0x0C141B, C_PANEL_BD);
+
+  lv_obj_t *back = panel(scr, 250, 460, 220, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
@@ -815,11 +941,11 @@ static void showDevice() {
     char md[24];
     snprintf(md, sizeof(md), "%.20s", L.model[0] ? L.model : "...");
     lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 16);
-    lbl(p, L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_14, 20, 66);
+    lbl(p, L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 62);
     if (L.connected) {
       char s[24];
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
-      lbl(p, s, C_LIGHT, &lv_font_montserrat_14, 230, 66);
+      lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 290, 62);
     }
     lv_obj_t *gear = lbl(p, "SETTINGS >", C_SKY, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -14);
@@ -897,7 +1023,7 @@ static void onSlotBack(lv_event_t *) { showDevice(); }
 // a "- value unit +" stepper row at (x,y); cb gets -step / +step as user_data
 static void stepperRow(lv_obj_t *scr, int x, int y, const char *label, int value, const char *unit,
                        int step, lv_event_cb_t cb) {
-  lbl(scr, label, C_DIM, &lv_font_montserrat_14, x, y);
+  lbl(scr, label, C_DIM, &lv_font_montserrat_28, x, y - 4);
   lv_obj_t *bm = panel(scr, x, y + 28, 90, 80, 0x0C141B, C_GRAY);
   lv_obj_set_style_border_width(bm, 2, 0);
   lv_obj_t *lm = lbl(bm, "-", C_SKY, &lv_font_montserrat_48, 0, 0);
@@ -997,6 +1123,8 @@ extern "C" void app_main(void) {
 
   bluetti_light_begin();  // external light PWM on Port.A
   bluetti_stats_begin();  // energy statistics (NVS)
+  ui_settings_load();     // brightness + sleep timeout
+  tab5.brightness((float)g_brightness);
 
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
@@ -1013,6 +1141,17 @@ extern "C" void app_main(void) {
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
+    // screen sleep: dark after N min idle, wake on touch
+    if (g_sleepMin > 0) {
+      uint32_t idle = lv_display_get_inactive_time(NULL);
+      if (!g_slept && idle > (uint32_t)g_sleepMin * 60000u) {
+        tab5.brightness(0.0f);
+        g_slept = true;
+      } else if (g_slept && idle < 500) {
+        tab5.brightness((float)g_brightness);
+        g_slept = false;
+      }
+    }
     // live BLE data -> redraw the dashboard only when the shown unit's values
     // actually changed (idle stations no longer trigger constant rebuilds)
     bool moved = applyLive();

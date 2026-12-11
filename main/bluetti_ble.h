@@ -23,6 +23,8 @@ typedef struct {
   int acIn, acOut, dcIn, dcOut;  // watts
   bool acOn, dcOn, ledOn;
   int ledMode;         // built-in light: 0 off, 1 cool, 2 warm, 3 SOS
+  int packV;           // battery pack voltage, 0.01 V units (reg 100)
+  int packI;           // battery pack current, 0.1 A units, signed (reg 101)
   char model[24];      // e.g. "AORA300"
 } bluetti_live_t;
 
@@ -50,6 +52,22 @@ bool bluetti_ble_get_mac(int idx, char *buf, int n);
 
 // Drop slot idx's connection; scanning then re-finds and reconnects it.
 void bluetti_ble_disconnect(int idx);
+
+// ---- registered slots & nearby devices (CoreS3-style manual registration) ----
+// Only registered slots are connected. Nearby holds everything seen while
+// scanning; register one into the lowest free slot.
+int bluetti_ble_nearby_count(void);
+bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered);
+int bluetti_ble_register_nearby(int i);  // -> slot index, or -1 if none free
+void bluetti_ble_unregister(int slot);   // forget a registered slot
+bool bluetti_ble_slot_valid(int slot);
+bool bluetti_ble_slot_name(int slot, char *name, int n);
+// per-slot settings, persisted in flash
+int bluetti_ble_slot_cap_wh(int slot);            // rated capacity Wh (0 = model default)
+void bluetti_ble_slot_set_cap_wh(int slot, int wh);
+int bluetti_ble_slot_sb_ac(int slot);             // AC standby watts
+int bluetti_ble_slot_sb_dc(int slot);             // DC standby watts
+void bluetti_ble_slot_set_standby(int slot, int ac, int dc);
 
 #ifdef __cplusplus
 }

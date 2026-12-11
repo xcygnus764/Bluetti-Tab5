@@ -29,6 +29,10 @@
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
 
+#include "nvs.h"
+#include "esp_timer.h"
+#include <cctype>
+
 static const char *T = "bluetti_ble";
 using bluetti::Bytes;
 
@@ -69,11 +73,99 @@ static volatile bool s_scanning = false;
 static volatile bool s_connecting = false;  // one connect attempt at a time
 static SemaphoreHandle_t s_wake = nullptr;   // wakes the poll loop when a cmd is queued
 
+// ---- registered slots (persisted) + nearby scan list ----
+struct Slot {
+  bool valid;
+  uint8_t mac[6];
+  uint8_t type;
+  char name[24];   // cleaned model name
+  int capWh;       // rated capacity, 0 = default by model
+  int sbAC, sbDC;  // standby watts while AC / DC is on
+};
+static Slot slots[BLUETTI_MAX_UNITS];
+
+struct Nearby {
+  uint8_t mac[6];
+  uint8_t type;
+  char name[24];
+  int rssi;
+  int64_t seen;
+};
+#define NEARBY_MAX 12
+static Nearby nearby[NEARBY_MAX];
+static int nearby_n = 0;
+static SemaphoreHandle_t s_reg_lock = nullptr;  // guards slots[] and nearby[]
+
+// "AORA300xxxxxxxxxxxxx" -> "AORA300" (strip a trailing 13-digit serial)
+static void model_of(const char *in, char *out, int n) {
+  char t[32] = {0};
+  int len = 0;
+  for (; in && in[len] && len < 31; len++) t[len] = in[len];
+  if (len > 13) {
+    bool dig = true;
+    for (int i = len - 13; i < len; i++)
+      if (!isdigit((unsigned char)t[i])) dig = false;
+    if (dig) len -= 13;
+  }
+  while (len > 0 && t[len - 1] == ' ') len--;
+  t[len] = 0;
+  snprintf(out, n, "%s", t);
+}
+
+static void save_slots(void) {
+  nvs_handle_t h;
+  if (nvs_open("btslots", NVS_READWRITE, &h) != ESP_OK) return;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    char k[8];
+    snprintf(k, sizeof(k), "s%d", i);
+    nvs_set_blob(h, k, &slots[i], sizeof(Slot));
+  }
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void load_slots(void) {
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) slots[i].valid = false;
+  nvs_handle_t h;
+  if (nvs_open("btslots", NVS_READONLY, &h) != ESP_OK) return;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    char k[8];
+    snprintf(k, sizeof(k), "s%d", i);
+    size_t sz = sizeof(Slot);
+    if (nvs_get_blob(h, k, &slots[i], &sz) != ESP_OK || sz != sizeof(Slot)) slots[i].valid = false;
+  }
+  nvs_close(h);
+}
+static int slot_of(const uint8_t *mac) {
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+    if (slots[i].valid && memcmp(slots[i].mac, mac, 6) == 0) return i;
+  return -1;
+}
+static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi) {
+  int64_t now = esp_timer_get_time();
+  for (int i = 0; i < nearby_n; i++) {
+    if (memcmp(nearby[i].mac, mac, 6) == 0) {
+      nearby[i].rssi = rssi;
+      nearby[i].seen = now;
+      if (name && name[0]) snprintf(nearby[i].name, sizeof(nearby[i].name), "%s", name);
+      return;
+    }
+  }
+  if (nearby_n < NEARBY_MAX) {
+    Nearby &x = nearby[nearby_n++];
+    memcpy(x.mac, mac, 6);
+    x.type = type;
+    x.rssi = rssi;
+    x.seen = now;
+    x.name[0] = 0;
+    if (name && name[0]) snprintf(x.name, sizeof(x.name), "%s", name);
+  }
+}
+
 // ---- public accessors ----
-int bluetti_ble_unit_count(void) {
+int bluetti_ble_unit_count(void) {  // number of registered slots
   int n = 0;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
-    if (L[i].in_use) n++;
+    if (slots[i].valid) n++;
   return n;
 }
 void bluetti_ble_get_live(int idx, bluetti_live_t *out) {
@@ -86,6 +178,12 @@ void bluetti_ble_get_live(int idx, bluetti_live_t *out) {
   xSemaphoreTake(L[idx].live_lock, portMAX_DELAY);
   *out = L[idx].live;
   xSemaphoreGive(L[idx].live_lock);
+  // present reflects registration, not the live connection; show the stored
+  // name until the first poll fills in the model.
+  out->present = slots[idx].valid;
+  if (out->model[0] == 0 && slots[idx].valid && slots[idx].name[0]) {
+    snprintf(out->model, sizeof(out->model), "%s", slots[idx].name);
+  }
 }
 bool bluetti_ble_dirty_take(int idx) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return false;
@@ -140,33 +238,6 @@ static Link *link_for_conn(uint16_t conn) {
     if (L[i].in_use && L[i].conn == conn) return &L[i];
   return nullptr;
 }
-static bool already_have(const ble_addr_t *a) {
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
-    if (L[i].in_use && memcmp(L[i].addr.val, a->val, 6) == 0) return true;
-  return false;
-}
-static Link *alloc_link(const ble_addr_t *a) {
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    if (!L[i].in_use) {
-      L[i].in_use = true;
-      L[i].addr = *a;
-      L[i].conn = BLE_HS_CONN_HANDLE_NONE;
-      L[i].notify_h = L[i].write_h = L[i].cccd_h = L[i].svc_start = L[i].svc_end = 0;
-      L[i].handshake_done = false;
-      L[i].session_has_data = false;
-      xSemaphoreTake(L[i].crypto_lock, portMAX_DELAY);
-      L[i].crypto->reset();
-      xSemaphoreGive(L[i].crypto_lock);
-      xSemaphoreTake(L[i].live_lock, portMAX_DELAY);
-      memset(&L[i].live, 0, sizeof(L[i].live));
-      L[i].live.tempC = -100;
-      xSemaphoreGive(L[i].live_lock);
-      set_live(L[i], false, true);
-      return &L[i];
-    }
-  }
-  return nullptr;
-}
 static void free_link(Link &lk) {
   lk.in_use = false;
   lk.conn = BLE_HS_CONN_HANDLE_NONE;
@@ -179,11 +250,38 @@ static void free_link(Link &lk) {
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
 }
-static int free_slots(void) {
-  int n = 0;
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
-    if (!L[i].in_use) n++;
-  return n;
+// Connect registered slot i to the advertising address (L[i] serves slot i).
+static int conn_gap_event(struct ble_gap_event *event, void *arg);
+static void maybe_scan(void);
+static void connect_slot(int i, const ble_addr_t *addr) {
+  Link &lk = L[i];
+  lk.in_use = true;
+  lk.addr = *addr;
+  lk.conn = BLE_HS_CONN_HANDLE_NONE;
+  lk.notify_h = lk.write_h = lk.cccd_h = lk.svc_start = lk.svc_end = 0;
+  lk.handshake_done = false;
+  lk.session_has_data = false;
+  xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
+  lk.crypto->reset();
+  xSemaphoreGive(lk.crypto_lock);
+  xSemaphoreTake(lk.live_lock, portMAX_DELAY);
+  memset(&lk.live, 0, sizeof(lk.live));
+  lk.live.tempC = -100;
+  xSemaphoreGive(lk.live_lock);
+  set_live(lk, false, true);
+  s_connecting = true;
+  ble_gap_disc_cancel();
+  s_scanning = false;
+  ble_addr_t a = *addr;
+  const uint8_t *m = a.val;
+  ESP_LOGI(T, "slot %d: connecting %02x:%02x:%02x:%02x:%02x:%02x", i, m[5], m[4], m[3], m[2], m[1], m[0]);
+  int rc = ble_gap_connect(s_own_addr_type, &a, 30000, NULL, conn_gap_event, &lk);
+  if (rc != 0) {
+    ESP_LOGE(T, "connect start failed rc=%d", rc);
+    free_link(lk);
+    s_connecting = false;
+    maybe_scan();
+  }
 }
 
 static int write_chr(Link &lk, const uint8_t *data, uint16_t len) {
@@ -200,30 +298,34 @@ static void start_scan(void) {
   struct ble_gap_disc_params p;
   memset(&p, 0, sizeof(p));
   p.passive = 0;
-  p.filter_duplicates = 1;
+  // no duplicate filter: a device registered after its first advert must still
+  // get fresh adverts so connect_slot() can fire.
+  p.filter_duplicates = 0;
   int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &p, scan_gap_event, NULL);
   s_scanning = (rc == 0);
-  if (rc == 0)
-    ESP_LOGI(T, "scanning (%d slot(s) free)...", free_slots());
-  else
-    ESP_LOGE(T, "scan start failed rc=%d", rc);
+  if (rc != 0) ESP_LOGE(T, "scan start failed rc=%d", rc);
 }
 static void maybe_scan(void) {
-  if (!s_scanning && !s_connecting && free_slots() > 0) start_scan();
+  // keep scanning to refresh the nearby list and reconnect registered slots
+  if (!s_scanning && !s_connecting) start_scan();
 }
 
-static bool adv_is_bluetti(const struct ble_gap_disc_desc *d) {
+// True if the advert is a BLUETTI; if so, copies its advertised name into out.
+static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn) {
+  if (out && outn > 0) out[0] = 0;
   struct ble_hs_adv_fields f;
   if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return false;
-  for (int i = 0; i < f.num_uuids16; i++)
-    if (f.uuids16[i].value == 0xFF00) return true;
+  char n[32] = {0};
   if (f.name && f.name_len > 0) {
-    char n[32] = {0};
     int k = f.name_len < 31 ? f.name_len : 31;
     memcpy(n, f.name, k);
-    if (strstr(n, "AORA") || strstr(n, "BLUETTI")) return true;
   }
-  return false;
+  bool is = false;
+  for (int i = 0; i < f.num_uuids16; i++)
+    if (f.uuids16[i].value == 0xFF00) is = true;
+  if (!is && n[0] && (strstr(n, "AORA") || strstr(n, "BLUETTI"))) is = true;
+  if (is && out && outn > 0) snprintf(out, outn, "%s", n);
+  return is;
 }
 
 // ---- per-link GATT discovery ----
@@ -361,7 +463,9 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
 
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
   std::string m = bluetti::swapString(a, (110 - 100) * 2, 12);
-  if (!m.empty()) { strncpy(lk.live.model, m.c_str(), sizeof(lk.live.model) - 1); lk.live.model[sizeof(lk.live.model) - 1] = 0; }
+  if (!m.empty()) snprintf(lk.live.model, sizeof(lk.live.model), "%s", m.c_str());
+  lk.live.packV = bluetti::u16(a, 100, 100);
+  lk.live.packI = (int16_t)bluetti::u16(a, 100, 101);
   lk.live.soc = bluetti::u16(a, 100, 102);
   lk.live.chgState = bluetti::u16(a, 100, 103);
   lk.live.minFull = bluetti::u16(a, 100, 104);
@@ -448,25 +552,18 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
 
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
-  if (s_connecting || free_slots() == 0) return 0;
-  if (!adv_is_bluetti(&event->disc)) return 0;
-  if (already_have(&event->disc.addr)) return 0;
+  char name[24] = {0};
+  if (!adv_bluetti_name(&event->disc, name, sizeof(name))) return 0;
 
-  Link *lk = alloc_link(&event->disc.addr);
-  if (!lk) return 0;
-  const uint8_t *a = event->disc.addr.val;
-  ESP_LOGI(T, "found BLUETTI %02x:%02x:%02x:%02x:%02x:%02x — connecting", a[5], a[4], a[3], a[2], a[1], a[0]);
-  s_connecting = true;
-  ble_gap_disc_cancel();
-  s_scanning = false;
-  ble_addr_t addr = event->disc.addr;
-  int rc = ble_gap_connect(s_own_addr_type, &addr, 30000, NULL, conn_gap_event, lk);
-  if (rc != 0) {
-    ESP_LOGE(T, "connect start failed rc=%d", rc);
-    free_link(*lk);
-    s_connecting = false;
-    maybe_scan();
-  }
+  const uint8_t *mac = event->disc.addr.val;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi);
+  int si = slot_of(mac);
+  xSemaphoreGive(s_reg_lock);
+
+  // only registered slots connect; skip if already connected/connecting
+  if (si >= 0 && !L[si].in_use && !s_connecting)
+    connect_slot(si, &event->disc.addr);
   return 0;
 }
 
@@ -484,6 +581,92 @@ static void host_task(void *param) {
   nimble_port_freertos_deinit();
 }
 
+// ---- registered-slot & nearby API ----
+int bluetti_ble_nearby_count(void) {
+  if (!s_reg_lock) return 0;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  int n = nearby_n;
+  xSemaphoreGive(s_reg_lock);
+  return n;
+}
+bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered) {
+  if (!s_reg_lock) return false;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  if (i < 0 || i >= nearby_n) { xSemaphoreGive(s_reg_lock); return false; }
+  const Nearby &x = nearby[i];
+  if (mac) snprintf(mac, macn, "%02X:%02X:%02X:%02X:%02X:%02X", x.mac[5], x.mac[4], x.mac[3], x.mac[2], x.mac[1], x.mac[0]);
+  if (name) { char m[24]; model_of(x.name, m, sizeof(m)); snprintf(name, namen, "%s", m[0] ? m : "BLUETTI"); }
+  if (rssi) *rssi = x.rssi;
+  if (registered) *registered = slot_of(x.mac) >= 0;
+  xSemaphoreGive(s_reg_lock);
+  return true;
+}
+int bluetti_ble_register_nearby(int i) {
+  if (!s_reg_lock) return -1;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  if (i < 0 || i >= nearby_n) { xSemaphoreGive(s_reg_lock); return -1; }
+  int ex = slot_of(nearby[i].mac);
+  if (ex >= 0) { xSemaphoreGive(s_reg_lock); return ex; }
+  int s = -1;
+  for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
+    if (!slots[k].valid) { s = k; break; }
+  if (s < 0) { xSemaphoreGive(s_reg_lock); return -1; }
+  slots[s].valid = true;
+  memcpy(slots[s].mac, nearby[i].mac, 6);
+  slots[s].type = nearby[i].type;
+  model_of(nearby[i].name, slots[s].name, sizeof(slots[s].name));
+  slots[s].capWh = 0;
+  slots[s].sbAC = 10;
+  slots[s].sbDC = 5;
+  save_slots();
+  xSemaphoreGive(s_reg_lock);
+  ESP_LOGI(T, "registered slot %d (%s)", s, slots[s].name);
+  maybe_scan();  // picks the device up and connects it
+  return s;
+}
+void bluetti_ble_unregister(int slot) {
+  if (!s_reg_lock || slot < 0 || slot >= BLUETTI_MAX_UNITS) return;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  slots[slot].valid = false;
+  slots[slot].name[0] = 0;
+  memset(slots[slot].mac, 0, 6);
+  save_slots();
+  xSemaphoreGive(s_reg_lock);
+  if (L[slot].in_use && L[slot].conn != BLE_HS_CONN_HANDLE_NONE)
+    ble_gap_terminate(L[slot].conn, BLE_ERR_REM_USER_CONN_TERM);
+  else if (L[slot].in_use)
+    free_link(L[slot]);
+}
+bool bluetti_ble_slot_valid(int slot) {
+  return slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid;
+}
+bool bluetti_ble_slot_name(int slot, char *name, int n) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS || !slots[slot].valid) { if (n > 0) name[0] = 0; return false; }
+  snprintf(name, n, "%s", slots[slot].name);
+  return true;
+}
+int bluetti_ble_slot_cap_wh(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid) ? slots[slot].capWh : 0;
+}
+void bluetti_ble_slot_set_cap_wh(int slot, int wh) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS || !slots[slot].valid) return;
+  if (wh < 0) wh = 0;
+  slots[slot].capWh = wh;
+  save_slots();
+}
+int bluetti_ble_slot_sb_ac(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid) ? slots[slot].sbAC : 0;
+}
+int bluetti_ble_slot_sb_dc(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid) ? slots[slot].sbDC : 0;
+}
+void bluetti_ble_slot_set_standby(int slot, int ac, int dc) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS || !slots[slot].valid) return;
+  slots[slot].sbAC = ac < 0 ? 0 : ac;
+  slots[slot].sbDC = dc < 0 ? 0 : dc;
+  save_slots();
+}
+
 void bluetti_ble_start(void) {
   esp_log_level_set("NimBLE", ESP_LOG_WARN);
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
@@ -499,6 +682,13 @@ void bluetti_ble_start(void) {
     L[i].dirty = false;
   }
   s_wake = xSemaphoreCreateBinary();
+  s_reg_lock = xSemaphoreCreateMutex();
+  load_slots();  // registered stations from flash
+  {
+    int rc = 0;
+    for (int i = 0; i < BLUETTI_MAX_UNITS; i++) rc += slots[i].valid ? 1 : 0;
+    ESP_LOGI(T, "%d registered slot(s) loaded", rc);
+  }
 
   esp_err_t e = nimble_port_init();
   if (e != ESP_OK) {

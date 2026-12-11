@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <unistd.h>
 
 #include "bluetti_ble.h"
 #include "bluetti_crypto.h"
@@ -349,11 +351,29 @@ static lv_obj_t *resetScreen() {
   return scr;
 }
 
+static bool g_rtcReady = false;  // RTC (RX8130CE) initialized
+static bool g_sdOk = false;      // microSD mounted
+// current local time from the RTC; false if the clock isn't set to a sane value
+static bool nowTm(struct tm *out) {
+  if (!g_rtcReady) return false;
+  if (!espp::M5StackTab5::get().get_rtc_time(*out)) return false;
+  return (out->tm_year + 1900) >= 2023;
+}
+
 static void statusBar(lv_obj_t *scr) {
   lv_obj_t *status = panel(scr, 0, 0, 1280, 52, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
-  lbl(status, "11:12", 0x39F0DF, &lv_font_montserrat_28, 16, 8);
-  lbl(status, "11 DEC 2026", 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
+  struct tm t;
+  if (nowTm(&t)) {
+    char hm[8], dt[20];
+    snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
+    strftime(dt, sizeof(dt), "%d %b %Y", &t);
+    lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 8);
+    lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
+  } else {
+    lbl(status, "--:--", 0x39F0DF, &lv_font_montserrat_28, 16, 8);
+    lbl(status, "SET CLOCK", 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
+  }
   // "BLE" + one dot per connected unit, right-aligned
   int connected = 0;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
@@ -742,6 +762,80 @@ static void onSleepSel(lv_event_t *e) {
   ui_settings_save();
   showSettings();
 }
+// ---- clock set screen (manual RTC time, no NTP needed) ----
+static struct tm g_clkEdit;
+static void showClock();
+static void onClockOpen(lv_event_t *) {
+  if (!nowTm(&g_clkEdit)) {
+    memset(&g_clkEdit, 0, sizeof(g_clkEdit));
+    g_clkEdit.tm_year = 2026 - 1900;
+    g_clkEdit.tm_mon = 0;
+    g_clkEdit.tm_mday = 1;
+    g_clkEdit.tm_hour = 12;
+    g_clkEdit.tm_min = 0;
+  }
+  showClock();
+}
+static void onClkField(lv_event_t *e) {
+  int v = (int)(intptr_t)lv_event_get_user_data(e);
+  int field = v / 2, dir = (v & 1) ? 1 : -1;
+  struct tm &c = g_clkEdit;
+  switch (field) {
+    case 0: c.tm_year += dir; if (c.tm_year < 123) c.tm_year = 123; if (c.tm_year > 199) c.tm_year = 199; break;
+    case 1: c.tm_mon += dir; if (c.tm_mon < 0) c.tm_mon = 11; if (c.tm_mon > 11) c.tm_mon = 0; break;
+    case 2: c.tm_mday += dir; if (c.tm_mday < 1) c.tm_mday = 31; if (c.tm_mday > 31) c.tm_mday = 1; break;
+    case 3: c.tm_hour += dir; if (c.tm_hour < 0) c.tm_hour = 23; if (c.tm_hour > 23) c.tm_hour = 0; break;
+    case 4: c.tm_min += dir; if (c.tm_min < 0) c.tm_min = 59; if (c.tm_min > 59) c.tm_min = 0; break;
+  }
+  showClock();
+}
+static void onClockSave(lv_event_t *) {
+  g_clkEdit.tm_sec = 0;
+  g_clkEdit.tm_isdst = 0;
+  if (g_rtcReady) espp::M5StackTab5::get().set_rtc_time(g_clkEdit);
+  showSettings();
+}
+static void onClockBack(lv_event_t *) { showSettings(); }
+static void showClock() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "SET CLOCK", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  const char *fn[5] = {"YEAR", "MONTH", "DAY", "HOUR", "MIN"};
+  int vals[5] = {g_clkEdit.tm_year + 1900, g_clkEdit.tm_mon + 1, g_clkEdit.tm_mday, g_clkEdit.tm_hour, g_clkEdit.tm_min};
+  for (int i = 0; i < 5; i++) {
+    int x = 250 + i * 198;
+    lbl(scr, fn[i], C_DIM, &lv_font_montserrat_28, x + 4, 140);
+    lv_obj_t *up = panel(scr, x, 178, 180, 76, 0x0C141B, C_GRAY);
+    lv_obj_set_style_border_width(up, 2, 0);
+    lv_obj_t *ul = lbl(up, "+", C_SKY, &lv_font_montserrat_48, 0, 0);
+    lv_obj_center(ul);
+    clk(up, onClkField, LV_EVENT_CLICKED, (void *)(intptr_t)(i * 2 + 1));
+    lv_obj_t *vp = panel(scr, x, 262, 180, 80, C_TILE, C_TILE_BD);
+    char vb[8];
+    snprintf(vb, sizeof(vb), i == 0 ? "%d" : "%02d", vals[i]);
+    lv_obj_t *vl = lbl(vp, vb, C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(vl);
+    lv_obj_t *dn = panel(scr, x, 350, 180, 76, 0x0C141B, C_GRAY);
+    lv_obj_set_style_border_width(dn, 2, 0);
+    lv_obj_t *dl = lbl(dn, "-", C_SKY, &lv_font_montserrat_48, 0, 0);
+    lv_obj_center(dl);
+    clk(dn, onClkField, LV_EVENT_CLICKED, (void *)(intptr_t)(i * 2 + 0));
+  }
+
+  lv_obj_t *sv = panel(scr, 250, 468, 260, 70, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(sv, 2, 0);
+  lv_obj_t *sl = lbl(sv, "SAVE", C_CYAN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(sl);
+  clk(sv, onClockSave, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *back = panel(scr, 530, 468, 260, 70, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onClockBack, LV_EVENT_CLICKED, nullptr);
+}
+
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -778,7 +872,24 @@ static void showSettings() {
     clk(p, onSleepSel, LV_EVENT_CLICKED, (void *)(intptr_t)mins[i]);
   }
 
-  lv_obj_t *back = panel(scr, 250, 460, 220, 64, 0x0C141B, C_PANEL_BD);
+  // clock + storage
+  lbl(scr, "CLOCK & STORAGE", C_DIM, &lv_font_montserrat_28, 250, 440);
+  lv_obj_t *clkb = panel(scr, 250, 478, 320, 76, 0x0C141B, C_SKY);
+  lv_obj_set_style_border_width(clkb, 2, 0);
+  lv_obj_t *cl = lbl(clkb, "SET CLOCK >", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(cl);
+  clk(clkb, onClockOpen, LV_EVENT_CLICKED, nullptr);
+  char sd[48];
+  if (g_sdOk) {
+    uint32_t mb = 0, fmb = 0;
+    espp::M5StackTab5::get().get_sd_card_info(&mb, &fmb);
+    snprintf(sd, sizeof(sd), "SD: %u / %u MB free", (unsigned)fmb, (unsigned)mb);
+  } else {
+    snprintf(sd, sizeof(sd), "SD: not detected");
+  }
+  lbl(scr, sd, g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 610, 500);
+
+  lv_obj_t *back = panel(scr, 250, 584, 220, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
@@ -1094,6 +1205,38 @@ static void cryptoSelfTest() {
   ESP_LOGI(TAG, "crypto init ok (ready=%d)", (int)c.ready());
 }
 
+// Append one CSV line per connected unit, once a minute, to the SD card.
+static void sdLogTick() {
+  if (!g_sdOk) return;
+  static int64_t lastLog = 0;
+  int64_t now = esp_timer_get_time();
+  if (lastLog != 0 && now - lastLog < 60000000LL) return;
+  lastLog = now;
+
+  struct tm t;
+  bool haveTime = nowTm(&t);
+  char fn[64], ts[24];
+  if (haveTime) {
+    snprintf(fn, sizeof(fn), "/sdcard/bluetti_%04d%02d%02d.csv", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M", &t);
+  } else {
+    snprintf(fn, sizeof(fn), "/sdcard/bluetti_notime.csv");
+    snprintf(ts, sizeof(ts), "%lu", (unsigned long)(now / 1000000));
+  }
+  bool isNew = (access(fn, F_OK) != 0);
+  FILE *f = fopen(fn, "a");
+  if (!f) return;
+  if (isNew) fprintf(f, "time,unit,model,soc,ac_in,dc_in,ac_out,dc_out,pack_v,pack_a,temp_c,rem_wh\n");
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    if (!L.connected) continue;
+    fprintf(f, "%s,%d,%s,%d,%d,%d,%d,%d,%.2f,%.1f,%d,%.0f\n", ts, i + 1, L.model, L.soc,
+            L.acIn, L.dcIn, L.acOut, L.dcOut, L.packV / 100.0f, L.packI / 10.0f, L.tempC, en[i].remWh);
+  }
+  fclose(f);
+}
+
 extern "C" void app_main(void) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
   modbusSelfTest();
@@ -1126,6 +1269,14 @@ extern "C" void app_main(void) {
   ui_settings_load();     // brightness + sleep timeout
   tab5.brightness((float)g_brightness);
 
+  g_rtcReady = tab5.initialize_rtc();  // RX8130CE real-time clock
+  ESP_LOGI(TAG, "RTC %s", g_rtcReady ? "ready" : "unavailable");
+  {
+    espp::M5StackTab5::SdCardConfig cfg;  // defaults: no format, 5 files
+    g_sdOk = tab5.initialize_sdcard(cfg) && tab5.is_sd_card_available();
+    ESP_LOGI(TAG, "SD card %s", g_sdOk ? "mounted" : "not detected");
+  }
+
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
 
@@ -1152,6 +1303,7 @@ extern "C" void app_main(void) {
         g_slept = false;
       }
     }
+    sdLogTick();  // CSV logging to SD, once a minute
     // live BLE data -> redraw the dashboard only when the shown unit's values
     // actually changed (idle stations no longer trigger constant rebuilds)
     bool moved = applyLive();

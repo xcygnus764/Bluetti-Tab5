@@ -30,6 +30,7 @@
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "esp_system.h"  // esp_restart() for the manual restore button
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -123,12 +124,16 @@ static int capFor(const char *model) {
 struct UEnergy {
   bool init;
   int64_t last;               // us of last integration step
-  double totIn, totOut;       // session cumulative Wh
+  double totIn, totOut;       // cumulative Wh since the last full charge (persisted; reset at 100%)
   double hrIn[60], hrOut[60];  // one-minute buckets -> rolling last hour
   int bucket;
   int64_t bucketStart;
   double remWh;               // remaining-energy estimate (finer than integer SOC)
-  int lastSoc;
+  double lastIn, lastOut;     // previous sample for the trapezoid (-1 = none yet)
+  bool remValid;              // remWh has been seeded (from a full charge or the %)
+  bool remEst;                // remWh is an estimate (seeded from %, or after a gap)
+  int lastSoc;                // to detect the 0->100% transition (full-charge reset)
+  int64_t initAt;             // us when integration started (for the hour-average fallback)
 };
 static UEnergy en[BLUETTI_MAX_UNITS];
 static int64_t en_lastSave[BLUETTI_MAX_UNITS];
@@ -171,15 +176,23 @@ static void totalSave(int i) {
   en_lastSave[i] = esp_timer_get_time();
 }
 
-static void energyReset(UEnergy &e, int cap, int soc, int64_t now) {
+static void energyReset(UEnergy &e, int /*cap*/, int soc, int64_t now) {
   e.last = now;
   e.bucketStart = now;
   e.bucket = 0;
   for (int k = 0; k < 60; k++) { e.hrIn[k] = 0; e.hrOut[k] = 0; }
-  e.remWh = cap * soc / 100.0f;
+  e.lastIn = e.lastOut = -1;  // no previous sample for the trapezoid yet
+  e.remValid = false;         // remWh re-seeds from the % on the next step
+  e.remEst = false;
   e.lastSoc = soc;
+  e.initAt = now;
   e.init = true;
 }
+// Energy model ported from CoreS3: count what actually goes in/out of the
+// battery (reg100xV x reg101xA, direction from reg103 chgState); fall back to
+// port watts + the standby setting when the pack values are unavailable;
+// trapezoid integration; remaining seeds from the % until a full charge, resets
+// to the rated capacity at 100%, and is NOT pulled back to the integer % after.
 static void energyStep(int i, const bluetti_live_t &L, int cap) {
   UEnergy &e = en[i];
   int64_t now = esp_timer_get_time();
@@ -187,34 +200,77 @@ static void energyStep(int i, const bluetti_live_t &L, int cap) {
     totalLoad(i, &e.totIn, &e.totOut);  // resume lifetime totals for this device
     energyReset(e, cap, L.soc, now);
     en_lastSave[i] = now;
-    return;
   }
+
+  // full-charge handling (CoreS3): at each 0->100% transition the IN/OUT totals
+  // restart and the remaining meter resets to the rated capacity.
+  bool justFull = (L.soc >= 100 && e.lastSoc >= 0 && e.lastSoc < 100);
+  if (justFull) {
+    e.totIn = 0;
+    e.totOut = 0;
+    totalSave(i);  // persist the reset so it survives a reboot
+  }
+  if (cap > 0) {
+    if (justFull) {
+      e.remWh = cap;
+      e.remValid = true;
+      e.remEst = false;
+    } else if (!e.remValid && L.soc > 0) {  // first REAL reading (skip the pre-poll soc=0)
+      int s = L.soc > 100 ? 100 : L.soc;
+      e.remWh = cap * s / 100.0f;
+      e.remValid = true;
+      e.remEst = (L.soc < 100);
+    }
+  }
+  e.lastSoc = L.soc;
+
+  // choose what to count: battery-side watts when the pack reports them,
+  // otherwise the port watts plus the configured standby draw
+  int win, wout;
+  bool cellMode = L.packV > 0 && L.packI >= 0 && L.chgState >= 0 && L.chgState <= 2;
+  if (cellMode) {
+    int bw = (int)(L.packV / 100.0f * L.packI / 10.0f + 0.5f);
+    if (L.chgState == 1) { win = bw; wout = 0; }  // charging
+    else { win = 0; wout = bw; }                  // discharging / idle draw
+  } else {
+    int sb = (L.acOn ? bluetti_ble_slot_sb_ac(i) : 0) + (L.dcOn ? bluetti_ble_slot_sb_dc(i) : 0);
+    win = L.acIn + L.dcIn;
+    wout = L.acOut + L.dcOut + sb;
+  }
+
   float dt_h = (now - e.last) / 3.6e9f;  // microseconds -> hours
   e.last = now;
-  if (dt_h <= 0) return;
-  if (dt_h > 0.5f) { energyReset(e, cap, L.soc, now); return; }  // long gap
-  int inW = L.acIn + L.dcIn, outW = L.acOut + L.dcOut;
-  int rolls = 0;
-  while (now - e.bucketStart >= 60000000LL && rolls < 60) {
-    e.bucketStart += 60000000LL;
-    e.bucket = (e.bucket + 1) % 60;
-    e.hrIn[e.bucket] = 0;
-    e.hrOut[e.bucket] = 0;
-    rolls++;
+  const float GAP_INTEG_H = 30.0f / 3600.0f;   // CoreS3 ENERGY_MAX_GAP_MS: integrate only across <=30 s
+  const float GAP_EST_H = 300.0f / 3600.0f;    // >5 min missed -> mark the remaining an estimate
+  if (dt_h > 0 && dt_h <= GAP_INTEG_H && e.lastIn >= 0) {
+    float ei = (e.lastIn + win) * 0.5f * dt_h;   // trapezoid
+    float eo = (e.lastOut + wout) * 0.5f * dt_h;
+    int rolls = 0;
+    while (now - e.bucketStart >= 60000000LL && rolls < 60) {
+      e.bucketStart += 60000000LL;
+      e.bucket = (e.bucket + 1) % 60;
+      e.hrIn[e.bucket] = 0;
+      e.hrOut[e.bucket] = 0;
+      rolls++;
+    }
+    e.hrIn[e.bucket] += ei;
+    e.hrOut[e.bucket] += eo;
+    e.totIn += ei;
+    e.totOut += eo;
+    if (e.remValid) {
+      e.remWh += ei - eo;
+      if (cap > 0) {
+        if (e.remWh < 0) e.remWh = 0;
+        if (e.remWh > cap) e.remWh = cap;
+      }
+    }
+  } else if (dt_h > GAP_EST_H) {
+    if (e.remValid) e.remEst = true;  // missed a stretch: mark estimate, don't reset
   }
-  e.hrIn[e.bucket] += inW * dt_h;
-  e.hrOut[e.bucket] += outW * dt_h;
-  e.totIn += inW * dt_h;
-  e.totOut += outW * dt_h;
-  // remaining energy: integrate cell-side watts (V x A, signed) for finer %
-  float cellW = (L.packV / 100.0f) * (L.packI / 10.0f);
-  e.remWh += cellW * dt_h;
-  if (cap > 0) {
-    if (e.remWh < 0) e.remWh = 0;
-    if (e.remWh > cap) e.remWh = cap;
-  }
-  if (L.soc != e.lastSoc) { e.remWh = cap * L.soc / 100.0f; e.lastSoc = L.soc; }  // resync drift
-  if (now - en_lastSave[i] >= 300000000LL) totalSave(i);  // persist every 5 min
+  e.lastIn = win;
+  e.lastOut = wout;
+
+  if (now - en_lastSave[i] >= 300000000LL) totalSave(i);  // persist lifetime totals every 5 min
 }
 static void energyClear(int i) {
   if (en[i].init) totalSave(i);  // flush lifetime totals on disconnect
@@ -229,10 +285,66 @@ static void energyResyncCap(int i) {
   bluetti_ble_get_live(i, &L);
   int cap = bluetti_ble_slot_cap_wh(i);
   if (cap == 0) cap = capFor(L.model);  // 0 = AUTO: use the model default
-  if (cap > 0) {
-    en[i].remWh = cap * L.soc / 100.0f;
+  if (cap > 0) {  // restart the remaining meter from the station's % (like CoreS3 on a cap edit)
+    int s = L.soc < 0 ? 0 : (L.soc > 100 ? 100 : L.soc);
+    en[i].remWh = cap * s / 100.0f;
+    en[i].remValid = true;
+    en[i].remEst = (L.soc < 100);
     en[i].lastSoc = L.soc;
   }
+}
+
+// ---- time to full / empty (ported from CoreS3) ----
+// Prefer the station's own estimate (reg104/105, chosen by reg103); when that
+// is absent/out of range, compute from the last hour's average net power.
+struct TimeEst {
+  bool ok, station, charging, idle;
+  float hours;
+};
+static double hrSum(const double *b) {
+  double s = 0;
+  for (int k = 0; k < 60; k++) s += b[k];
+  return s;
+}
+static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
+  TimeEst t = {false, false, false, false, 0};
+  int stMin = L.chgState == 1 ? L.minFull : L.minEmpty;  // station's own figure
+  if (L.chgState >= 0 && L.chgState <= 2 && stMin > 0 && stMin < 65535) {
+    t.ok = t.station = true;
+    t.charging = (L.chgState == 1);
+    t.idle = (L.chgState == 0);
+    t.hours = stMin / 60.0f;
+    return t;
+  }
+  if (i < 0 || i >= BLUETTI_MAX_UNITS || !en[i].init || cap <= 0) return t;
+  int64_t now = esp_timer_get_time();
+  int mins = (int)((now - en[i].initAt) / 60000000LL);  // minutes of data gathered
+  if (mins > 60) mins = 60;
+  if (mins < 5) return t;  // just connected: wait for a few minutes of data
+  float rem = en[i].remValid ? (float)en[i].remWh : (L.soc >= 0 ? L.soc * cap / 100.0f : -1);
+  if (rem < 0) return t;
+  if (rem > cap) rem = cap;
+  float netW = (float)(hrSum(en[i].hrOut) - hrSum(en[i].hrIn)) * 60.0f / mins;  // +ve = discharging
+  t.ok = true;
+  if (netW > 1.0f) {
+    t.hours = rem / netW;  // discharging: time to empty
+  } else if (netW < -1.0f) {
+    t.charging = true;
+    t.hours = (cap - rem) / (-netW);  // charging: time to full
+  } else {
+    t.idle = true;
+  }
+  return t;
+}
+static void hmText(float h, char *b, size_t n) {  // 6.33 -> "6:20", 41.5 -> "1d 18", huge -> ">99d"
+  if (h >= 24.0f) {
+    int hh = (int)(h + 0.5f);
+    if (hh >= 100 * 24) { snprintf(b, n, ">99d"); return; }
+    snprintf(b, n, "%dd %d", hh / 24, hh % 24);
+    return;
+  }
+  int m = (int)(h * 60 + 0.5f);
+  snprintf(b, n, "%d:%02d", m / 60, m % 60);
 }
 
 // ---- accessors for the web / Siri module (bluetti_web.cpp) ----
@@ -315,8 +427,15 @@ static bool applyLive() {
       u.hourOutWh = (int)(ho + 0.5);
       u.totalInWh = (int)(en[i].totIn + 0.5f);
       u.totalOutWh = (int)(en[i].totOut + 0.5f);
-      u.remainKWh = en[i].remWh / 1000.0f;
-      u.calcPct = cap > 0 ? en[i].remWh / cap * 100.0f : 0;
+      // until the integrator is seeded (remValid), show the %-based estimate so
+      // REMAIN never flashes 0 Wh on connect / before the model/capacity is known
+      if (en[i].remValid) {
+        u.remainKWh = en[i].remWh / 1000.0f;
+        u.calcPct = cap > 0 ? en[i].remWh / cap * 100.0f : L.soc;
+      } else {
+        u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
+        u.calcPct = L.soc;
+      }
     } else {
       u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
       u.calcPct = L.soc;
@@ -382,7 +501,9 @@ static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label
                  uint32_t valColor) {
   lv_obj_t *t = panel(parent, x, y, w, h, C_TILE, C_TILE_BD);
   lbl(t, label, C_LABEL, &lv_font_montserrat_28, 14, 12);
-  lbl(t, value, valColor, &lv_font_montserrat_28, 14, 54);
+  // value: one size larger (48) and right-aligned
+  lv_obj_t *v = lbl(t, value, valColor, &lv_font_montserrat_48, 0, 0);
+  lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -14, 44);
 }
 
 // ---- screens ----
@@ -659,17 +780,33 @@ static void showDashboard() {
   uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
   lbl(scr, buf, socCol, &lv_font_montserrat_48, mx, 98);
   bool curLive = liveUnit(cur);
-  const char *dstate = !curLive ? "CONNECTING" : (u.charging ? "CHARGING" : "IDLE");
-  lbl(scr, dstate, !curLive ? C_AMBER : (u.charging ? C_GREEN : C_DIM), &lv_font_montserrat_28, mx + 160, 108);
+  bool discharging = (u.acOutW + u.dcOutW) > 0;
+  const char *dstate = !curLive ? "CONNECTING" : (u.charging ? "CHARGING" : discharging ? "DISCHARGING" : "IDLE");
+  uint32_t dcol = !curLive ? C_AMBER : (u.charging ? C_GREEN : discharging ? C_SKY : C_DIM);
+  lbl(scr, dstate, dcol, &lv_font_montserrat_28, mx + 160, 108);
 
+  // time to full / empty — CoreS3 style: one figure, station estimate or our own
+  bluetti_live_t Lc;
+  bluetti_ble_get_live(cur, &Lc);
+  int capc = bluetti_ble_slot_cap_wh(cur);
+  if (capc == 0) capc = capFor(Lc.model);
+  TimeEst te = timeEstimate(cur, Lc, capc);
   char lf[40];
-  snprintf(lf, sizeof(lf), "LEFT %dh%02dm", u.leftMin / 60, u.leftMin % 60);
-  lv_obj_t *lft = lbl(scr, lf, 0xEAFFF8, &lv_font_montserrat_28, 0, 0);
+  uint32_t tcol = 0xEAFFF8;
+  if (!te.ok) {
+    snprintf(lf, sizeof(lf), "---");
+  } else if (te.idle) {
+    snprintf(lf, sizeof(lf), "IDLE");
+    tcol = C_DIM;
+  } else {
+    char hb[16];
+    hmText(te.hours, hb, sizeof(hb));
+    // "~" marks our own estimate (no station figure); FULL when charging, else LEFT
+    snprintf(lf, sizeof(lf), "%s%s %s", te.station ? "" : "~", te.charging ? "FULL" : "LEFT", hb);
+    tcol = te.charging ? C_GREEN : 0xEAFFF8;
+  }
+  lv_obj_t *lft = lbl(scr, lf, tcol, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(lft, LV_ALIGN_TOP_RIGHT, -24, 72);
-  char ff[40];
-  snprintf(ff, sizeof(ff), "FULL %dh%02dm", u.fullMin / 60, u.fullMin % 60);
-  lv_obj_t *ful = lbl(scr, ff, C_SKY, &lv_font_montserrat_14, 0, 0);
-  lv_obj_align(ful, LV_ALIGN_TOP_RIGHT, -24, 112);
 
   // tiles: col1 battery, col2 AC, col3 DC / row1 in-side, row2 out-side
   int ty1 = 180, ty2 = ty1 + th + 14;
@@ -1393,6 +1530,26 @@ static void showSiri() {
   clk(back, [](lv_event_t *) { showSettings(); }, LV_EVENT_CLICKED, nullptr);
 }
 
+static char g_setMsg[48] = "";  // transient status line on the settings screen
+static void onBackupNow(lv_event_t *) {
+  if (!g_sdOk) { snprintf(g_setMsg, sizeof(g_setMsg), "No SD card"); showSettings(); return; }
+  bluetti_backup_save();
+  snprintf(g_setMsg, sizeof(g_setMsg), "Backed up to SD");
+  showSettings();
+}
+static void onRestoreNow(lv_event_t *) {
+  if (!g_sdOk) { snprintf(g_setMsg, sizeof(g_setMsg), "No SD card"); showSettings(); return; }
+  int n = bluetti_backup_restore_all();  // force-overwrite all settings from SD
+  if (n < 0) snprintf(g_setMsg, sizeof(g_setMsg), "No backup on SD");
+  else if (n == 0) snprintf(g_setMsg, sizeof(g_setMsg), "Nothing to restore");
+  else snprintf(g_setMsg, sizeof(g_setMsg), "Restored %d - rebooting...", n);
+  showSettings();
+  if (n > 0) {  // reboot so running modules (units, Wi-Fi) reload from NVS
+    lv_refr_now(lv_display_get_default());
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    esp_restart();
+  }
+}
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -1498,6 +1655,22 @@ static void showSettings() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+
+  // backup / restore buttons (SD) + status line
+  uint32_t bcol = g_sdOk ? C_GREEN : C_GRAY, rcol = g_sdOk ? C_AMBER : C_GRAY;
+  lv_obj_t *bkb = panel(scr, 510, 626, 236, 64, 0x0C141B, bcol);
+  lv_obj_set_style_border_width(bkb, 2, 0);
+  lv_obj_t *bkl = lbl(bkb, "BACKUP NOW", g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bkl);
+  clk(bkb, onBackupNow, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *reb = panel(scr, 758, 626, 236, 64, 0x0C141B, rcol);
+  lv_obj_set_style_border_width(reb, 2, 0);
+  lv_obj_t *rel = lbl(reb, "RESTORE", g_sdOk ? C_AMBER : C_DIM, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(rel);
+  clk(reb, onRestoreNow, LV_EVENT_CLICKED, nullptr);
+
+  if (g_setMsg[0]) lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_28, 1012, 642);
 }
 
 // ---- statistics screen (today / month / year energy) ----
@@ -2165,13 +2338,6 @@ extern "C" void app_main(void) {
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     vTaskDelay(pdMS_TO_TICKS(10));
-    ++beat;
-    if (beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
-    if (beat % 200 == 0) {  // ~2s battery trace (captures pre-Wi-Fi charge state)
-      auto bs = tab5.read_battery_status();
-      ESP_LOGI(TAG, "batt: present=%d charging=%d chgIC=%d pct=%.0f V=%.2f I=%.0fmA P=%.0fmW",
-               bs.is_present, bs.is_charging, tab5.get_charging_status(), bs.charge_percent,
-               bs.voltage_v, bs.current_ma, bs.power_mw);
-    }
+    if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }
 }

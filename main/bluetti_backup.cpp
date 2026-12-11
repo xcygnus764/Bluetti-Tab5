@@ -101,17 +101,17 @@ static int readStr(FILE *f, char *out, int max) {
   return n;
 }
 
-bool bluetti_backup_restore_if_needed(void) {
+// force=false: fill only NVS keys the device is missing (safe, used at boot).
+// force=true : overwrite every key from the backup (manual "restore" button).
+// Returns the number of keys written, or -1 if no valid backup was read.
+static int do_restore(bool force) {
   FILE *f = fopen(PATH, "rb");
-  if (!f) return false;
+  if (!f) return -1;
   char magic[8];
   if (fread(magic, 1, sizeof(magic), f) != sizeof(magic) || memcmp(magic, MAGIC, 6) != 0) {
     fclose(f);
-    return false;
+    return -1;
   }
-  // Fill only the NVS keys the device is currently missing. Keys that already
-  // exist keep their value, so this is safe to run on every boot and restores
-  // partial losses too (e.g. Wi-Fi gone but registered units still present).
   int restored = 0, present = 0;
   while (true) {
     char ns[32], key[32];
@@ -125,7 +125,7 @@ bool bluetti_backup_restore_if_needed(void) {
     uint8_t buf[256];
     if (len > sizeof(buf)) break;
     if (len && fread(buf, 1, len, f) != len) break;
-    if (nvsKeyExists(ns, key)) { present++; continue; }  // already set: don't overwrite
+    if (!force && nvsKeyExists(ns, key)) { present++; continue; }  // keep current value
     nvs_handle_t h;
     if (nvs_open(ns, NVS_READWRITE, &h) != ESP_OK) continue;
     if (type == 'b')
@@ -143,9 +143,12 @@ bool bluetti_backup_restore_if_needed(void) {
     restored++;
   }
   fclose(f);
-  ESP_LOGI(TAG, "restore: %d filled, %d already present", restored, present);
-  return restored > 0;
+  ESP_LOGI(TAG, "restore(%s): %d written, %d kept", force ? "force" : "fill", restored, present);
+  return restored;
 }
+
+bool bluetti_backup_restore_if_needed(void) { return do_restore(false) > 0; }
+int bluetti_backup_restore_all(void) { return do_restore(true); }
 
 void bluetti_backup_tick(void) {
   static int64_t last = 0;

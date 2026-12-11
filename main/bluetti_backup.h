@@ -13,6 +13,11 @@ extern "C" {
 // into NVS so the normal load paths pick it up. Returns true if it restored.
 bool bluetti_backup_restore_if_needed(void);
 
+// Force-restore: overwrite ALL settings from the SD backup (manual button).
+// Returns the number of keys written, or -1 if no valid backup. A reboot is
+// needed afterwards for running modules (BLE units, Wi-Fi) to pick up the change.
+int bluetti_backup_restore_all(void);
+
 void bluetti_backup_save(void);  // write current NVS settings to SD now
 void bluetti_backup_tick(void);  // periodic auto-save (call from the main loop)
 

@@ -1,0 +1,6 @@
+dependencies:
+  idf:
+    version: ">=5.4"
+  # M5Stack Tab5 Board Support Package (display, touch, power, IMU, RTC).
+  # Auto-detects the panel revision (ILI9881 / ST7123 / ST7121).
+  espp/m5stack-tab5: "^1.5.1"

@@ -11,6 +11,7 @@
 
 #include "bluetti_ble.h"
 #include "bluetti_crypto.h"
+#include "bluetti_light.h"
 #include "bluetti_modbus.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -157,6 +158,8 @@ static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label
 static void showDashboard();
 static void showOverview();
 static void showScreen(int which);  // 0 STATS, 1 SETUP, 2 LIGHT
+static void showLight();
+static void showSettings();
 
 // event handlers
 static void onStationTap(lv_event_t *) {
@@ -184,7 +187,12 @@ static void onLED(lv_event_t *) {
   units[cur].ledOn = !units[cur].ledOn;
   showDashboard();
 }
-static void onNav(lv_event_t *e) { showScreen((int)(intptr_t)lv_event_get_user_data(e)); }
+static void onNav(lv_event_t *e) {
+  int i = (int)(intptr_t)lv_event_get_user_data(e);
+  if (i == 2) showLight();
+  else if (i == 1) showSettings();
+  else showScreen(0);  // STATS (statistics screen comes in the next build)
+}
 static void onBack(lv_event_t *) { showDashboard(); }
 static void onPickUnit(lv_event_t *e) {
   cur = (int)(intptr_t)lv_event_get_user_data(e);
@@ -389,6 +397,68 @@ static void showScreen(int which) {
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 }
 
+// ---- external light screen (Grove-MOSFET on Port.A G53) ----
+static void onLightLevel(lv_event_t *e) {
+  bluetti_light_set((int)(intptr_t)lv_event_get_user_data(e));
+  showLight();
+}
+static void showLight() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "EXTERNAL LIGHT", C_AMBER, &lv_font_montserrat_48, 260, 84);
+  char cur[32];
+  snprintf(cur, sizeof(cur), "level %d / 10", bluetti_light_get());
+  lbl(scr, cur, C_LIGHT, &lv_font_montserrat_28, 260, 162);
+
+  const int levels[5] = {0, 2, 5, 8, 10};
+  const char *nm[5] = {"OFF", "2", "5", "8", "FULL"};
+  for (int i = 0; i < 5; i++) {
+    bool on = bluetti_light_get() == levels[i];
+    lv_obj_t *b = panel(scr, 260 + i * 150, 230, 130, 120, on ? 0x231A06 : 0x0C141B, on ? C_AMBER : C_GRAY);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_t *l = lbl(b, nm[i], on ? C_AMBER : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(l);
+    clk(b, onLightLevel, LV_EVENT_CLICKED, (void *)(intptr_t)levels[i]);
+  }
+  lv_obj_t *back = panel(scr, 260, 380, 220, 70, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+}
+
+// ---- settings screen (screen brightness) ----
+static int g_brightness = 80;  // current screen brightness %
+static void onBrightness(lv_event_t *e) {
+  g_brightness = (int)(intptr_t)lv_event_get_user_data(e);
+  espp::M5StackTab5::get().brightness((float)g_brightness);
+  showSettings();
+}
+static void showSettings() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 260, 84);
+  lbl(scr, "Screen brightness", C_DIM, &lv_font_montserrat_28, 260, 170);
+  const int b[4] = {20, 50, 80, 100};
+  for (int i = 0; i < 4; i++) {
+    bool on = g_brightness == b[i];
+    lv_obj_t *p = panel(scr, 260 + i * 150, 220, 130, 100, 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_set_style_border_width(p, on ? 2 : 1, 0);
+    char t[8];
+    snprintf(t, sizeof(t), "%d%%", b[i]);
+    lv_obj_t *l = lbl(p, t, on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(l);
+    clk(p, onBrightness, LV_EVENT_CLICKED, (void *)(intptr_t)b[i]);
+  }
+  lv_obj_t *back = panel(scr, 260, 350, 220, 70, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+}
+
 static void modbusSelfTest() {
   Bytes req = bluetti::buildRead(100, 6);
   char line[64] = {0};
@@ -427,6 +497,8 @@ extern "C" void app_main(void) {
 
   ESP_LOGI(TAG, "display %ux%u (landscape)", (unsigned)lv_display_get_horizontal_resolution(disp),
            (unsigned)lv_display_get_vertical_resolution(disp));
+
+  bluetti_light_begin();  // external light PWM on Port.A G53
 
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");

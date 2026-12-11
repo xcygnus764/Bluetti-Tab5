@@ -397,6 +397,7 @@ static void host_task(void *param) {
 }
 
 void bluetti_ble_start(void) {
+  esp_log_level_set("NimBLE", ESP_LOG_WARN);  // quiet the per-write GATT spam
   s_lock = xSemaphoreCreateMutex();
   s_crypto_lock = xSemaphoreCreateMutex();
   s_resp_q = xQueueCreate(8, sizeof(Frame));

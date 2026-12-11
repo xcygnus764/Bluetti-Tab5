@@ -55,6 +55,7 @@ struct Unit {
   int totalInWh, totalOutWh;
   int battCycles;
   int battHealth;  // percent
+  int ledMode;     // 0 off, 1 cool, 2 warm, 3 SOS
 };
 
 static Unit units[4] = {
@@ -66,6 +67,12 @@ static Unit units[4] = {
 static int numUnits = 2;  // units currently "paired"
 static int cur = 0;
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT
+
+// snapshot of what the dashboard last drew, so live updates only trigger a
+// redraw when the *displayed* unit's visible values actually change.
+static Unit g_dashShown;
+static int g_dashShownCur = -1;
+static int g_dashShownPanel = -1;
 
 // units[i] mirror BLE link slot i.
 static bool g_live_connected = false;  // is the *current* unit connected
@@ -108,6 +115,7 @@ static bool applyLive() {
     u.acOn = L.acOn;
     u.dcOn = L.dcOn;
     u.ledOn = L.ledOn;
+    u.ledMode = L.ledMode;
     u.leftMin = L.minEmpty;
     u.fullMin = L.minFull;
     int cap = capFor(L.model);
@@ -191,32 +199,42 @@ static void onPanelTap(lv_event_t *) {
   showDashboard();
 }
 static bool liveUnit(int u);  // unit u is the live BLE-connected station
+// Control handlers update local state immediately (optimistic) so the UI flips
+// at once, then send to the station; the next poll read-back confirms/corrects.
 static void onAC(lv_event_t *) {
-  if (liveUnit(cur)) { bluetti_ble_set_output(cur, 0, !units[cur].acOn); return; }
-  units[cur].acOn = !units[cur].acOn;
+  bool nv = !units[cur].acOn;
+  units[cur].acOn = nv;
+  if (liveUnit(cur)) bluetti_ble_set_output(cur, 0, nv);
   showDashboard();
 }
 static void onDC(lv_event_t *) {
-  if (liveUnit(cur)) { bluetti_ble_set_output(cur, 1, !units[cur].dcOn); return; }
-  units[cur].dcOn = !units[cur].dcOn;
+  bool nv = !units[cur].dcOn;
+  units[cur].dcOn = nv;
+  if (liveUnit(cur)) bluetti_ble_set_output(cur, 1, nv);
   showDashboard();
 }
 static void onLED(lv_event_t *) {
-  if (liveUnit(cur)) { bluetti_ble_set_output(cur, 2, !units[cur].ledOn); return; }
-  units[cur].ledOn = !units[cur].ledOn;
+  int m = (units[cur].ledMode + 1) & 3;  // off -> cool -> warm -> SOS -> off
+  units[cur].ledMode = m;
+  units[cur].ledOn = (m != 0);
+  if (liveUnit(cur)) bluetti_ble_set_led_mode(cur, m);
   showDashboard();
 }
 // per-unit toggles used by the 4-up overview cards
 static void showOverview();
 static void onAcUnit(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
-  if (liveUnit(i)) bluetti_ble_set_output(i, 0, !units[i].acOn);
-  else { units[i].acOn = !units[i].acOn; showOverview(); }
+  bool nv = !units[i].acOn;
+  units[i].acOn = nv;
+  if (liveUnit(i)) bluetti_ble_set_output(i, 0, nv);
+  showOverview();
 }
 static void onDcUnit(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
-  if (liveUnit(i)) bluetti_ble_set_output(i, 1, !units[i].dcOn);
-  else { units[i].dcOn = !units[i].dcOn; showOverview(); }
+  bool nv = !units[i].dcOn;
+  units[i].dcOn = nv;
+  if (liveUnit(i)) bluetti_ble_set_output(i, 1, nv);
+  showOverview();
 }
 static void showDevice();
 static void onNav(lv_event_t *e) {
@@ -297,12 +315,29 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   }
 }
 
+// True if the displayed unit (or panel mode) differs from what the dashboard
+// last drew — i.e. a redraw is actually warranted.
+static bool dashChanged() {
+  if (cur != g_dashShownCur || panelMode != g_dashShownPanel) return true;
+  const Unit &a = units[cur], &b = g_dashShown;
+  return a.soc != b.soc || a.charging != b.charging || a.tempC != b.tempC ||
+         a.acInW != b.acInW || a.dcInW != b.dcInW || a.acOutW != b.acOutW || a.dcOutW != b.dcOutW ||
+         a.acOn != b.acOn || a.dcOn != b.dcOn || a.ledMode != b.ledMode ||
+         a.leftMin != b.leftMin || a.fullMin != b.fullMin || a.remainKWh != b.remainKWh ||
+         a.hourInWh != b.hourInWh || a.hourOutWh != b.hourOutWh ||
+         a.totalInWh != b.totalInWh || a.totalOutWh != b.totalOutWh ||
+         strncmp(a.model, b.model, sizeof(a.model)) != 0;
+}
+
 static void showDashboard() {
   g_screen = 0;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, false);
   Unit &u = units[cur];
+  g_dashShown = u;  // sync snapshot so the live loop won't redraw until data moves
+  g_dashShownCur = cur;
+  g_dashShownPanel = panelMode;
 
   const int mx = 230, gx = 20, tw = 320, th = 84, bw = 320;
   char buf[24], l1[64];
@@ -385,7 +420,9 @@ static void showDashboard() {
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_t *n = lbl(bt, btns[i].name, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 24);
-    lv_obj_t *s = lbl(bt, btns[i].state ? btns[i].on : btns[i].off, tx, &lv_font_montserrat_28, 0, 0);
+    static const char *ledNm[4] = {"OFF", "COOL", "WARM", "SOS"};
+    const char *sub = (i == 2) ? ledNm[u.ledMode & 3] : (btns[i].state ? btns[i].on : btns[i].off);
+    lv_obj_t *s = lbl(bt, sub, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 64);
     clk(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);
   }
@@ -397,9 +434,10 @@ static void wattStr(int w, char *buf, size_t n) {
   if (w >= 1000) snprintf(buf, n, "%.1fkW", w / 1000.0f);
   else snprintf(buf, n, "%dW", w);
 }
-// small AC/DC toggle button inside an overview card
-static void ovBtn(lv_obj_t *card, int x, int y, const char *txt, bool on, lv_event_cb_t cb, int unit) {
-  lv_obj_t *b = panel(card, x, y, 170, 66, on ? 0x0E2A1C : C_TILE, on ? C_GREEN : C_TILE_BD);
+// AC/DC toggle button inside an overview card
+static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, bool on, lv_event_cb_t cb, int unit) {
+  lv_obj_t *b = panel(card, x, y, w, h, on ? 0x0E2A1C : C_TILE, on ? C_GREEN : C_TILE_BD);
+  lv_obj_set_style_border_width(b, 2, 0);
   lv_obj_t *t = lbl(b, txt, on ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(t);
   clk(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);
@@ -409,10 +447,10 @@ static void showOverview() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_48, 260, 84);
-  lbl(scr, "long-press card: single", C_DIM, &lv_font_montserrat_14, 940, 104);
+  lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_48, 250, 66);
+  lbl(scr, "long-press card: single", C_DIM, &lv_font_montserrat_14, 1024, 86);
 
-  const int ox = 260, oy = 150, ow = 390, oh = 230, og = 18;
+  const int ox = 250, oy = 128, ow = 497, oh = 274, og = 20;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     int cx = ox + (i % 2) * (ow + og);
     int cy = oy + (i / 2) * (oh + og);
@@ -432,32 +470,39 @@ static void showOverview() {
     clk(c, onPickUnit, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
     char t[64];
     snprintf(t, sizeof(t), "Unit %d  %.23s", i + 1, connected ? u.model : "...");
-    lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 18, 14);
+    lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
     char soc[16];
     snprintf(soc, sizeof(soc), "%d%%", u.soc);
     uint32_t sc = u.charging ? C_GREEN : (u.soc <= 15 ? C_AMBER : C_LIGHT);
-    lbl(c, soc, sc, &lv_font_montserrat_48, 18, 54);
+    lbl(c, soc, sc, &lv_font_montserrat_48, 24, 66);
     // state + power, right-aligned
     const char *st = !connected ? "CONNECTING" : (u.charging ? "CHG" : ((u.acOutW + u.dcOutW) > 0 ? "DISCHG" : "STANDBY"));
     uint32_t stc = !connected ? C_AMBER : (u.charging ? C_GREEN : ((u.acOutW + u.dcOutW) > 0 ? C_AMBER : C_DIM));
     lv_obj_t *sl = lbl(c, st, stc, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -18, 60);
+    lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -24, 72);
     char pw[24] = "";
     if (u.charging && (u.acInW + u.dcInW) > 0) { char w[16]; wattStr(u.acInW + u.dcInW, w, sizeof(w)); snprintf(pw, sizeof(pw), "IN %s", w); }
     else if ((u.acOutW + u.dcOutW) > 0) { char w[16]; wattStr(u.acOutW + u.dcOutW, w, sizeof(w)); snprintf(pw, sizeof(pw), "OUT %s", w); }
-    if (pw[0]) { lv_obj_t *pl = lbl(c, pw, C_DIM, &lv_font_montserrat_14, 0, 0); lv_obj_align(pl, LV_ALIGN_TOP_RIGHT, -18, 98); }
-    // per-unit AC/DC toggles
+    if (pw[0]) { lv_obj_t *pl = lbl(c, pw, C_DIM, &lv_font_montserrat_28, 0, 0); lv_obj_align(pl, LV_ALIGN_TOP_RIGHT, -24, 114); }
+    // per-unit AC/DC toggles (large, easy to tap)
     char ac[12], dc[12];
     snprintf(ac, sizeof(ac), "AC %s", u.acOn ? "ON" : "OFF");
     snprintf(dc, sizeof(dc), "DC %s", u.dcOn ? "ON" : "OFF");
-    ovBtn(c, 18, oh - 84, ac, u.acOn, onAcUnit, i);
-    ovBtn(c, 202, oh - 84, dc, u.dcOn, onDcUnit, i);
+    ovBtn(c, 24, oh - 98, 215, 78, ac, u.acOn, onAcUnit, i);
+    ovBtn(c, 258, oh - 98, 215, 78, dc, u.dcOn, onDcUnit, i);
   }
 }
 
-// ---- external light screen (Grove-MOSFET on Port.A G53) ----
+// ---- light screen: external Grove-MOSFET light + station built-in LED ----
 static void onLightLevel(lv_event_t *e) {
   bluetti_light_set((int)(intptr_t)lv_event_get_user_data(e));
+  showLight();
+}
+static void onLedMode(lv_event_t *e) {
+  int m = (int)(intptr_t)lv_event_get_user_data(e);
+  units[cur].ledMode = m;  // optimistic: highlight the picked mode at once
+  units[cur].ledOn = (m != 0);
+  if (liveUnit(cur)) bluetti_ble_set_led_mode(cur, m);
   showLight();
 }
 static void showLight() {
@@ -465,22 +510,43 @@ static void showLight() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "EXTERNAL LIGHT", C_AMBER, &lv_font_montserrat_48, 260, 84);
-  char cur[32];
-  snprintf(cur, sizeof(cur), "level %d / 10", bluetti_light_get());
-  lbl(scr, cur, C_LIGHT, &lv_font_montserrat_28, 260, 162);
+  lbl(scr, "LIGHT", C_AMBER, &lv_font_montserrat_48, 260, 68);
 
+  // external light (Grove MOSFET on Port.A G54)
+  char hdr[48];
+  snprintf(hdr, sizeof(hdr), "EXTERNAL  -  level %d / 10", bluetti_light_get());
+  lbl(scr, hdr, C_DIM, &lv_font_montserrat_28, 260, 134);
   const int levels[5] = {0, 2, 5, 8, 10};
   const char *nm[5] = {"OFF", "2", "5", "8", "FULL"};
   for (int i = 0; i < 5; i++) {
     bool on = bluetti_light_get() == levels[i];
-    lv_obj_t *b = panel(scr, 260 + i * 150, 230, 130, 120, on ? 0x231A06 : 0x0C141B, on ? C_AMBER : C_GRAY);
+    lv_obj_t *b = panel(scr, 260 + i * 150, 176, 130, 96, on ? 0x231A06 : 0x0C141B, on ? C_AMBER : C_GRAY);
     lv_obj_set_style_border_width(b, 2, 0);
     lv_obj_t *l = lbl(b, nm[i], on ? C_AMBER : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
     clk(b, onLightLevel, LV_EVENT_CLICKED, (void *)(intptr_t)levels[i]);
   }
-  lv_obj_t *back = panel(scr, 260, 380, 220, 70, 0x0C141B, C_PANEL_BD);
+
+  // station built-in LED mode (register 2007) for the current unit
+  char lh[40];
+  snprintf(lh, sizeof(lh), "BUILT-IN LED  -  Unit %d", cur + 1);
+  lbl(scr, lh, C_DIM, &lv_font_montserrat_28, 260, 304);
+  const char *lnm[4] = {"OFF", "COOL", "WARM", "SOS"};
+  int mode = units[cur].ledMode & 3;
+  for (int i = 0; i < 4; i++) {
+    bool on = mode == i;
+    bool sos = (i == 3);
+    uint32_t bd = on ? (sos ? 0xF08080 : C_AMBER) : C_GRAY;
+    uint32_t bg = on ? (sos ? 0x2A1012 : 0x231A06) : 0x0C141B;
+    uint32_t tx = on ? (sos ? 0xF08080 : C_AMBER) : C_GRAYTX;
+    lv_obj_t *b = panel(scr, 260 + i * 150, 346, 130, 96, bg, bd);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_t *l = lbl(b, lnm[i], tx, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(l);
+    clk(b, onLedMode, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+  }
+
+  lv_obj_t *back = panel(scr, 260, 470, 220, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
@@ -671,11 +737,17 @@ extern "C" void app_main(void) {
   // keeps running even if the radio path isn't ready.
   bluetti_ble_start();
 
+  // Run the UI above the BLE poll task (priority 1) so touch and screen
+  // transitions stay snappy; the NimBLE host task is higher still, so radio
+  // events are handled promptly.
+  vTaskPrioritySet(nullptr, 2);
+
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
-    // live BLE data -> redraw the dashboard when it's the active screen
-    if (applyLive() && g_screen == 0) showDashboard();
+    // live BLE data -> redraw the dashboard only when the shown unit's values
+    // actually changed (idle stations no longer trigger constant rebuilds)
+    if (applyLive() && g_screen == 0 && dashChanged()) showDashboard();
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }

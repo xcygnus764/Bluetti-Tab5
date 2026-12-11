@@ -67,6 +67,7 @@ static Link L[BLUETTI_MAX_UNITS];
 static uint8_t s_own_addr_type = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_connecting = false;  // one connect attempt at a time
+static SemaphoreHandle_t s_wake = nullptr;   // wakes the poll loop when a cmd is queued
 
 // ---- public accessors ----
 int bluetti_ble_unit_count(void) {
@@ -98,6 +99,17 @@ void bluetti_ble_set_output(int idx, int which, bool on) {
   c.reg = which == 0 ? REG_AC : which == 1 ? REG_DC : REG_LED;
   c.val = on ? 1 : 0;
   xQueueSend(L[idx].cmd_q, &c, 0);
+  if (s_wake) xSemaphoreGive(s_wake);  // act now, don't wait for the next poll
+}
+void bluetti_ble_set_led_mode(int idx, int mode) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
+  if (mode < 0) mode = 0;
+  if (mode > 3) mode = 3;
+  Cmd c;
+  c.reg = REG_LED;
+  c.val = (uint16_t)mode;
+  xQueueSend(L[idx].cmd_q, &c, 0);
+  if (s_wake) xSemaphoreGive(s_wake);
 }
 bool bluetti_ble_get_mac(int idx, char *buf, int n) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].in_use) {
@@ -361,7 +373,9 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     lk.live.acIn = bluetti::u16(b, 140, 146);
   }
   if (okC) {
-    lk.live.ledOn = bluetti::u16(e, REG_LED, REG_LED) != 0;
+    int lm = (int)bluetti::u16(e, REG_LED, REG_LED);
+    lk.live.ledMode = (lm >= 0 && lm <= 3) ? lm : 0;
+    lk.live.ledOn = lk.live.ledMode != 0;
     lk.live.acOn = bluetti::u16(e, REG_LED, REG_AC) != 0;
     lk.live.dcOn = bluetti::u16(e, REG_LED, REG_DC) != 0;
   }
@@ -386,7 +400,9 @@ static void poll_task(void *arg) {
         any = true;
       }
     }
-    vTaskDelay(pdMS_TO_TICKS(any ? 5000 : 500));
+    // wake early when a control command is queued (AC/DC/LED), else poll on cadence
+    if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 5000 : 500));
+    else vTaskDelay(pdMS_TO_TICKS(any ? 5000 : 500));
   }
 }
 
@@ -482,6 +498,7 @@ void bluetti_ble_start(void) {
     L[i].live.tempC = -100;
     L[i].dirty = false;
   }
+  s_wake = xSemaphoreCreateBinary();
 
   esp_err_t e = nimble_port_init();
   if (e != ESP_OK) {
@@ -491,6 +508,8 @@ void bluetti_ble_start(void) {
   ble_hs_cfg.sync_cb = on_sync;
   ble_hs_cfg.reset_cb = on_reset;
   nimble_port_freertos_init(host_task);
-  xTaskCreate(poll_task, "bluetti_poll", 6144, nullptr, 5, nullptr);
+  // priority 1 == the LVGL/UI task: polling never preempts the UI, so touch and
+  // screen transitions stay responsive while BLE runs in the background.
+  xTaskCreate(poll_task, "bluetti_poll", 6144, nullptr, 1, nullptr);
   ESP_LOGI(T, "BLE client started (max %d units)", BLUETTI_MAX_UNITS);
 }

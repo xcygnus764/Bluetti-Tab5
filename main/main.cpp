@@ -17,6 +17,7 @@
 #include "bluetti_modbus.h"
 #include "bluetti_stats.h"
 #include "bluetti_trend.h"
+#include "bluetti_wifi.h"
 #include "nvs.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -88,6 +89,10 @@ static int g_screen = 0;               // 0 dashboard, 1 overview, 2 sub-screen
 // an auto-refreshing sub-screen (DEVICE/slot): rebuilt when link status changes
 static void (*g_liveSub)() = nullptr;
 static int g_subSig = -1;
+// lightweight per-screen tick: runs every loop pass WITHOUT rebuilding the
+// screen, so a screen with a live text field (the Wi-Fi password) can refresh
+// status text in place. Cleared by resetScreen on every screen change.
+static void (*g_screenTick)() = nullptr;
 static bool liveUnit(int u) {
   bluetti_live_t L;
   bluetti_ble_get_live(u, &L);
@@ -113,6 +118,45 @@ struct UEnergy {
   int lastSoc;
 };
 static UEnergy en[BLUETTI_MAX_UNITS];
+static int64_t en_lastSave[BLUETTI_MAX_UNITS];
+
+// ---- lifetime TOTAL persistence (survives reboot; keyed by the slot's MAC) ----
+// Stored per slot with the device MAC, so the running total follows that
+// physical station and resets to 0 if a different device is registered there.
+struct TotNv { char mac[20]; double in; double out; };
+static void totalLoad(int i, double *in, double *out) {
+  *in = 0; *out = 0;
+  char mac[20];
+  if (!bluetti_ble_get_mac(i, mac, sizeof(mac))) return;
+  nvs_handle_t h;
+  if (nvs_open("benergy", NVS_READONLY, &h) != ESP_OK) return;
+  char key[8];
+  snprintf(key, sizeof(key), "u%d", i);
+  TotNv t;
+  size_t sz = sizeof(t);
+  if (nvs_get_blob(h, key, &t, &sz) == ESP_OK && sz == sizeof(t) && strcmp(t.mac, mac) == 0) {
+    *in = t.in;
+    *out = t.out;
+  }
+  nvs_close(h);
+}
+static void totalSave(int i) {
+  char mac[20];
+  if (!bluetti_ble_get_mac(i, mac, sizeof(mac))) return;
+  nvs_handle_t h;
+  if (nvs_open("benergy", NVS_READWRITE, &h) != ESP_OK) return;
+  char key[8];
+  snprintf(key, sizeof(key), "u%d", i);
+  TotNv t;
+  memset(&t, 0, sizeof(t));
+  snprintf(t.mac, sizeof(t.mac), "%s", mac);
+  t.in = en[i].totIn;
+  t.out = en[i].totOut;
+  nvs_set_blob(h, key, &t, sizeof(t));
+  nvs_commit(h);
+  nvs_close(h);
+  en_lastSave[i] = esp_timer_get_time();
+}
 
 static void energyReset(UEnergy &e, int cap, int soc, int64_t now) {
   e.last = now;
@@ -126,7 +170,12 @@ static void energyReset(UEnergy &e, int cap, int soc, int64_t now) {
 static void energyStep(int i, const bluetti_live_t &L, int cap) {
   UEnergy &e = en[i];
   int64_t now = esp_timer_get_time();
-  if (!e.init) { e.totIn = e.totOut = 0; energyReset(e, cap, L.soc, now); return; }
+  if (!e.init) {
+    totalLoad(i, &e.totIn, &e.totOut);  // resume lifetime totals for this device
+    energyReset(e, cap, L.soc, now);
+    en_lastSave[i] = now;
+    return;
+  }
   float dt_h = (now - e.last) / 3.6e9f;  // microseconds -> hours
   e.last = now;
   if (dt_h <= 0) return;
@@ -152,8 +201,12 @@ static void energyStep(int i, const bluetti_live_t &L, int cap) {
     if (e.remWh > cap) e.remWh = cap;
   }
   if (L.soc != e.lastSoc) { e.remWh = cap * L.soc / 100.0f; e.lastSoc = L.soc; }  // resync drift
+  if (now - en_lastSave[i] >= 300000000LL) totalSave(i);  // persist every 5 min
 }
-static void energyClear(int i) { en[i].init = false; }
+static void energyClear(int i) {
+  if (en[i].init) totalSave(i);  // flush lifetime totals on disconnect
+  en[i].init = false;
+}
 
 // Pull every slot's BLE snapshot into units[]. Returns true if anything changed.
 static bool applyLive() {
@@ -277,6 +330,7 @@ static void showOverview();
 static void showLight();
 static void showSettings();
 static void showStats();
+static void showWifi();
 
 // event handlers
 static void onStationTap(lv_event_t *) {
@@ -342,6 +396,7 @@ static void onPickUnit(lv_event_t *e) {
 
 static lv_obj_t *resetScreen() {
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
+  g_screenTick = nullptr;
   lv_obj_t *scr = lv_screen_active();
   lv_obj_clean(scr);
   lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
@@ -836,6 +891,247 @@ static void showClock() {
   clk(back, onClockBack, LV_EVENT_CLICKED, nullptr);
 }
 
+// ---- Wi-Fi screen: scan, pick an AP, type the password, connect ----
+// Uses a self-drawn keypad (panel/lbl/clk primitives) instead of lv_keyboard,
+// which does not render on this BSP's LVGL build.
+static char g_wifiSel[33] = "";
+static char g_apSsid[20][33];
+static char g_wifiPw[65] = "";   // password being typed
+static int g_kbMode = 0;         // 0 lower, 1 upper, 2 symbols
+static bool g_wifiReveal = false;  // show the password in clear
+static lv_obj_t *g_wifiStatusLbl = nullptr;
+static lv_obj_t *g_wifiSelLbl = nullptr;
+static lv_obj_t *g_wifiPwLbl = nullptr;
+static lv_obj_t *g_wifiListBox = nullptr;
+static int g_wifiShownCount = -1;
+
+// keypad control codes (anything >=32 is a literal character)
+enum { KB_DEL = -1, KB_SPACE = -2, KB_SHIFT = -3, KB_SYM = -4, KB_CLEAR = -5, KB_DONE = -6 };
+
+static void wifiStatusText(char *b, size_t n) {
+  switch (bluetti_wifi_state()) {
+    case BW_CONNECTED: snprintf(b, n, "Connected: %s  (%s)", bluetti_wifi_ssid(), bluetti_wifi_ip()); break;
+    case BW_CONNECTING: snprintf(b, n, "Connecting to %s ...", bluetti_wifi_ssid()); break;
+    case BW_FAILED: snprintf(b, n, "Failed: %s  (check password)", bluetti_wifi_ssid()); break;
+    default: snprintf(b, n, "Not connected"); break;
+  }
+}
+static void wifiPopulateList() {
+  if (!g_wifiListBox) return;
+  lv_obj_clean(g_wifiListBox);
+  int n = bluetti_wifi_scan_count();
+  if (n > 20) n = 20;
+  if (n == 0) {
+    lbl(g_wifiListBox, bluetti_wifi_scanning() ? "scanning..." : "tap SCAN", C_DIM, &lv_font_montserrat_28, 12, 12);
+    return;
+  }
+  for (int k = 0; k < n; k++) {
+    int rssi = 0;
+    bool locked = false;
+    if (!bluetti_wifi_scan_get(k, g_apSsid[k], sizeof(g_apSsid[k]), &rssi, &locked)) continue;
+    if (!g_apSsid[k][0]) continue;
+    lv_obj_t *row = panel(g_wifiListBox, 6, k * 64 + 6, 448, 56, C_TILE, C_TILE_BD);
+    lbl(row, g_apSsid[k], C_LIGHT, &lv_font_montserrat_28, 12, 12);
+    char rs[20];
+    snprintf(rs, sizeof(rs), "%s %ddB", locked ? "#" : "o", rssi);
+    lbl(row, rs, C_DIM, &lv_font_montserrat_14, 360, 20);
+    clk(row, [](lv_event_t *e) {
+      int idx = (int)(intptr_t)lv_event_get_user_data(e);
+      snprintf(g_wifiSel, sizeof(g_wifiSel), "%s", g_apSsid[idx]);
+      if (g_wifiSelLbl) {
+        char s[48];
+        snprintf(s, sizeof(s), "AP: %s", g_wifiSel);
+        lv_label_set_text(g_wifiSelLbl, s);
+      }
+    }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+  }
+}
+static void wifiTick() {
+  if (g_wifiStatusLbl) {
+    char s[80];
+    wifiStatusText(s, sizeof(s));
+    lv_label_set_text(g_wifiStatusLbl, s);
+  }
+  if (!bluetti_wifi_scanning() && bluetti_wifi_scan_count() != g_wifiShownCount) {
+    g_wifiShownCount = bluetti_wifi_scan_count();
+    wifiPopulateList();
+  }
+}
+static void onWifiScan(lv_event_t *) {
+  bluetti_wifi_scan_start();
+  g_wifiShownCount = -1;
+  wifiPopulateList();
+}
+static void refreshPwLabel() {
+  if (!g_wifiPwLbl) return;
+  int n = (int)strlen(g_wifiPw);
+  if (g_wifiReveal) {
+    lv_label_set_text(g_wifiPwLbl, n ? g_wifiPw : "(password)");
+  } else {
+    char dots[80];
+    int m = n < 24 ? n : 24;
+    int k = 0;
+    for (; k < m; k++) dots[k] = '*';
+    dots[k] = 0;
+    lv_label_set_text(g_wifiPwLbl, n ? dots : "(password)");
+  }
+}
+static void onWifiConnect(lv_event_t *) {
+  if (!g_wifiSel[0]) return;
+  bluetti_wifi_connect(g_wifiSel, g_wifiPw);
+}
+static void onWifiForget(lv_event_t *) {
+  bluetti_wifi_forget();
+  g_wifiSel[0] = 0;
+  g_wifiPw[0] = 0;
+  if (g_wifiSelLbl) lv_label_set_text(g_wifiSelLbl, "AP: (none)");
+  refreshPwLabel();
+}
+static void onWifiReveal(lv_event_t *) {
+  g_wifiReveal = !g_wifiReveal;
+  refreshPwLabel();
+}
+static void onKbKey(lv_event_t *e) {
+  int code = (int)(intptr_t)lv_event_get_user_data(e);
+  int n = (int)strlen(g_wifiPw);
+  if (code >= 32) {
+    if (n < (int)sizeof(g_wifiPw) - 1) {
+      g_wifiPw[n] = (char)code;
+      g_wifiPw[n + 1] = 0;
+    }
+  } else if (code == KB_DEL) {
+    if (n > 0) g_wifiPw[n - 1] = 0;
+  } else if (code == KB_SPACE) {
+    if (n < (int)sizeof(g_wifiPw) - 1) {
+      g_wifiPw[n] = ' ';
+      g_wifiPw[n + 1] = 0;
+    }
+  } else if (code == KB_CLEAR) {
+    g_wifiPw[0] = 0;
+  } else if (code == KB_SHIFT) {
+    g_kbMode = (g_kbMode == 1) ? 0 : 1;
+    showWifi();
+    return;
+  } else if (code == KB_SYM) {
+    g_kbMode = (g_kbMode == 2) ? 0 : 2;
+    showWifi();
+    return;
+  } else if (code == KB_DONE) {
+    if (g_wifiSel[0]) bluetti_wifi_connect(g_wifiSel, g_wifiPw);
+    return;
+  }
+  refreshPwLabel();
+}
+static void onWifiBack(lv_event_t *) { showSettings(); }
+
+// one keypad key: a panel with a centered label, wired to onKbKey
+static void kbKey(lv_obj_t *scr, int x, int y, int w, int h, const char *label, int code, uint32_t txt) {
+  lv_obj_t *k = panel(scr, x, y, w, h, 0x0C1620, C_GRAY);
+  lv_obj_set_style_border_width(k, 1, 0);
+  lv_obj_t *l = lbl(k, label, txt, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(l);
+  clk(k, onKbKey, LV_EVENT_CLICKED, (void *)(intptr_t)code);
+}
+// draw the keypad for the current mode at the bottom of the screen
+static void drawKeypad(lv_obj_t *scr) {
+  static const char *lower[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+  static const char *upper[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+  static const char *sym[3] = {"1234567890", "-_.@!#$%&*", "+=/:,;?()"};
+  const char **rows = g_kbMode == 1 ? upper : (g_kbMode == 2 ? sym : lower);
+  int kw = 96, kh = 60, gx = 4, gy = 6, y0 = 384;
+  for (int r = 0; r < 3; r++) {
+    const char *row = rows[r];
+    int len = (int)strlen(row);
+    int x0 = 250 + (r == 1 ? 50 : (r == 2 ? 100 : 0));
+    int y = y0 + r * (kh + gy);
+    for (int c = 0; c < len; c++) {
+      char ch[2] = {row[c], 0};
+      kbKey(scr, x0 + c * (kw + gx), y, kw, kh, ch, (int)(unsigned char)row[c], C_LIGHT);
+    }
+  }
+  // bottom control row
+  int y = y0 + 3 * (kh + gy);
+  kbKey(scr, 250, y, 150, kh, g_kbMode == 1 ? "abc" : "ABC", KB_SHIFT, C_CYAN);
+  kbKey(scr, 404, y, 150, kh, g_kbMode == 2 ? "abc" : "123", KB_SYM, C_CYAN);
+  kbKey(scr, 558, y, 300, kh, "space", KB_SPACE, C_SKY);
+  kbKey(scr, 862, y, 150, kh, "del", KB_DEL, C_AMBER);
+  kbKey(scr, 1016, y, 150, kh, "clear", KB_CLEAR, C_AMBER);
+  kbKey(scr, 1170, y, 90, kh, "OK", KB_DONE, C_GREEN);
+}
+
+static void showWifi() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "WI-FI", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  g_wifiStatusLbl = nullptr;
+  g_wifiSelLbl = nullptr;
+  g_wifiPwLbl = nullptr;
+  g_wifiListBox = nullptr;
+
+  if (!bluetti_wifi_available()) {
+    lbl(scr, "Wi-Fi stack unavailable.", C_AMBER, &lv_font_montserrat_28, 250, 150);
+    lbl(scr, "The ESP32-C6 co-processor firmware reports BLE-only;", C_DIM, &lv_font_montserrat_28, 250, 200);
+    lbl(scr, "a C6 (esp-hosted) firmware update is needed for Wi-Fi.", C_DIM, &lv_font_montserrat_28, 250, 240);
+    lv_obj_t *bk = panel(scr, 250, 320, 220, 64, 0x0C141B, C_PANEL_BD);
+    lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(bl);
+    clk(bk, onWifiBack, LV_EVENT_CLICKED, nullptr);
+    return;
+  }
+
+  char st[80];
+  wifiStatusText(st, sizeof(st));
+  g_wifiStatusLbl = lbl(scr, st, C_GREEN, &lv_font_montserrat_28, 250, 118);
+
+  // SCAN button
+  lv_obj_t *sc = panel(scr, 960, 108, 160, 56, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(sc, 2, 0);
+  lv_obj_t *scl = lbl(sc, "SCAN", C_CYAN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(scl);
+  clk(sc, onWifiScan, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *bk = panel(scr, 1130, 108, 120, 56, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(bk, "BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(bk, onWifiBack, LV_EVENT_CLICKED, nullptr);
+
+  // left: scrollable AP list
+  g_wifiListBox = panel(scr, 250, 166, 468, 200, 0x0A1119, C_PANEL_BD);
+  lv_obj_add_flag(g_wifiListBox, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(g_wifiListBox, LV_DIR_VER);
+  wifiPopulateList();
+
+  // right: selected AP + password display + buttons
+  char selb[48];
+  snprintf(selb, sizeof(selb), "AP: %s", g_wifiSel[0] ? g_wifiSel : "(none)");
+  g_wifiSelLbl = lbl(scr, selb, C_SKY, &lv_font_montserrat_28, 760, 166);
+
+  lv_obj_t *pwbox = panel(scr, 760, 210, 360, 60, C_TILE, C_TILE_BD);
+  g_wifiPwLbl = lbl(pwbox, "(password)", C_LIGHT, &lv_font_montserrat_28, 12, 14);
+  refreshPwLabel();
+  lv_obj_t *sh = panel(scr, 1130, 210, 120, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *shl = lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_14, 0, 0);
+  lv_obj_center(shl);
+  clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *cn = panel(scr, 760, 288, 230, 60, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(cn, 2, 0);
+  lv_obj_t *cnl = lbl(cn, "CONNECT", C_CYAN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(cnl);
+  clk(cn, onWifiConnect, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *fg = panel(scr, 1005, 288, 160, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *fgl = lbl(fg, "FORGET", C_AMBER, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(fgl);
+  clk(fg, onWifiForget, LV_EVENT_CLICKED, nullptr);
+
+  // self-drawn keypad at the bottom
+  drawKeypad(scr);
+
+  g_screenTick = wifiTick;  // refresh status + scan list in place
+}
+
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -872,13 +1168,21 @@ static void showSettings() {
     clk(p, onSleepSel, LV_EVENT_CLICKED, (void *)(intptr_t)mins[i]);
   }
 
-  // clock + storage
-  lbl(scr, "CLOCK & STORAGE", C_DIM, &lv_font_montserrat_28, 250, 440);
-  lv_obj_t *clkb = panel(scr, 250, 478, 320, 76, 0x0C141B, C_SKY);
+  // network / clock / storage
+  lbl(scr, "NETWORK, CLOCK & STORAGE", C_DIM, &lv_font_montserrat_28, 250, 440);
+  lv_obj_t *wfb = panel(scr, 250, 478, 300, 72, 0x0C141B, C_SKY);
+  lv_obj_set_style_border_width(wfb, 2, 0);
+  bool wconn = bluetti_wifi_state() == BW_CONNECTED;
+  lv_obj_t *wfl = lbl(wfb, wconn ? "WI-FI: ON >" : "WI-FI >", wconn ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(wfl);
+  clk(wfb, [](lv_event_t *) { showWifi(); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *clkb = panel(scr, 570, 478, 300, 72, 0x0C141B, C_SKY);
   lv_obj_set_style_border_width(clkb, 2, 0);
   lv_obj_t *cl = lbl(clkb, "SET CLOCK >", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(cl);
   clk(clkb, onClockOpen, LV_EVENT_CLICKED, nullptr);
+
   char sd[48];
   if (g_sdOk) {
     uint32_t mb = 0, fmb = 0;
@@ -887,9 +1191,9 @@ static void showSettings() {
   } else {
     snprintf(sd, sizeof(sd), "SD: not detected");
   }
-  lbl(scr, sd, g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 610, 500);
+  lbl(scr, sd, g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 566);
 
-  lv_obj_t *back = panel(scr, 250, 584, 220, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *back = panel(scr, 250, 616, 220, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
@@ -1284,6 +1588,12 @@ extern "C" void app_main(void) {
   // keeps running even if the radio path isn't ready.
   bluetti_ble_start();
 
+  // Wi-Fi on the C6 over the same esp-hosted link. Brought up after BLE so the
+  // radio path is already settled; run in its own task so a slow co-processor
+  // RPC can never stall the UI loop. If the C6 can't do Wi-Fi this just logs
+  // and BLE is unaffected.
+  xTaskCreate([](void *) { bluetti_wifi_begin(); vTaskDelete(nullptr); }, "wifi_init", 6144, nullptr, 1, nullptr);
+
   // Run the UI above the BLE poll task (priority 1) so touch and screen
   // transitions stay snappy; the NimBLE host task is higher still, so radio
   // events are handled promptly.
@@ -1321,6 +1631,7 @@ extern "C" void app_main(void) {
         g_liveSub();  // resetScreen re-arms g_liveSub inside
       }
     }
+    if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }

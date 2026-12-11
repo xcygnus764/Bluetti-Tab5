@@ -1,8 +1,9 @@
-// BLUETTI controller — M5Stack Tab5 (ESP32-P4), cyber dashboard (static v1).
+// BLUETTI controller — M5Stack Tab5 (ESP32-P4), cyber dashboard.
 //
 // Landscape 1280x720 via LVGL software rotation of the native-portrait panel.
-// This lays out the agreed cyber dashboard with placeholder data and English
-// labels (a CJK font for Japanese comes next). Touch + live BLE data follow.
+// Stage: TOUCH interaction on mock data (unit switch, panel cycle, AC/DC/LED
+// toggle, long-press -> 4-up overview, STATS/SETUP/LIGHT screens).
+// Live BLE data replaces the mock state in the next stage.
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -29,10 +30,52 @@ using bluetti::Bytes;
 #define C_CYAN 0x2FE6D6
 #define C_GREEN 0x3EF0A8
 #define C_AMBER 0xF5B53A
+#define C_GRAY 0x2B3B47
+#define C_GRAYTX 0x4A6675
 #define C_DIM 0x5B7A8C
 #define C_LABEL 0x3B5A6B
 #define C_LIGHT 0xD6F3F0
 #define C_SKY 0x9FD4DF
+
+// ---- mock unit state (replaced by live BLE data later) ----
+struct Unit {
+  const char *model;
+  int soc;
+  bool charging;
+  float remainKWh;
+  int tempC;
+  int acInW, acOutW, dcInW, dcOutW;
+  bool acOn, dcOn, ledOn;
+  int leftMin, fullMin;
+  int hourInWh, hourOutWh;
+  int totalInWh, totalOutWh;
+  int battCycles;
+  int battHealth;  // percent
+};
+
+static Unit units[4] = {
+    {"AORA300", 85, true, 2.56f, 23, 1200, 0, 0, 45, true, false, true, 430, 65, 320, 90, 11200, 7400, 42, 98},
+    {"AORA300", 61, false, 1.83f, 25, 0, 240, 0, 12, false, true, false, 0, 190, 0, 1260, 980, 15400, 73, 96},
+    {"AC180", 44, false, 0.53f, 22, 0, 0, 0, 0, false, false, false, 0, 0, 0, 0, 0, 0, 20, 99},
+    {"AC500", 92, true, 4.80f, 24, 2400, 1200, 0, 0, true, false, false, 55, 40, 2400, 1200, 60000, 44000, 110, 94},
+};
+static int numUnits = 2;  // units currently "paired"
+static int cur = 0;
+static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT
+
+// ---- formatting (auto kW / kWh over 1000) ----
+static void fmtW(char *b, size_t n, int w) {
+  if (w >= 1000 || w <= -1000)
+    snprintf(b, n, "%.2f kW", w / 1000.0);
+  else
+    snprintf(b, n, "%d W", w);
+}
+static void fmtWh(char *b, size_t n, int wh) {
+  if (wh >= 1000 || wh <= -1000)
+    snprintf(b, n, "%.2f kWh", wh / 1000.0);
+  else
+    snprintf(b, n, "%d Wh", wh);
+}
 
 // ---- tiny widget helpers ----
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg, uint32_t bd) {
@@ -56,82 +99,245 @@ static lv_obj_t *lbl(lv_obj_t *parent, const char *t, uint32_t color, const lv_f
   lv_obj_align(l, LV_ALIGN_TOP_LEFT, x, y);
   return l;
 }
+// make an object tappable and attach a handler
+static void clk(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data) {
+  lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(o, cb, code, data);
+}
+
 static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label, const char *value,
                  uint32_t valColor) {
   lv_obj_t *t = panel(parent, x, y, w, h, C_TILE, C_TILE_BD);
   lbl(t, label, C_LABEL, &lv_font_montserrat_14, 12, 8);
   lbl(t, value, valColor, &lv_font_montserrat_28, 12, 34);
 }
-static void bigbtn(lv_obj_t *parent, int x, int y, int w, int h, const char *name, const char *state,
-                   uint32_t bg, uint32_t bd, uint32_t txt) {
-  lv_obj_t *b = panel(parent, x, y, w, h, bg, bd);
-  lv_obj_set_style_border_width(b, 2, 0);
-  lv_obj_t *n = lbl(b, name, txt, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 24);
-  lv_obj_t *s = lbl(b, state, txt, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 64);
+
+// ---- screens ----
+static void showDashboard();
+static void showOverview();
+static void showScreen(int which);  // 0 STATS, 1 SETUP, 2 LIGHT
+
+// event handlers
+static void onStationTap(lv_event_t *) {
+  cur = (cur + 1) % numUnits;
+  showDashboard();
+}
+static void onStationLong(lv_event_t *) { showOverview(); }
+static void onPanelTap(lv_event_t *) {
+  panelMode = (panelMode + 1) % 3;
+  showDashboard();
+}
+static void onAC(lv_event_t *) {
+  units[cur].acOn = !units[cur].acOn;
+  showDashboard();
+}
+static void onDC(lv_event_t *) {
+  units[cur].dcOn = !units[cur].dcOn;
+  showDashboard();
+}
+static void onLED(lv_event_t *) {
+  units[cur].ledOn = !units[cur].ledOn;
+  showDashboard();
+}
+static void onNav(lv_event_t *e) { showScreen((int)(intptr_t)lv_event_get_user_data(e)); }
+static void onBack(lv_event_t *) { showDashboard(); }
+static void onPickUnit(lv_event_t *e) {
+  cur = (int)(intptr_t)lv_event_get_user_data(e);
+  showDashboard();
 }
 
-static void buildDashboard() {
+static lv_obj_t *resetScreen() {
   lv_obj_t *scr = lv_screen_active();
+  lv_obj_clean(scr);
   lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(scr, 0, 0);
   lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+  return scr;
+}
 
-  // status bar
+static void statusBar(lv_obj_t *scr) {
   lv_obj_t *status = panel(scr, 0, 0, 1280, 52, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
   lbl(status, "11:12", 0x39F0DF, &lv_font_montserrat_28, 16, 8);
   lbl(status, "11 DEC 2026", 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
-  lv_obj_t *wifi = lbl(status, "WIFI  BLE  OK", 0x79B4C7, &lv_font_montserrat_14, 0, 18);
-  lv_obj_align(wifi, LV_ALIGN_TOP_RIGHT, -20, 18);
+  lv_obj_t *w = lbl(status, "WIFI --   BLE --", 0x79B4C7, &lv_font_montserrat_14, 0, 18);
+  lv_obj_align(w, LV_ALIGN_TOP_RIGHT, -20, 18);
+}
 
-  // sidebar
+// left sidebar with station button (tap=cycle, long=overview) + nav
+static void sidebar(lv_obj_t *scr, bool navActive) {
   lv_obj_t *side = panel(scr, 0, 52, 210, 668, C_SIDE, 0x223A49);
   lv_obj_set_style_radius(side, 0, 0);
+
   lv_obj_t *stbtn = panel(side, 16, 16, 178, 84, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(stbtn, 2, 0);
-  lbl(stbtn, "1", C_CYAN, &lv_font_montserrat_48, 18, 8);
-  lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_14, 92, 20);
-  lbl(stbtn, ">", C_CYAN, &lv_font_montserrat_28, 138, 24);
+  char num[12];
+  snprintf(num, sizeof(num), "%d", cur + 1);
+  lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 18, 8);
+  lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_14, 92, 18);
+  lbl(stbtn, ">", C_CYAN, &lv_font_montserrat_28, 140, 22);
+  // count dots
+  for (int i = 0; i < numUnits; i++) {
+    lv_obj_t *d = panel(stbtn, 20 + i * 20, 62, 12, 12, i == cur ? C_CYAN : 0x1C3A44, 0x1C3A44);
+    lv_obj_set_style_radius(d, 6, 0);
+    lv_obj_set_style_border_width(d, 0, 0);
+  }
+  clk(stbtn, onStationTap, LV_EVENT_SHORT_CLICKED, nullptr);
+  clk(stbtn, onStationLong, LV_EVENT_LONG_PRESSED, nullptr);
+
   const char *navs[] = {"STATS", "SETUP", "LIGHT"};
   for (int i = 0; i < 3; i++) {
+    bool on = navActive && (i == 0);  // highlight handled by caller via showScreen
     lv_obj_t *nv = panel(side, 16, 120 + i * 64, 178, 54, 0x091320, 0x2B4150);
     lv_obj_t *nl = lbl(nv, navs[i], 0x7FA0B2, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(nl);
+    clk(nv, onNav, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    (void)on;
   }
+}
 
-  // main area
+static void showDashboard() {
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, false);
+  Unit &u = units[cur];
+
   const int mx = 230, gx = 20, tw = 320, th = 84, bw = 320;
-  lbl(scr, "Unit 1   -   AORA300", C_LIGHT, &lv_font_montserrat_28, mx, 64);
-  lbl(scr, "85%", C_GREEN, &lv_font_montserrat_48, mx, 98);
-  lbl(scr, "CHARGING", C_GREEN, &lv_font_montserrat_14, mx + 150, 120);
-  lv_obj_t *lft = lbl(scr, "LEFT 7h10m", 0xEAFFF8, &lv_font_montserrat_28, 0, 0);
+  char buf[24], l1[48];
+
+  snprintf(l1, sizeof(l1), "Unit %d   -   %s", cur + 1, u.model);
+  lbl(scr, l1, C_LIGHT, &lv_font_montserrat_28, mx, 64);
+  snprintf(buf, sizeof(buf), "%d%%", u.soc);
+  uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
+  lbl(scr, buf, socCol, &lv_font_montserrat_48, mx, 98);
+  lbl(scr, u.charging ? "CHARGING" : "IDLE", u.charging ? C_GREEN : C_DIM, &lv_font_montserrat_14, mx + 150, 120);
+
+  char lf[40];
+  snprintf(lf, sizeof(lf), "LEFT %dh%02dm", u.leftMin / 60, u.leftMin % 60);
+  lv_obj_t *lft = lbl(scr, lf, 0xEAFFF8, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(lft, LV_ALIGN_TOP_RIGHT, -24, 72);
-  lv_obj_t *ful = lbl(scr, "FULL 1h05m", C_SKY, &lv_font_montserrat_14, 0, 0);
+  char ff[40];
+  snprintf(ff, sizeof(ff), "FULL %dh%02dm", u.fullMin / 60, u.fullMin % 60);
+  lv_obj_t *ful = lbl(scr, ff, C_SKY, &lv_font_montserrat_14, 0, 0);
   lv_obj_align(ful, LV_ALIGN_TOP_RIGHT, -24, 112);
 
-  // tiles: col1 battery, col2 AC, col3 DC  /  row1 in-side, row2 out-side
+  // tiles: col1 battery, col2 AC, col3 DC / row1 in-side, row2 out-side
   int ty1 = 180, ty2 = ty1 + th + 10;
-  tile(scr, mx + 0 * (tw + gx), ty1, tw, th, "REMAIN", "2.56 kWh", C_LIGHT);
-  tile(scr, mx + 1 * (tw + gx), ty1, tw, th, "AC IN", "1.2 kW", C_GREEN);
-  tile(scr, mx + 2 * (tw + gx), ty1, tw, th, "DC IN", "0 W", C_GREEN);
-  tile(scr, mx + 0 * (tw + gx), ty2, tw, th, "TEMP", "23 C", C_LIGHT);
-  tile(scr, mx + 1 * (tw + gx), ty2, tw, th, "AC OUT", "0 W", C_SKY);
-  tile(scr, mx + 2 * (tw + gx), ty2, tw, th, "DC OUT", "45 W", C_SKY);
+  char acin[16], dcin[16], acout[16], dcout[16], rem[16], tmp[16];
+  snprintf(rem, sizeof(rem), "%.2f kWh", u.remainKWh);
+  snprintf(tmp, sizeof(tmp), "%d C", u.tempC);
+  fmtW(acin, sizeof(acin), u.acInW);
+  fmtW(dcin, sizeof(dcin), u.dcInW);
+  fmtW(acout, sizeof(acout), u.acOutW);
+  fmtW(dcout, sizeof(dcout), u.dcOutW);
+  tile(scr, mx + 0 * (tw + gx), ty1, tw, th, "REMAIN", rem, C_LIGHT);
+  tile(scr, mx + 1 * (tw + gx), ty1, tw, th, "AC IN", acin, C_GREEN);
+  tile(scr, mx + 2 * (tw + gx), ty1, tw, th, "DC IN", dcin, C_GREEN);
+  tile(scr, mx + 0 * (tw + gx), ty2, tw, th, "TEMP", tmp, C_LIGHT);
+  tile(scr, mx + 1 * (tw + gx), ty2, tw, th, "AC OUT", acout, C_SKY);
+  tile(scr, mx + 2 * (tw + gx), ty2, tw, th, "DC OUT", dcout, C_SKY);
 
-  // switch panel (HOUR / TOTAL / BATT — tap-cycle later)
+  // switch panel: tap cycles HOUR -> TOTAL -> BATT
   lv_obj_t *sw = panel(scr, mx, 374, 3 * tw + 2 * gx, 60, C_PANEL, C_PANEL_BD);
-  lbl(sw, "HOUR", C_CYAN, &lv_font_montserrat_28, 16, 14);
-  lbl(sw, "IN 320 Wh", C_GREEN, &lv_font_montserrat_28, 170, 14);
-  lbl(sw, "OUT 90 Wh", C_LIGHT, &lv_font_montserrat_28, 430, 14);
+  clk(sw, onPanelTap, LV_EVENT_CLICKED, nullptr);
+  const char *modeName = panelMode == 0 ? "HOUR" : (panelMode == 1 ? "TOTAL" : "BATT");
+  lbl(sw, modeName, C_CYAN, &lv_font_montserrat_28, 16, 14);
+  char a[28], b[28];
+  if (panelMode == 2) {
+    snprintf(a, sizeof(a), "CYCLES %d", u.battCycles);
+    snprintf(b, sizeof(b), "HEALTH %d%%", u.battHealth);
+  } else {
+    char in[16], out[16];
+    if (panelMode == 0) {
+      fmtWh(in, sizeof(in), u.hourInWh);
+      fmtWh(out, sizeof(out), u.hourOutWh);
+    } else {
+      fmtWh(in, sizeof(in), u.totalInWh);
+      fmtWh(out, sizeof(out), u.totalOutWh);
+    }
+    snprintf(a, sizeof(a), "IN %s", in);
+    snprintf(b, sizeof(b), "OUT %s", out);
+  }
+  lbl(sw, a, C_GREEN, &lv_font_montserrat_28, 170, 14);
+  lbl(sw, b, C_LIGHT, &lv_font_montserrat_28, 470, 14);
 
   // big buttons
   int by = 456, bh = 120;
-  bigbtn(scr, mx + 0 * (bw + gx), by, bw, bh, "AC", "ON", 0x06261B, C_GREEN, C_GREEN);
-  bigbtn(scr, mx + 1 * (bw + gx), by, bw, bh, "DC", "OFF", 0x0C141B, 0x2B3B47, 0x4A6675);
-  bigbtn(scr, mx + 2 * (bw + gx), by, bw, bh, "LED", "COOL", 0x231A06, C_AMBER, C_AMBER);
+  struct {
+    const char *name, *on, *off;
+    bool state;
+    uint32_t onBg, onBd, onTx;
+    lv_event_cb_t cb;
+  } btns[3] = {
+      {"AC", "ON", "OFF", u.acOn, 0x06261B, C_GREEN, C_GREEN, onAC},
+      {"DC", "ON", "OFF", u.dcOn, 0x06261B, C_GREEN, C_GREEN, onDC},
+      {"LED", "COOL", "OFF", u.ledOn, 0x231A06, C_AMBER, C_AMBER, onLED},
+  };
+  for (int i = 0; i < 3; i++) {
+    uint32_t bg = btns[i].state ? btns[i].onBg : 0x0C141B;
+    uint32_t bd = btns[i].state ? btns[i].onBd : C_GRAY;
+    uint32_t tx = btns[i].state ? btns[i].onTx : C_GRAYTX;
+    lv_obj_t *bt = panel(scr, mx + i * (bw + gx), by, bw, bh, bg, bd);
+    lv_obj_set_style_border_width(bt, 2, 0);
+    lv_obj_t *n = lbl(bt, btns[i].name, tx, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_t *s = lbl(bt, btns[i].state ? btns[i].on : btns[i].off, tx, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 64);
+    clk(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);
+  }
+}
+
+// 4-up overview: tap a card to select that unit (no LED here)
+static void showOverview() {
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_28, 24, 64);
+  lv_obj_t *back = panel(scr, 0, 0, 160, 44, 0x0C141B, C_PANEL_BD);
+  lv_obj_align(back, LV_ALIGN_TOP_RIGHT, -20, 60);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+
+  const int ox = 24, oy = 118, ow = 604, oh = 288, og = 20;
+  for (int i = 0; i < numUnits; i++) {
+    int cx = ox + (i % 2) * (ow + og);
+    int cy = oy + (i / 2) * (oh + og);
+    Unit &u = units[i];
+    lv_obj_t *c = panel(scr, cx, cy, ow, oh, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
+    lv_obj_set_style_border_width(c, i == cur ? 3 : 1, 0);
+    char t[40];
+    snprintf(t, sizeof(t), "Unit %d  -  %s", i + 1, u.model);
+    lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 20, 16);
+    char soc[16];
+    snprintf(soc, sizeof(soc), "%d%%", u.soc);
+    uint32_t sc = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
+    lbl(c, soc, sc, &lv_font_montserrat_48, 20, 60);
+    lbl(c, u.charging ? "CHARGING" : "IDLE", u.charging ? C_GREEN : C_DIM, &lv_font_montserrat_14, 160, 86);
+    char ac[20], dc[20];
+    snprintf(ac, sizeof(ac), "AC %s", u.acOn ? "ON" : "OFF");
+    snprintf(dc, sizeof(dc), "DC %s", u.dcOn ? "ON" : "OFF");
+    lbl(c, ac, u.acOn ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 20, 150);
+    lbl(c, dc, u.dcOn ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 20, 200);
+    char rem[16];
+    snprintf(rem, sizeof(rem), "%.2f kWh", u.remainKWh);
+    lv_obj_t *r = lbl(c, rem, C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(r, LV_ALIGN_TOP_RIGHT, -20, 150);
+    clk(c, onPickUnit, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+  }
+}
+
+static void showScreen(int which) {
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  const char *names[] = {"STATISTICS", "SETTINGS", "LIGHT"};
+  lbl(scr, names[which], C_CYAN, &lv_font_montserrat_48, 260, 90);
+  lbl(scr, "coming next", C_DIM, &lv_font_montserrat_28, 260, 170);
+  lv_obj_t *back = panel(scr, 260, 240, 220, 70, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 }
 
 static void modbusSelfTest() {
@@ -141,14 +347,13 @@ static void modbusSelfTest() {
   for (auto b : req) n += snprintf(line + n, sizeof(line) - n, "%02x ", b);
   ESP_LOGI(TAG, "read req reg100 x6: %s", line);
 }
-
 static void cryptoSelfTest() {
   BluettiCrypto c;
   ESP_LOGI(TAG, "crypto init ok (ready=%d)", (int)c.ready());
 }
 
 extern "C" void app_main(void) {
-  ESP_LOGI(TAG, "=== BLUETTI Tab5 — cyber dashboard v1 ===");
+  ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
   modbusSelfTest();
   cryptoSelfTest();
 
@@ -166,10 +371,15 @@ extern "C" void app_main(void) {
   lv_display_t *disp = lv_display_get_default();
   lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
   tab5.brightness(80.0f);
+
+  if (!tab5.initialize_touch()) {
+    ESP_LOGW(TAG, "touch init failed (continuing without touch)");
+  }
+
   ESP_LOGI(TAG, "display %ux%u (landscape)", (unsigned)lv_display_get_horizontal_resolution(disp),
            (unsigned)lv_display_get_vertical_resolution(disp));
 
-  buildDashboard();
+  showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
 
   uint32_t beat = 0;

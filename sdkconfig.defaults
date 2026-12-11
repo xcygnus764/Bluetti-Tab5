@@ -77,6 +77,8 @@ CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
 CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
 # Do not use the on-chip UART HCI transport; esp-hosted provides VHCI instead.
 CONFIG_BT_NIMBLE_TRANSPORT_UART=n
+# Up to 4 BLUETTI units connected at once (default is 3).
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4
 
 # AFTER `idf.py set-target esp32p4`, the "Hosted SDIO Configuration" menu now
 # appears (Transport is SDIO). Set the Tab5 GPIOs there, then Save, then Build:

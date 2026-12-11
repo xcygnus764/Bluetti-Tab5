@@ -1,7 +1,6 @@
-// BLE client for Tab5 (ESP32-P4) — connects to a BLUETTI over the C6
-// (esp-hosted / VHCI), runs the V2 encryption handshake, and polls live data.
-//
-// The P4 has no radio: the NimBLE host runs here, HCI goes to the ESP32-C6.
+// BLE client for Tab5 (ESP32-P4) — connects to up to BLUETTI_MAX_UNITS BLUETTI
+// stations at once over the C6 (esp-hosted / VHCI), runs the V2 handshake per
+// link, and polls live data.
 #pragma once
 
 #include <stdbool.h>
@@ -10,10 +9,12 @@
 extern "C" {
 #endif
 
-// Live snapshot of one BLUETTI station (filled by the poll loop).
+#define BLUETTI_MAX_UNITS 4
+
 typedef struct {
+  bool present;        // a slot is scanning/connecting/connected here
   bool connected;      // GATT connected + handshake done
-  bool handshaking;    // connected, handshake in progress
+  bool handshaking;    // connecting / handshake in progress
   int soc;             // %
   int chgState;        // 0 idle / 1 charging / 2 discharging
   int minFull;         // minutes to full
@@ -24,18 +25,27 @@ typedef struct {
   char model[24];      // e.g. "AORA300"
 } bluetti_live_t;
 
-// Start the NimBLE host, scan for a BLUETTI, connect, handshake and poll.
-// Non-fatal: logs and returns if the host can't start.
+// Start the NimBLE host, scan, connect to every BLUETTI found (up to the max),
+// handshake and poll. Non-fatal: logs and returns if the host can't start.
 void bluetti_ble_start(void);
 
-// Copy the current live snapshot (thread-safe).
-void bluetti_ble_get_live(bluetti_live_t *out);
+// Number of slots currently in use (connected or connecting). >=0.
+int bluetti_ble_unit_count(void);
 
-// Returns true (once) if the live data changed since the last call.
-bool bluetti_ble_dirty_take(void);
+// Copy the live snapshot for slot idx (0..BLUETTI_MAX_UNITS-1).
+void bluetti_ble_get_live(int idx, bluetti_live_t *out);
 
-// Queue an output toggle: which = 0 AC, 1 DC, 2 LED; on = desired state.
-void bluetti_ble_set_output(int which, bool on);
+// True (once) if slot idx changed since the last call.
+bool bluetti_ble_dirty_take(int idx);
+
+// Queue an output toggle on slot idx: which = 0 AC, 1 DC, 2 LED.
+void bluetti_ble_set_output(int idx, int which, bool on);
+
+// Fill buf with slot idx's peer MAC ("AA:BB:..."). False if the slot is free.
+bool bluetti_ble_get_mac(int idx, char *buf, int n);
+
+// Drop slot idx's connection; scanning then re-finds and reconnects it.
+void bluetti_ble_disconnect(int idx);
 
 #ifdef __cplusplus
 }

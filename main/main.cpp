@@ -67,44 +67,63 @@ static int numUnits = 2;  // units currently "paired"
 static int cur = 0;
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT
 
-// Unit 0 mirrors the live BLE station once connected.
-static bool g_live_connected = false;
-static int g_screen = 0;  // 0 dashboard, 1 overview, 2 sub-screen
-static bool liveUnit(int u) { return u == 0 && g_live_connected; }
-
-// Pull the latest BLE snapshot into units[0]. Returns true if it changed.
-static bool applyLive() {
-  if (!bluetti_ble_dirty_take()) return false;
+// units[i] mirror BLE link slot i.
+static bool g_live_connected = false;  // is the *current* unit connected
+static int g_screen = 0;               // 0 dashboard, 1 overview, 2 sub-screen
+static bool liveUnit(int u) {
   bluetti_live_t L;
-  bluetti_ble_get_live(&L);
-  g_live_connected = L.connected;
-  Unit &u = units[0];
-  if (L.model[0]) {
-    strncpy(u.model, L.model, sizeof(u.model) - 1);
-    u.model[sizeof(u.model) - 1] = 0;
+  bluetti_ble_get_live(u, &L);
+  return L.connected;
+}
+static int capFor(const char *model) {
+  if (strstr(model, "AORA300")) return 3072;
+  if (strstr(model, "AC500")) return 5120;
+  if (strstr(model, "AC180")) return 1152;
+  return 0;
+}
+
+// Pull every slot's BLE snapshot into units[]. Returns true if anything changed.
+static bool applyLive() {
+  bool changed = false;
+  int count = 0, totalIn = 0, totalOut = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    bool d = bluetti_ble_dirty_take(i);
+    if (d) changed = true;
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    if (L.present) count++;
+    if (L.connected) { totalIn += L.acIn + L.dcIn; totalOut += L.acOut + L.dcOut; }
+    if (!L.present) continue;
+    Unit &u = units[i];
+    if (L.model[0]) {
+      snprintf(u.model, sizeof(u.model), "%s", L.model);
+    } else if (!u.model[0]) {
+      snprintf(u.model, sizeof(u.model), "...");
+    }
+    u.soc = L.soc;
+    u.charging = (L.chgState == 1);
+    u.tempC = (L.tempC > -100) ? L.tempC : 0;
+    u.acInW = L.acIn;
+    u.acOutW = L.acOut;
+    u.dcInW = L.dcIn;
+    u.dcOutW = L.dcOut;
+    u.acOn = L.acOn;
+    u.dcOn = L.dcOn;
+    u.ledOn = L.ledOn;
+    u.leftMin = L.minEmpty;
+    u.fullMin = L.minFull;
+    int cap = capFor(L.model);
+    u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
+    u.hourInWh = L.acIn + L.dcIn;
+    u.hourOutWh = L.acOut + L.dcOut;
   }
-  u.soc = L.soc;
-  u.charging = (L.chgState == 1);
-  u.tempC = (L.tempC > -100) ? L.tempC : 0;
-  u.acInW = L.acIn;
-  u.acOutW = L.acOut;
-  u.dcInW = L.dcIn;
-  u.dcOutW = L.dcOut;
-  u.acOn = L.acOn;
-  u.dcOn = L.dcOn;
-  u.ledOn = L.ledOn;
-  u.leftMin = L.minEmpty;
-  u.fullMin = L.minFull;
-  int cap = 0;
-  if (strstr(L.model, "AORA300")) cap = 3072;
-  else if (strstr(L.model, "AC500")) cap = 5120;
-  else if (strstr(L.model, "AC180")) cap = 1152;
-  u.remainKWh = cap ? cap * (L.soc / 100.0f) / 1000.0f : 0;
-  // keep live power flow visible on the HOUR panel (instantaneous W)
-  u.hourInWh = L.acIn + L.dcIn;
-  u.hourOutWh = L.acOut + L.dcOut;
-  if (L.connected) bluetti_stats_sample(L.acIn + L.dcIn, L.acOut + L.dcOut);
-  return true;
+  numUnits = count > 0 ? count : 1;
+  if (cur >= numUnits) cur = 0;
+  bluetti_live_t cl;
+  bluetti_ble_get_live(cur, &cl);
+  g_live_connected = cl.connected;
+  if (changed) bluetti_stats_sample(totalIn, totalOut);
+  return changed;
 }
 
 // ---- formatting (auto kW / kWh over 1000) ----
@@ -159,7 +178,6 @@ static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label
 // ---- screens ----
 static void showDashboard();
 static void showOverview();
-static void showScreen(int which);  // 0 STATS, 1 SETUP, 2 LIGHT
 static void showLight();
 static void showSettings();
 static void showStats();
@@ -176,23 +194,37 @@ static void onPanelTap(lv_event_t *) {
 }
 static bool liveUnit(int u);  // unit u is the live BLE-connected station
 static void onAC(lv_event_t *) {
-  if (liveUnit(cur)) { bluetti_ble_set_output(0, !units[cur].acOn); return; }
+  if (liveUnit(cur)) { bluetti_ble_set_output(cur, 0, !units[cur].acOn); return; }
   units[cur].acOn = !units[cur].acOn;
   showDashboard();
 }
 static void onDC(lv_event_t *) {
-  if (liveUnit(cur)) { bluetti_ble_set_output(1, !units[cur].dcOn); return; }
+  if (liveUnit(cur)) { bluetti_ble_set_output(cur, 1, !units[cur].dcOn); return; }
   units[cur].dcOn = !units[cur].dcOn;
   showDashboard();
 }
 static void onLED(lv_event_t *) {
-  if (liveUnit(cur)) { bluetti_ble_set_output(2, !units[cur].ledOn); return; }
+  if (liveUnit(cur)) { bluetti_ble_set_output(cur, 2, !units[cur].ledOn); return; }
   units[cur].ledOn = !units[cur].ledOn;
   showDashboard();
 }
+// per-unit toggles used by the 4-up overview cards
+static void showOverview();
+static void onAcUnit(lv_event_t *e) {
+  int i = (int)(intptr_t)lv_event_get_user_data(e);
+  if (liveUnit(i)) bluetti_ble_set_output(i, 0, !units[i].acOn);
+  else { units[i].acOn = !units[i].acOn; showOverview(); }
+}
+static void onDcUnit(lv_event_t *e) {
+  int i = (int)(intptr_t)lv_event_get_user_data(e);
+  if (liveUnit(i)) bluetti_ble_set_output(i, 1, !units[i].dcOn);
+  else { units[i].dcOn = !units[i].dcOn; showOverview(); }
+}
+static void showDevice();
 static void onNav(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
-  if (i == 2) showLight();
+  if (i == 3) showDevice();
+  else if (i == 2) showLight();
   else if (i == 1) showSettings();
   else showStats();
 }
@@ -217,9 +249,22 @@ static void statusBar(lv_obj_t *scr) {
   lv_obj_set_style_radius(status, 0, 0);
   lbl(status, "11:12", 0x39F0DF, &lv_font_montserrat_28, 16, 8);
   lbl(status, "11 DEC 2026", 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
-  lv_obj_t *w = lbl(status, g_live_connected ? "BLE  LIVE" : "BLE  scan", g_live_connected ? C_GREEN : C_DIM,
-                    &lv_font_montserrat_14, 0, 18);
-  lv_obj_align(w, LV_ALIGN_TOP_RIGHT, -20, 18);
+  // "BLE" + one dot per connected unit, right-aligned
+  int connected = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    if (L.connected) connected++;
+  }
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    bool on = i < connected;
+    lv_obj_t *d = panel(status, 0, 0, 12, 12, on ? C_GREEN : 0x24414F, on ? C_GREEN : 0x24414F);
+    lv_obj_set_style_radius(d, 6, 0);
+    lv_obj_set_style_border_width(d, 0, 0);
+    lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -20 - (BLUETTI_MAX_UNITS - 1 - i) * 20, 20);
+  }
+  lv_obj_t *bl = lbl(status, "BLE", connected > 0 ? C_LIGHT : C_DIM, &lv_font_montserrat_14, 0, 18);
+  lv_obj_align(bl, LV_ALIGN_TOP_RIGHT, -20 - BLUETTI_MAX_UNITS * 20 - 6, 18);
 }
 
 // left sidebar with station button (tap=cycle, long=overview) + nav
@@ -243,8 +288,8 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   clk(stbtn, onStationTap, LV_EVENT_SHORT_CLICKED, nullptr);
   clk(stbtn, onStationLong, LV_EVENT_LONG_PRESSED, nullptr);
 
-  const char *navs[] = {"STATS", "SETUP", "LIGHT"};
-  for (int i = 0; i < 3; i++) {
+  const char *navs[] = {"STATS", "SETUP", "LIGHT", "DEVICE"};
+  for (int i = 0; i < 4; i++) {
     bool on = navActive && (i == 0);  // highlight handled by caller via showScreen
     lv_obj_t *nv = panel(side, 16, 120 + i * 64, 178, 54, 0x091320, 0x2B4150);
     lv_obj_t *nl = lbl(nv, navs[i], 0x7FA0B2, &lv_font_montserrat_28, 0, 0);
@@ -347,57 +392,67 @@ static void showDashboard() {
 }
 
 // 4-up overview: tap a card to select that unit (no LED here)
+// "320 W" / "1.2 kW"
+static void wattStr(int w, char *buf, size_t n) {
+  if (w >= 1000) snprintf(buf, n, "%.1fkW", w / 1000.0f);
+  else snprintf(buf, n, "%dW", w);
+}
+// small AC/DC toggle button inside an overview card
+static void ovBtn(lv_obj_t *card, int x, int y, const char *txt, bool on, lv_event_cb_t cb, int unit) {
+  lv_obj_t *b = panel(card, x, y, 170, 66, on ? 0x0E2A1C : C_TILE, on ? C_GREEN : C_TILE_BD);
+  lv_obj_t *t = lbl(b, txt, on ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(t);
+  clk(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);
+}
 static void showOverview() {
   g_screen = 1;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
-  lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_28, 24, 64);
-  lv_obj_t *back = panel(scr, 0, 0, 160, 44, 0x0C141B, C_PANEL_BD);
-  lv_obj_align(back, LV_ALIGN_TOP_RIGHT, -20, 60);
-  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(bl);
-  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+  sidebar(scr, true);
+  lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_48, 260, 84);
+  lbl(scr, "long-press card: single", C_DIM, &lv_font_montserrat_14, 940, 104);
 
-  const int ox = 24, oy = 118, ow = 604, oh = 288, og = 20;
-  for (int i = 0; i < numUnits; i++) {
+  const int ox = 260, oy = 150, ow = 390, oh = 230, og = 18;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     int cx = ox + (i % 2) * (ow + og);
     int cy = oy + (i / 2) * (oh + og);
+    bool present = (i < numUnits);
+    if (!present) {  // empty slot
+      lv_obj_t *c = panel(scr, cx, cy, ow, oh, 0x070C11, C_PANEL_BD);
+      lv_obj_t *p = lbl(c, "+ ADD UNIT", C_DIM, &lv_font_montserrat_28, 0, 0);
+      lv_obj_align(p, LV_ALIGN_CENTER, 0, -14);
+      lv_obj_t *s = lbl(c, "(empty slot)", C_DIM, &lv_font_montserrat_14, 0, 0);
+      lv_obj_align(s, LV_ALIGN_CENTER, 0, 24);
+      continue;
+    }
     Unit &u = units[i];
+    bool connected = liveUnit(i);
     lv_obj_t *c = panel(scr, cx, cy, ow, oh, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(c, i == cur ? 3 : 1, 0);
+    clk(c, onPickUnit, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
     char t[64];
-    snprintf(t, sizeof(t), "Unit %d  -  %.23s", i + 1, u.model);
-    lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 20, 16);
+    snprintf(t, sizeof(t), "Unit %d  %.23s", i + 1, connected ? u.model : "...");
+    lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 18, 14);
     char soc[16];
     snprintf(soc, sizeof(soc), "%d%%", u.soc);
-    uint32_t sc = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
-    lbl(c, soc, sc, &lv_font_montserrat_48, 20, 60);
-    lbl(c, u.charging ? "CHARGING" : "IDLE", u.charging ? C_GREEN : C_DIM, &lv_font_montserrat_14, 160, 86);
-    char ac[20], dc[20];
+    uint32_t sc = u.charging ? C_GREEN : (u.soc <= 15 ? C_AMBER : C_LIGHT);
+    lbl(c, soc, sc, &lv_font_montserrat_48, 18, 54);
+    // state + power, right-aligned
+    const char *st = u.charging ? "CHG" : ((u.acOutW + u.dcOutW) > 0 ? "DISCHG" : "STANDBY");
+    uint32_t stc = u.charging ? C_GREEN : ((u.acOutW + u.dcOutW) > 0 ? C_AMBER : C_DIM);
+    lv_obj_t *sl = lbl(c, st, stc, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -18, 60);
+    char pw[24] = "";
+    if (u.charging && (u.acInW + u.dcInW) > 0) { char w[16]; wattStr(u.acInW + u.dcInW, w, sizeof(w)); snprintf(pw, sizeof(pw), "IN %s", w); }
+    else if ((u.acOutW + u.dcOutW) > 0) { char w[16]; wattStr(u.acOutW + u.dcOutW, w, sizeof(w)); snprintf(pw, sizeof(pw), "OUT %s", w); }
+    if (pw[0]) { lv_obj_t *pl = lbl(c, pw, C_DIM, &lv_font_montserrat_14, 0, 0); lv_obj_align(pl, LV_ALIGN_TOP_RIGHT, -18, 98); }
+    // per-unit AC/DC toggles
+    char ac[12], dc[12];
     snprintf(ac, sizeof(ac), "AC %s", u.acOn ? "ON" : "OFF");
     snprintf(dc, sizeof(dc), "DC %s", u.dcOn ? "ON" : "OFF");
-    lbl(c, ac, u.acOn ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 20, 150);
-    lbl(c, dc, u.dcOn ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 20, 200);
-    char rem[16];
-    snprintf(rem, sizeof(rem), "%.2f kWh", u.remainKWh);
-    lv_obj_t *r = lbl(c, rem, C_SKY, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(r, LV_ALIGN_TOP_RIGHT, -20, 150);
-    clk(c, onPickUnit, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    ovBtn(c, 18, oh - 84, ac, u.acOn, onAcUnit, i);
+    ovBtn(c, 202, oh - 84, dc, u.dcOn, onDcUnit, i);
   }
-}
-
-static void showScreen(int which) {
-  g_screen = 2;
-  lv_obj_t *scr = resetScreen();
-  statusBar(scr);
-  sidebar(scr, true);
-  const char *names[] = {"STATISTICS", "SETTINGS", "LIGHT"};
-  lbl(scr, names[which], C_CYAN, &lv_font_montserrat_48, 260, 90);
-  lbl(scr, "coming next", C_DIM, &lv_font_montserrat_28, 260, 170);
-  lv_obj_t *back = panel(scr, 260, 240, 220, 70, 0x0C141B, C_PANEL_BD);
-  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(bl);
-  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 }
 
 // ---- external light screen (Grove-MOSFET on Port.A G53) ----
@@ -507,6 +562,61 @@ static void showStats() {
   lv_obj_center(rl);
   clk(rst, onStatsReset, LV_EVENT_CLICKED, nullptr);
   lv_obj_t *back = panel(scr, 480, y + 6, 200, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+}
+
+// ---- device setup screen (per-unit BLE link management) ----
+static void onReconnect(lv_event_t *e) {
+  int i = (int)(intptr_t)lv_event_get_user_data(e);
+  bluetti_ble_disconnect(i);
+  showDevice();
+}
+static void showDevice() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "DEVICE SETUP", C_CYAN, &lv_font_montserrat_48, 260, 68);
+  lbl(scr, "units auto-register when found nearby", C_DIM, &lv_font_montserrat_14, 262, 128);
+
+  int y = 158;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    lv_obj_t *p = panel(scr, 260, y, 770, 100, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
+    lv_obj_set_style_border_width(p, i == cur ? 2 : 1, 0);
+    char hdr[16];
+    snprintf(hdr, sizeof(hdr), "Unit %d", i + 1);
+    lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 14);
+    if (!L.present) {
+      lbl(p, "- empty slot -", C_DIM, &lv_font_montserrat_28, 160, 14);
+      y += 112;
+      continue;
+    }
+    char md[32];
+    snprintf(md, sizeof(md), "%.23s", L.model[0] ? L.model : "...");
+    lbl(p, md, C_SKY, &lv_font_montserrat_28, 160, 14);
+    const char *stt = L.connected ? "CONNECTED" : (L.handshaking ? "CONNECTING" : "LINKING");
+    lbl(p, stt, L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 58);
+    char mac[24];
+    if (bluetti_ble_get_mac(i, mac, sizeof(mac)))
+      lbl(p, mac, C_DIM, &lv_font_montserrat_14, 230, 66);
+    if (L.connected) {
+      char info[40];
+      if (L.tempC > -100) snprintf(info, sizeof(info), "SOC %d%%  %dC", L.soc, L.tempC);
+      else snprintf(info, sizeof(info), "SOC %d%%", L.soc);
+      lbl(p, info, C_LIGHT, &lv_font_montserrat_14, 470, 66);
+    }
+    lv_obj_t *rb = panel(p, 0, 0, 150, 60, 0x0C141B, C_PANEL_BD);
+    lv_obj_align(rb, LV_ALIGN_RIGHT_MID, -16, 0);
+    lv_obj_t *rl = lbl(rb, "RELINK", C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(rl);
+    clk(rb, onReconnect, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    y += 112;
+  }
+  lv_obj_t *back = panel(scr, 260, y + 2, 200, 58, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);

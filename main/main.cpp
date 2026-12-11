@@ -95,11 +95,9 @@ static bool applyLive() {
     if (L.connected) { totalIn += L.acIn + L.dcIn; totalOut += L.acOut + L.dcOut; }
     if (!L.present) continue;
     Unit &u = units[i];
-    if (L.model[0]) {
-      snprintf(u.model, sizeof(u.model), "%s", L.model);
-    } else if (!u.model[0]) {
-      snprintf(u.model, sizeof(u.model), "...");
-    }
+    // present-but-not-yet-polled slots clear the boot mock and show "..."
+    if (L.model[0]) snprintf(u.model, sizeof(u.model), "%s", L.model);
+    else snprintf(u.model, sizeof(u.model), "...");
     u.soc = L.soc;
     u.charging = (L.chgState == 1);
     u.tempC = (L.tempC > -100) ? L.tempC : 0;
@@ -314,7 +312,9 @@ static void showDashboard() {
   snprintf(buf, sizeof(buf), "%d%%", u.soc);
   uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
   lbl(scr, buf, socCol, &lv_font_montserrat_48, mx, 98);
-  lbl(scr, u.charging ? "CHARGING" : "IDLE", u.charging ? C_GREEN : C_DIM, &lv_font_montserrat_14, mx + 150, 120);
+  bool curLive = liveUnit(cur);
+  const char *dstate = !curLive ? "CONNECTING" : (u.charging ? "CHARGING" : "IDLE");
+  lbl(scr, dstate, !curLive ? C_AMBER : (u.charging ? C_GREEN : C_DIM), &lv_font_montserrat_14, mx + 150, 120);
 
   char lf[40];
   snprintf(lf, sizeof(lf), "LEFT %dh%02dm", u.leftMin / 60, u.leftMin % 60);
@@ -438,8 +438,8 @@ static void showOverview() {
     uint32_t sc = u.charging ? C_GREEN : (u.soc <= 15 ? C_AMBER : C_LIGHT);
     lbl(c, soc, sc, &lv_font_montserrat_48, 18, 54);
     // state + power, right-aligned
-    const char *st = u.charging ? "CHG" : ((u.acOutW + u.dcOutW) > 0 ? "DISCHG" : "STANDBY");
-    uint32_t stc = u.charging ? C_GREEN : ((u.acOutW + u.dcOutW) > 0 ? C_AMBER : C_DIM);
+    const char *st = !connected ? "CONNECTING" : (u.charging ? "CHG" : ((u.acOutW + u.dcOutW) > 0 ? "DISCHG" : "STANDBY"));
+    uint32_t stc = !connected ? C_AMBER : (u.charging ? C_GREEN : ((u.acOutW + u.dcOutW) > 0 ? C_AMBER : C_DIM));
     lv_obj_t *sl = lbl(c, st, stc, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -18, 60);
     char pw[24] = "";

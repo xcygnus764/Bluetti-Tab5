@@ -8,6 +8,9 @@ idf_component_register(
         "bluetti_stats.cpp"
         "bluetti_trend.cpp"
         "bluetti_wifi.cpp"
+        "bluetti_web.cpp"
+        "bluetti_sound.cpp"
+        "bluetti_backup.cpp"
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.
     # esp_hw_support: esp_fill_random().
@@ -17,5 +20,7 @@ idf_component_register(
     # esp_driver_ledc: PWM for the external light on Port.A.
     # nvs_flash: persist the energy statistics.
     # esp_wifi_remote + esp_netif + esp_event: Wi-Fi STA on the C6 over esp-hosted.
-    REQUIRES mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event
+    # esp_http_server + mdns: web control page + Siri API at http://bluetti.local
+    # qrcode: render the shortcut install QR on /shortcuts.
+    REQUIRES mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
 )

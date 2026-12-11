@@ -3,11 +3,17 @@
 #include <cstdio>
 #include <cstring>
 
+#include <sys/time.h>
+
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "esp_wifi.h"
 #include "nvs.h"
+
+// defined in main.cpp — hand the synced UTC epoch to the UI thread to set RTC
+extern "C" void ui_set_clock_epoch(long epoch);
 
 static const char *TAG = "bluetti_wifi";
 
@@ -48,6 +54,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     s_state = BW_CONNECTED;
     s_retry = 0;
     ESP_LOGI(TAG, "connected, ip=%s", s_ip);
+    // start SNTP once we have an IP so the clock auto-syncs over Wi-Fi
+    static bool s_sntp = false;
+    if (!s_sntp) {
+      esp_sntp_config_t c = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+      c.sync_cb = [](struct timeval *tv) { ui_set_clock_epoch((long)tv->tv_sec); };
+      if (esp_netif_sntp_init(&c) == ESP_OK) s_sntp = true;
+    }
   }
 }
 

@@ -11,3 +11,8 @@ dependencies:
   # Remote is what makes the ESP32-C6 co-processor + SDIO transport selectable;
   # without it esp-hosted only offers BT-only chips (H2/H4) over SPI/UART.
   espressif/esp_wifi_remote: "^1.0"
+  # mDNS: advertise http://bluetti.local for the web / Siri control page.
+  espressif/mdns: "^1.2"
+  # QR code: render the Siri shortcut install link on /shortcuts (on-device,
+  # no external service needed).
+  espressif/qrcode: "^0.1"

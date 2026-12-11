@@ -1,0 +1,150 @@
+#include "bluetti_backup.h"
+
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs.h"
+
+static const char *TAG = "bluetti_bak";
+static const char *PATH = "/sdcard/settings.bak";  // 8.3 name (FATFS LFN is off)
+static const char MAGIC[8] = {'B', 'T', '5', 'C', 'F', 'G', 1, 0};
+
+// Which NVS entries make up "settings". Logs (stats/CSV) are deliberately left out.
+struct Entry {
+  const char *ns;
+  const char *key;
+  char type;  // 'b' blob, 's' string, 'i' int32
+};
+static const Entry ENTRIES[] = {
+    {"btslots", "s0", 'b'}, {"btslots", "s1", 'b'}, {"btslots", "s2", 'b'}, {"btslots", "s3", 'b'},
+    {"uisettings", "bri", 'i'}, {"uisettings", "slp", 'i'},
+    {"wifi", "ssid", 's'}, {"wifi", "pass", 's'},
+    {"benergy", "u0", 'b'}, {"benergy", "u1", 'b'}, {"benergy", "u2", 'b'}, {"benergy", "u3", 'b'},
+};
+static const int N_ENTRIES = sizeof(ENTRIES) / sizeof(ENTRIES[0]);
+
+// record on disk: [u8 nsLen][ns][u8 keyLen][key][char type][u16 len][bytes]
+static void writeStr(FILE *f, const char *s) {
+  uint8_t n = (uint8_t)strlen(s);
+  fwrite(&n, 1, 1, f);
+  fwrite(s, 1, n, f);
+}
+
+void bluetti_backup_save(void) {
+  FILE *f = fopen(PATH, "wb");
+  if (!f) return;
+  fwrite(MAGIC, 1, sizeof(MAGIC), f);
+  for (int i = 0; i < N_ENTRIES; i++) {
+    const Entry &e = ENTRIES[i];
+    nvs_handle_t h;
+    if (nvs_open(e.ns, NVS_READONLY, &h) != ESP_OK) continue;
+    uint8_t buf[256];
+    uint16_t len = 0;
+    bool have = false;
+    if (e.type == 'b') {
+      size_t sz = sizeof(buf);
+      if (nvs_get_blob(h, e.key, buf, &sz) == ESP_OK) {
+        len = (uint16_t)sz;
+        have = true;
+      }
+    } else if (e.type == 's') {
+      size_t sz = sizeof(buf);
+      if (nvs_get_str(h, e.key, (char *)buf, &sz) == ESP_OK) {
+        len = (uint16_t)sz;  // includes the NUL
+        have = true;
+      }
+    } else if (e.type == 'i') {
+      int32_t v = 0;
+      if (nvs_get_i32(h, e.key, &v) == ESP_OK) {
+        memcpy(buf, &v, sizeof(v));
+        len = sizeof(v);
+        have = true;
+      }
+    }
+    nvs_close(h);
+    if (!have) continue;
+    writeStr(f, e.ns);
+    writeStr(f, e.key);
+    fwrite(&e.type, 1, 1, f);
+    fwrite(&len, 2, 1, f);
+    fwrite(buf, 1, len, f);
+  }
+  uint8_t zero = 0;
+  fwrite(&zero, 1, 1, f);  // end marker (nsLen 0)
+  fclose(f);
+  ESP_LOGI(TAG, "settings backed up to SD");
+}
+
+static bool slotsEmpty() {
+  nvs_handle_t h;
+  if (nvs_open("btslots", NVS_READONLY, &h) != ESP_OK) return true;  // namespace absent = fresh
+  uint8_t buf[256];
+  size_t sz = sizeof(buf);
+  bool has = nvs_get_blob(h, "s0", buf, &sz) == ESP_OK;
+  nvs_close(h);
+  return !has;
+}
+
+static bool readByte(FILE *f, uint8_t *b) { return fread(b, 1, 1, f) == 1; }
+static int readStr(FILE *f, char *out, int max) {
+  uint8_t n;
+  if (!readByte(f, &n)) return -1;
+  if (n >= max) return -1;
+  if (n && fread(out, 1, n, f) != n) return -1;
+  out[n] = 0;
+  return n;
+}
+
+bool bluetti_backup_restore_if_needed(void) {
+  if (!slotsEmpty()) return false;  // device already has settings
+  FILE *f = fopen(PATH, "rb");
+  if (!f) return false;
+  char magic[8];
+  if (fread(magic, 1, sizeof(magic), f) != sizeof(magic) || memcmp(magic, MAGIC, 6) != 0) {
+    fclose(f);
+    return false;
+  }
+  int restored = 0;
+  while (true) {
+    char ns[32], key[32];
+    int nl = readStr(f, ns, sizeof(ns));
+    if (nl <= 0) break;  // end marker or error
+    if (readStr(f, key, sizeof(key)) < 0) break;
+    uint8_t type;
+    if (!readByte(f, &type)) break;
+    uint16_t len = 0;
+    if (fread(&len, 2, 1, f) != 1) break;
+    uint8_t buf[256];
+    if (len > sizeof(buf)) break;
+    if (len && fread(buf, 1, len, f) != len) break;
+    nvs_handle_t h;
+    if (nvs_open(ns, NVS_READWRITE, &h) != ESP_OK) continue;
+    if (type == 'b')
+      nvs_set_blob(h, key, buf, len);
+    else if (type == 's')
+      nvs_set_str(h, key, (char *)buf);
+    else if (type == 'i') {
+      int32_t v = 0;
+      memcpy(&v, buf, sizeof(v) < len ? sizeof(v) : len);
+      nvs_set_i32(h, key, v);
+    }
+    nvs_commit(h);
+    nvs_close(h);
+    restored++;
+  }
+  fclose(f);
+  ESP_LOGI(TAG, "restored %d settings from SD", restored);
+  return restored > 0;
+}
+
+void bluetti_backup_tick(void) {
+  static int64_t last = 0;
+  int64_t now = esp_timer_get_time();
+  if (now < 20000000LL) return;                       // let slots/settings settle (~20s)
+  if (last != 0 && now - last < 300000000LL) return;  // then re-save every 5 min
+  last = now;
+  bluetti_backup_save();  // first save ~20s after boot, so SETTINGS.BAK appears promptly
+}

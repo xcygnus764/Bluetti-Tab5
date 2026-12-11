@@ -4,11 +4,17 @@
 // Stage: TOUCH interaction on mock data (unit switch, panel cycle, AC/DC/LED
 // toggle, long-press -> 4-up overview, STATS/SETUP/LIGHT screens).
 // Live BLE data replaces the mock state in the next stage.
+#include <cctype>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "bluetti_ble.h"
@@ -18,6 +24,10 @@
 #include "bluetti_stats.h"
 #include "bluetti_trend.h"
 #include "bluetti_wifi.h"
+#include "bluetti_web.h"
+#include "bluetti_sound.h"
+#include "bluetti_backup.h"
+#include "qrcode.h"
 #include "nvs.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -208,6 +218,35 @@ static void energyClear(int i) {
   en[i].init = false;
 }
 
+// ---- accessors for the web / Siri module (bluetti_web.cpp) ----
+// Called from the httpd task; these only touch plain globals, never LVGL.
+static volatile bool g_uiDirty = false;  // request a dashboard rebuild from the UI loop
+static volatile long g_pendingEpoch = 0;  // clock to apply (UTC epoch) from the UI loop
+static bool g_webStarted = false;         // web / Siri server started once Wi-Fi is up
+extern "C" int ui_active_unit(void) { return cur; }
+extern "C" void ui_set_active_unit(int i) {
+  if (i >= 0 && i < BLUETTI_MAX_UNITS && bluetti_ble_slot_valid(i)) {
+    cur = i;
+    g_uiDirty = true;
+  }
+}
+extern "C" int ui_next_unit(void) {
+  for (int k = 1; k <= BLUETTI_MAX_UNITS; k++) {
+    int j = (cur + k) % BLUETTI_MAX_UNITS;
+    if (bluetti_ble_slot_valid(j)) {
+      cur = j;
+      g_uiDirty = true;
+      return j;
+    }
+  }
+  return -1;
+}
+extern "C" float ui_remwh(int i) {
+  if (i < 0 || i >= BLUETTI_MAX_UNITS || !en[i].init) return -1.0f;
+  return (float)en[i].remWh;
+}
+extern "C" void ui_set_clock_epoch(long epoch) { g_pendingEpoch = epoch; }
+
 // Pull every slot's BLE snapshot into units[]. Returns true if anything changed.
 static bool applyLive() {
   bool changed = false;
@@ -312,7 +351,15 @@ static lv_obj_t *lbl(lv_obj_t *parent, const char *t, uint32_t color, const lv_f
   return l;
 }
 // make an object tappable and attach a handler
+static void onTapSound(lv_event_t *) { bluetti_sound_tap(); }
+// clk: clickable + handler, PLUS a press-down tap beep (general button feedback)
 static void clk(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data) {
+  lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(o, cb, code, data);
+  lv_obj_add_event_cb(o, onTapSound, LV_EVENT_PRESSED, nullptr);
+}
+// clkq: clickable + handler only, no tap (for buttons that play their own sound)
+static void clkq(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data) {
   lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(o, cb, code, data);
 }
@@ -331,6 +378,7 @@ static void showLight();
 static void showSettings();
 static void showStats();
 static void showWifi();
+static void showSiri();
 
 // event handlers
 static void onStationTap(lv_event_t *) {
@@ -346,38 +394,67 @@ static bool liveUnit(int u);  // unit u is the live BLE-connected station
 // Control handlers update local state immediately (optimistic) so the UI flips
 // at once, then send to the station; the next poll read-back confirms/corrects.
 static void onAC(lv_event_t *) {
+  bool live = liveUnit(cur);
   bool nv = !units[cur].acOn;
   units[cur].acOn = nv;
-  if (liveUnit(cur)) bluetti_ble_set_output(cur, 0, nv);
+  if (live) {
+    bluetti_ble_set_output(cur, 0, nv);
+    bluetti_sound_ac();
+  } else {
+    bluetti_sound_error();
+  }
   showDashboard();
 }
 static void onDC(lv_event_t *) {
+  bool live = liveUnit(cur);
   bool nv = !units[cur].dcOn;
   units[cur].dcOn = nv;
-  if (liveUnit(cur)) bluetti_ble_set_output(cur, 1, nv);
+  if (live) {
+    bluetti_ble_set_output(cur, 1, nv);
+    bluetti_sound_dc();
+  } else {
+    bluetti_sound_error();
+  }
   showDashboard();
 }
 static void onLED(lv_event_t *) {
   int m = (units[cur].ledMode + 1) & 3;  // off -> cool -> warm -> SOS -> off
   units[cur].ledMode = m;
   units[cur].ledOn = (m != 0);
-  if (liveUnit(cur)) bluetti_ble_set_led_mode(cur, m);
+  if (liveUnit(cur)) {
+    bluetti_ble_set_led_mode(cur, m);
+    bluetti_sound_led();
+  } else {
+    bluetti_sound_error();
+  }
   showDashboard();
 }
 // per-unit toggles used by the 4-up overview cards
 static void showOverview();
 static void onAcUnit(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
+  bool live = liveUnit(i);
   bool nv = !units[i].acOn;
   units[i].acOn = nv;
-  if (liveUnit(i)) bluetti_ble_set_output(i, 0, nv);
+  if (live) {
+    bluetti_ble_set_output(i, 0, nv);
+    bluetti_sound_ac();
+  } else {
+    bluetti_sound_error();
+  }
   showOverview();
 }
 static void onDcUnit(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
+  bool live = liveUnit(i);
   bool nv = !units[i].dcOn;
   units[i].dcOn = nv;
-  if (liveUnit(i)) bluetti_ble_set_output(i, 1, nv);
+  if (live) {
+    bluetti_ble_set_output(i, 1, nv);
+    bluetti_sound_dc();
+  } else {
+    bluetti_sound_error();
+  }
   showOverview();
 }
 static void showDevice();
@@ -394,11 +471,16 @@ static void onPickUnit(lv_event_t *e) {
   showDashboard();
 }
 
+static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
 static lv_obj_t *resetScreen() {
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
   g_screenTick = nullptr;
   lv_obj_t *scr = lv_screen_active();
   lv_obj_clean(scr);
+  if (g_qrBuf) {  // free the QR image buffer once its canvas is gone
+    free(g_qrBuf);
+    g_qrBuf = nullptr;
+  }
   lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(scr, 0, 0);
@@ -415,19 +497,45 @@ static bool nowTm(struct tm *out) {
   return (out->tm_year + 1900) >= 2023;
 }
 
+static void ui_settings_save();              // defined later
+static void onStatusBright(lv_event_t *e);   // slide on the status bar = brightness
+
 static void statusBar(lv_obj_t *scr) {
-  lv_obj_t *status = panel(scr, 0, 0, 1280, 52, C_STATUS, 0x2A4A5F);
+  lv_obj_t *status = panel(scr, 0, 0, 1280, 56, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
+  // drag anywhere on the top bar to set screen brightness
+  lv_obj_add_flag(status, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(status, onStatusBright, LV_EVENT_PRESSING, nullptr);
+  lv_obj_add_event_cb(status, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
   struct tm t;
   if (nowTm(&t)) {
     char hm[8], dt[20];
     snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
     strftime(dt, sizeof(dt), "%d %b %Y", &t);
-    lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 8);
-    lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
+    lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 12);
+    lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
   } else {
-    lbl(status, "--:--", 0x39F0DF, &lv_font_montserrat_28, 16, 8);
-    lbl(status, "SET CLOCK", 0x7FA6BA, &lv_font_montserrat_14, 150, 18);
+    lbl(status, "--:--", 0x39F0DF, &lv_font_montserrat_28, 16, 12);
+    lbl(status, "SET CLOCK", 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
+  }
+  // Wi-Fi indicator (shows the IP when connected)
+  if (bluetti_wifi_state() == BW_CONNECTED) {
+    char wf[32];
+    snprintf(wf, sizeof(wf), "WiFi %s", bluetti_wifi_ip());
+    lbl(status, wf, C_GREEN, &lv_font_montserrat_28, 400, 12);
+  }
+  // Tab5's own battery level + charge/discharge state
+  {
+    auto bs = espp::M5StackTab5::get().read_battery_status();
+    if (bs.is_present) {
+      int pct = (int)(bs.charge_percent + 0.5f);
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      char bt[24];
+      snprintf(bt, sizeof(bt), "BAT %d%%%s", pct, bs.is_charging ? " CHG" : "");
+      uint32_t col = bs.is_charging ? C_GREEN : (pct <= 20 ? C_AMBER : C_LIGHT);
+      lbl(status, bt, col, &lv_font_montserrat_28, 740, 12);
+    }
   }
   // "BLE" + one dot per connected unit, right-aligned
   int connected = 0;
@@ -438,13 +546,13 @@ static void statusBar(lv_obj_t *scr) {
   }
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     bool on = i < connected;
-    lv_obj_t *d = panel(status, 0, 0, 12, 12, on ? C_GREEN : 0x24414F, on ? C_GREEN : 0x24414F);
-    lv_obj_set_style_radius(d, 6, 0);
+    lv_obj_t *d = panel(status, 0, 0, 18, 18, on ? C_GREEN : 0x24414F, on ? C_GREEN : 0x24414F);
+    lv_obj_set_style_radius(d, 9, 0);
     lv_obj_set_style_border_width(d, 0, 0);
-    lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -20 - (BLUETTI_MAX_UNITS - 1 - i) * 20, 20);
+    lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -24 - (BLUETTI_MAX_UNITS - 1 - i) * 26, 18);
   }
-  lv_obj_t *bl = lbl(status, "BLE", connected > 0 ? C_LIGHT : C_DIM, &lv_font_montserrat_14, 0, 18);
-  lv_obj_align(bl, LV_ALIGN_TOP_RIGHT, -20 - BLUETTI_MAX_UNITS * 20 - 6, 18);
+  lv_obj_t *bl = lbl(status, "BLE", connected > 0 ? C_LIGHT : C_DIM, &lv_font_montserrat_28, 0, 12);
+  lv_obj_align(bl, LV_ALIGN_TOP_RIGHT, -24 - BLUETTI_MAX_UNITS * 26 - 10, 12);
 }
 
 // left sidebar with station button (tap=cycle, long=overview) + nav
@@ -602,7 +710,7 @@ static void showDashboard() {
     const char *sub = (i == 2) ? ledNm[u.ledMode & 3] : (btns[i].state ? btns[i].on : btns[i].off);
     lv_obj_t *s = lbl(bt, sub, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 104);
-    clk(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);
+    clkq(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);  // AC/DC/LED play their own sound
   }
 }
 
@@ -618,7 +726,7 @@ static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, b
   lv_obj_set_style_border_width(b, 2, 0);
   lv_obj_t *t = lbl(b, txt, on ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(t);
-  clk(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);
+  clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);  // overview AC/DC play their own sound
 }
 static void showOverview() {
   g_screen = 1;
@@ -779,15 +887,19 @@ static void showLight() {
 // ---- settings: brightness slider + screen-sleep timeout (persisted) ----
 static int g_brightness = 80;  // screen brightness %
 static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
+static int g_volume = 80;      // beep volume %
 static bool g_slept = false;
 static lv_obj_t *g_briSlider = nullptr;
 static lv_obj_t *g_briVal = nullptr;
+static lv_obj_t *g_volSlider = nullptr;
+static lv_obj_t *g_volVal = nullptr;
 
 static void ui_settings_save() {
   nvs_handle_t h;
   if (nvs_open("uisettings", NVS_READWRITE, &h) != ESP_OK) return;
   nvs_set_i32(h, "bri", g_brightness);
   nvs_set_i32(h, "slp", g_sleepMin);
+  nvs_set_i32(h, "vol", g_volume);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -797,7 +909,24 @@ static void ui_settings_load() {
   int32_t v;
   if (nvs_get_i32(h, "bri", &v) == ESP_OK && v >= 10 && v <= 100) g_brightness = v;
   if (nvs_get_i32(h, "slp", &v) == ESP_OK && v >= 0) g_sleepMin = v;
+  if (nvs_get_i32(h, "vol", &v) == ESP_OK && v >= 0 && v <= 100) g_volume = v;
   nvs_close(h);
+}
+// drag on the top status bar: map X (0..1280) to brightness 10..100, live
+static void onStatusBright(lv_event_t *) {
+  lv_indev_t *in = lv_indev_active();
+  if (!in) return;
+  lv_point_t p;
+  lv_indev_get_point(in, &p);
+  int x = p.x;
+  if (x < 0) x = 0;
+  if (x > 1280) x = 1280;
+  int b = 10 + 90 * x / 1280;
+  if (b < 10) b = 10;
+  if (b > 100) b = 100;
+  g_brightness = b;
+  g_slept = false;
+  espp::M5StackTab5::get().brightness((float)b);
 }
 static void onBriSlider(lv_event_t *) {
   if (!g_briSlider) return;
@@ -811,6 +940,21 @@ static void onBriSlider(lv_event_t *) {
   }
 }
 static void onBriReleased(lv_event_t *) { ui_settings_save(); }
+static void onVolSlider(lv_event_t *) {
+  if (!g_volSlider) return;
+  int v = lv_slider_get_value(g_volSlider);
+  g_volume = v;
+  bluetti_sound_set_volume(v);
+  if (g_volVal) {
+    char t[8];
+    snprintf(t, sizeof(t), "%d%%", v);
+    lv_label_set_text(g_volVal, t);
+  }
+}
+static void onVolReleased(lv_event_t *) {
+  ui_settings_save();
+  bluetti_sound_tap();  // preview the level
+}
 static void onSleepSel(lv_event_t *e) {
   g_sleepMin = (int)(intptr_t)lv_event_get_user_data(e);
   g_slept = false;
@@ -1132,6 +1276,90 @@ static void showWifi() {
   g_screenTick = wifiTick;  // refresh status + scan list in place
 }
 
+// ---- on-device QR (iCloud Siri shortcut) rendered as an LVGL image ----
+static const char *SIRI_SHORTCUT_URL = "https://www.icloud.com/shortcuts/8c1cdf497e0949328f3370f88861e1ef";
+static uint8_t g_qrm[64 * 64];
+static int g_qrn = 0;
+static void qrModuleCb(esp_qrcode_handle_t h) {
+  int n = esp_qrcode_get_size(h);
+  if (n > 64) n = 64;
+  g_qrn = n;
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++) g_qrm[y * 64 + x] = esp_qrcode_get_module(h, x, y) ? 1 : 0;
+}
+static lv_image_dsc_t g_qrDsc;  // persists while the image is shown
+static lv_obj_t *makeQr(lv_obj_t *parent, const char *data, int scale) {
+  g_qrn = 0;
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = qrModuleCb;
+  cfg.max_qrcode_version = 10;
+  if (esp_qrcode_generate(&cfg, data) != ESP_OK || g_qrn == 0) return nullptr;
+  int quiet = 2, mods = g_qrn + quiet * 2, px = mods * scale;
+  size_t bytes = (size_t)px * px * 2;  // RGB565
+  if (g_qrBuf) {
+    free(g_qrBuf);
+    g_qrBuf = nullptr;
+  }
+  g_qrBuf = (uint8_t *)malloc(bytes);
+  if (!g_qrBuf) return nullptr;
+  uint16_t *p = (uint16_t *)g_qrBuf;
+  for (int y = 0; y < px; y++) {
+    int my = y / scale - quiet;
+    for (int x = 0; x < px; x++) {
+      int mx = x / scale - quiet;
+      bool black = (mx >= 0 && mx < g_qrn && my >= 0 && my < g_qrn && g_qrm[my * 64 + mx]);
+      p[y * px + x] = black ? 0x0000 : 0xFFFF;
+    }
+  }
+  memset(&g_qrDsc, 0, sizeof(g_qrDsc));
+  g_qrDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  g_qrDsc.header.w = px;
+  g_qrDsc.header.h = px;
+  g_qrDsc.header.stride = px * 2;
+  g_qrDsc.data = g_qrBuf;
+  g_qrDsc.data_size = bytes;
+  lv_obj_t *img = lv_image_create(parent);
+  lv_image_set_src(img, &g_qrDsc);
+  return img;
+}
+
+// ---- SIRI / WEB screen: access URL + shortcut install QR ----
+static void showSiri() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "SIRI / WEB", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  bool conn = bluetti_wifi_state() == BW_CONNECTED;
+  if (conn) {
+    char url[40];
+    snprintf(url, sizeof(url), "http://%s/", bluetti_wifi_ip());
+    lbl(scr, "Open in a browser:", C_DIM, &lv_font_montserrat_28, 250, 130);
+    lbl(scr, url, C_GREEN, &lv_font_montserrat_28, 250, 170);
+    lbl(scr, "or  http://bluetti.local/", C_SKY, &lv_font_montserrat_28, 250, 214);
+  } else {
+    lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 150);
+  }
+
+  lbl(scr, "Add the Siri shortcut:", C_DIM, &lv_font_montserrat_28, 250, 290);
+  lv_obj_t *qr = makeQr(scr, SIRI_SHORTCUT_URL, 7);
+  if (qr) {
+    lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 250, 334);
+  } else {
+    lbl(scr, "(QR failed)", C_AMBER, &lv_font_montserrat_28, 250, 334);
+  }
+  lbl(scr, "Scan this QR with the iPhone camera", C_LIGHT, &lv_font_montserrat_28, 640, 360);
+  lbl(scr, "-> Add Shortcut", C_LIGHT, &lv_font_montserrat_28, 640, 404);
+  lbl(scr, "-> say \"Hey Siri, dengen\"", C_LIGHT, &lv_font_montserrat_28, 640, 448);
+  lbl(scr, "   AC/DC, level, switch unit", C_DIM, &lv_font_montserrat_28, 640, 492);
+
+  lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, [](lv_event_t *) { showSettings(); }, LV_EVENT_CLICKED, nullptr);
+}
+
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -1139,11 +1367,11 @@ static void showSettings() {
   sidebar(scr, true);
   lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
-  // brightness slider (live)
-  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 122);
+  // brightness (left) + beep volume (right), side by side
+  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 112);
   g_briSlider = lv_slider_create(scr);
-  lv_obj_set_pos(g_briSlider, 250, 166);
-  lv_obj_set_size(g_briSlider, 820, 34);
+  lv_obj_set_pos(g_briSlider, 250, 156);
+  lv_obj_set_size(g_briSlider, 430, 34);
   lv_slider_set_range(g_briSlider, 10, 100);
   lv_slider_set_value(g_briSlider, g_brightness, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
@@ -1153,47 +1381,87 @@ static void showSettings() {
   lv_obj_add_event_cb(g_briSlider, onBriReleased, LV_EVENT_RELEASED, nullptr);
   char bv[8];
   snprintf(bv, sizeof(bv), "%d%%", g_brightness);
-  g_briVal = lbl(scr, bv, C_LIGHT, &lv_font_montserrat_28, 1110, 160);
+  g_briVal = lbl(scr, bv, C_LIGHT, &lv_font_montserrat_28, 692, 150);
 
-  // screen-sleep timeout
-  lbl(scr, "SCREEN SLEEP  (touch wakes)", C_DIM, &lv_font_montserrat_28, 250, 248);
+  lbl(scr, "BEEP VOLUME", C_DIM, &lv_font_montserrat_28, 790, 112);
+  g_volSlider = lv_slider_create(scr);
+  lv_obj_set_pos(g_volSlider, 790, 156);
+  lv_obj_set_size(g_volSlider, 360, 34);
+  lv_slider_set_range(g_volSlider, 0, 100);
+  lv_slider_set_value(g_volSlider, g_volume, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(g_volSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(g_volSlider, lv_color_hex(C_GREEN), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(g_volSlider, lv_color_hex(C_GREEN), LV_PART_KNOB);
+  lv_obj_add_event_cb(g_volSlider, onVolSlider, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(g_volSlider, onVolReleased, LV_EVENT_RELEASED, nullptr);
+  char vv[8];
+  snprintf(vv, sizeof(vv), "%d%%", g_volume);
+  g_volVal = lbl(scr, vv, C_LIGHT, &lv_font_montserrat_28, 1162, 150);
+
+  // screen-sleep timeout — full width, taller buttons
+  lbl(scr, "SCREEN SLEEP  (touch wakes)", C_DIM, &lv_font_montserrat_28, 250, 228);
   const int mins[6] = {0, 1, 3, 5, 10, 30};
   const char *mn[6] = {"NEVER", "1m", "3m", "5m", "10m", "30m"};
   for (int i = 0; i < 6; i++) {
     bool on = g_sleepMin == mins[i];
-    lv_obj_t *p = panel(scr, 250 + i * 166, 290, 150, 120, 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_t *p = panel(scr, 250 + i * 169, 272, 153, 150, 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(p, on ? 2 : 1, 0);
     lv_obj_t *l = lbl(p, mn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
     clk(p, onSleepSel, LV_EVENT_CLICKED, (void *)(intptr_t)mins[i]);
   }
 
-  // network / clock / storage
-  lbl(scr, "NETWORK, CLOCK & STORAGE", C_DIM, &lv_font_montserrat_28, 250, 440);
-  lv_obj_t *wfb = panel(scr, 250, 478, 300, 72, 0x0C141B, C_SKY);
-  lv_obj_set_style_border_width(wfb, 2, 0);
+  // network / clock / storage / siri — four full-width info tiles
+  lbl(scr, "NETWORK, CLOCK, STORAGE & SIRI", C_DIM, &lv_font_montserrat_28, 250, 456);
   bool wconn = bluetti_wifi_state() == BW_CONNECTED;
-  lv_obj_t *wfl = lbl(wfb, wconn ? "WI-FI: ON >" : "WI-FI >", wconn ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(wfl);
+
+  lv_obj_t *wfb = panel(scr, 250, 496, 236, 110, 0x0C141B, wconn ? C_GREEN : C_SKY);
+  lv_obj_set_style_border_width(wfb, 2, 0);
+  lv_obj_t *wft = lbl(wfb, "WI-FI  >", wconn ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(wft, LV_ALIGN_TOP_MID, 0, 16);
+  char wfs[32];
+  if (wconn) snprintf(wfs, sizeof(wfs), "%s", bluetti_wifi_ip());
+  else snprintf(wfs, sizeof(wfs), "off");
+  lv_obj_t *wfl = lbl(wfb, wfs, C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(wfl, LV_ALIGN_TOP_MID, 0, 64);
   clk(wfb, [](lv_event_t *) { showWifi(); }, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *clkb = panel(scr, 570, 478, 300, 72, 0x0C141B, C_SKY);
+  lv_obj_t *clkb = panel(scr, 504, 496, 236, 110, 0x0C141B, C_SKY);
   lv_obj_set_style_border_width(clkb, 2, 0);
-  lv_obj_t *cl = lbl(clkb, "SET CLOCK >", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(cl);
+  lv_obj_t *cl = lbl(clkb, "CLOCK  >", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(cl, LV_ALIGN_TOP_MID, 0, 16);
+  struct tm nt;
+  char cts[24];
+  if (nowTm(&nt)) strftime(cts, sizeof(cts), "%m-%d %H:%M", &nt);
+  else snprintf(cts, sizeof(cts), "not set");
+  lv_obj_t *ctl = lbl(clkb, cts, C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(ctl, LV_ALIGN_TOP_MID, 0, 64);
   clk(clkb, onClockOpen, LV_EVENT_CLICKED, nullptr);
 
-  char sd[48];
+  lv_obj_t *sdb = panel(scr, 758, 496, 236, 110, 0x0C141B, g_sdOk ? C_GREEN : C_GRAY);
+  lv_obj_set_style_border_width(sdb, 1, 0);
+  lv_obj_t *sdt = lbl(sdb, "SD CARD", g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(sdt, LV_ALIGN_TOP_MID, 0, 16);
+  char sd[40];
   if (g_sdOk) {
     uint32_t mb = 0, fmb = 0;
     espp::M5StackTab5::get().get_sd_card_info(&mb, &fmb);
-    snprintf(sd, sizeof(sd), "SD: %u / %u MB free", (unsigned)fmb, (unsigned)mb);
+    snprintf(sd, sizeof(sd), "%u MB free", (unsigned)fmb);
   } else {
-    snprintf(sd, sizeof(sd), "SD: not detected");
+    snprintf(sd, sizeof(sd), "not detected");
   }
-  lbl(scr, sd, g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 566);
+  lv_obj_t *sdl = lbl(sdb, sd, C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(sdl, LV_ALIGN_TOP_MID, 0, 64);
 
-  lv_obj_t *back = panel(scr, 250, 616, 220, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *srb = panel(scr, 1012, 496, 238, 110, 0x0C141B, C_SKY);
+  lv_obj_set_style_border_width(srb, 2, 0);
+  lv_obj_t *srt = lbl(srb, "SIRI / QR  >", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(srt, LV_ALIGN_TOP_MID, 0, 16);
+  lv_obj_t *srl = lbl(srb, "shortcut + web", C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(srl, LV_ALIGN_TOP_MID, 0, 64);
+  clk(srb, [](lv_event_t *) { showSiri(); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
@@ -1210,11 +1478,115 @@ static void onStatsReset(lv_event_t *) {
   bluetti_stats_reset();
   showStats();
 }
-static int g_statsPeriod = 0;  // 0 today, 1 month, 2 year
+static int g_statsPeriod = 0;  // 0 day, 1 month, 2 year
 static void onStatsPeriod(lv_event_t *e) {
   g_statsPeriod = (int)(intptr_t)lv_event_get_user_data(e);
   showStats();
 }
+// tap a graph to cycle DAY -> MONTH -> YEAR -> DAY
+static void onStatsCycle(lv_event_t *) {
+  g_statsPeriod = (g_statsPeriod + 1) % 3;
+  showStats();
+}
+
+// Per-bucket accumulators used while reading the CSV logs.
+struct StatAcc {
+  double inWh, outWh, socSum, inWsum, outWsum;
+  long cnt;
+};
+// Add every row of one CSV file (one day) for `unit` into bucket b.
+static void accFile(int unit, const char *path, StatAcc *a, int b) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return;
+  char line[200];
+  while (fgets(line, sizeof(line), f)) {
+    int u, soc, ai, di, ao, dd;
+    if (sscanf(line, "%*[^,],%d,%*[^,],%d,%d,%d,%d,%d", &u, &soc, &ai, &di, &ao, &dd) == 6 && u == unit + 1) {
+      a[b].inWh += (ai + di) / 60.0;
+      a[b].outWh += (ao + dd) / 60.0;
+      a[b].inWsum += ai + di;
+      a[b].outWsum += ao + dd;
+      a[b].socSum += soc;
+      a[b].cnt++;
+    }
+  }
+  fclose(f);
+}
+
+// Energy/SOC/power per sub-bucket of the selected period, from the SD CSV logs:
+//   period 0 DAY  -> 24 hourly buckets of TODAY       (x = hour 0..23)
+//   period 1 MONTH-> 31 daily buckets of THIS MONTH   (x = day 1..31)
+//   period 2 YEAR -> 12 monthly buckets of THIS YEAR  (x = month 1..12)
+// Fills energy (Wh) and, for buckets with data, average SOC / IN / OUT watts;
+// empty buckets get soc = -1 (so the line charts can skip them).
+static int statBuckets(int unit, int period, float *inWh, float *outWh, float *soc, float *inW, float *outW) {
+  int nb = period == 0 ? 24 : period == 1 ? 31 : 12;
+  static StatAcc acc[31];
+  for (int i = 0; i < nb; i++) acc[i] = StatAcc{};
+  struct tm now;
+  bool haveNow = nowTm(&now);
+  int Y = now.tm_year + 1900, Mo = now.tm_mon + 1;
+
+  if (haveNow && period == 0) {  // hourly, today's file, bucket by HH
+    char full[48];
+    snprintf(full, sizeof(full), "/sdcard/%04d%02d%02d.csv", Y, Mo, now.tm_mday);
+    FILE *f = fopen(full, "rb");
+    if (f) {
+      char line[200];
+      while (fgets(line, sizeof(line), f)) {
+        int hh, u, soc, ai, di, ao, dd;
+        if (sscanf(line, "%*d-%*d-%*d %d:%*d,%d,%*[^,],%d,%d,%d,%d,%d", &hh, &u, &soc, &ai, &di, &ao, &dd) == 7 &&
+            u == unit + 1 && hh >= 0 && hh < 24) {
+          acc[hh].inWh += (ai + di) / 60.0;
+          acc[hh].outWh += (ao + dd) / 60.0;
+          acc[hh].inWsum += ai + di;
+          acc[hh].outWsum += ao + dd;
+          acc[hh].socSum += soc;
+          acc[hh].cnt++;
+        }
+      }
+      fclose(f);
+    }
+  } else if (haveNow) {  // MONTH/YEAR: one file per day, bucket by day / month
+    DIR *d = opendir("/sdcard");
+    if (d) {
+      struct dirent *e;
+      while ((e = readdir(d)) != nullptr) {
+        const char *p = e->d_name;  // YYYYMMDD.CSV (uppercase on FATFS)
+        if (strlen(p) != 12 || strcasecmp(p + 8, ".csv") != 0) continue;
+        bool dig = true;
+        for (int i = 0; i < 8; i++)
+          if (!isdigit((unsigned char)p[i])) dig = false;
+        if (!dig) continue;
+        int fy = (p[0] - '0') * 1000 + (p[1] - '0') * 100 + (p[2] - '0') * 10 + (p[3] - '0');
+        int fm = (p[4] - '0') * 10 + (p[5] - '0');
+        int fd = (p[6] - '0') * 10 + (p[7] - '0');
+        char full[48];
+        snprintf(full, sizeof(full), "/sdcard/%.8s.csv", p);
+        if (period == 1 && fy == Y && fm == Mo && fd >= 1 && fd <= 31)
+          accFile(unit, full, acc, fd - 1);
+        else if (period == 2 && fy == Y && fm >= 1 && fm <= 12)
+          accFile(unit, full, acc, fm - 1);
+      }
+      closedir(d);
+    }
+  }
+
+  for (int i = 0; i < nb; i++) {
+    inWh[i] = (float)acc[i].inWh;
+    outWh[i] = (float)acc[i].outWh;
+    if (acc[i].cnt > 0) {
+      soc[i] = (float)(acc[i].socSum / acc[i].cnt);
+      inW[i] = (float)(acc[i].inWsum / acc[i].cnt);
+      outW[i] = (float)(acc[i].outWsum / acc[i].cnt);
+    } else {
+      soc[i] = -1;  // no data
+      inW[i] = outW[i] = 0;
+    }
+  }
+  return nb;
+}
+
 // styled empty line chart, Y range [ymin,ymax]
 static lv_obj_t *makeChart(lv_obj_t *parent, int x, int y, int w, int h, int ymin, int ymax) {
   lv_obj_t *c = lv_chart_create(parent);
@@ -1243,7 +1615,7 @@ static void showStats() {
   snprintf(title, sizeof(title), "STATISTICS  -  Unit %d", cur + 1);
   lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
 
-  // period tabs (drive the energy summary below)
+  // period tabs (group the energy history below by day / month / year)
   const char *pn[3] = {"DAY", "MONTH", "YEAR"};
   for (int i = 0; i < 3; i++) {
     bool on = g_statsPeriod == i;
@@ -1254,57 +1626,106 @@ static void showStats() {
     clk(b, onStatsPeriod, LV_EVENT_CLICKED, (void *)(intptr_t)i);
   }
 
-  static int socA[BT_TREND_CAP], inA[BT_TREND_CAP], outA[BT_TREND_CAP];
-  int m = bluetti_trend_get(cur, socA, inA, outA);
+  // energy/SOC/power per time bucket of the selected period, from the SD logs:
+  // DAY -> 24 hours (0..23), MONTH -> 31 days (1..31), YEAR -> 12 months
+  static float binIn[31], binOut[31], binSoc[31], binInW[31], binOutW[31];
+  int nb = statBuckets(cur, g_statsPeriod, binIn, binOut, binSoc, binInW, binOutW);
+  const char *xperiod = g_statsPeriod == 0 ? "by hour" : g_statsPeriod == 1 ? "by day" : "by month";
 
-  // SOC chart
-  lbl(scr, "SOC (%)", C_DIM, &lv_font_montserrat_14, 250, 112);
+  // top line charts share the period's time axis (empty buckets are skipped)
+  char soclbl[40];
+  snprintf(soclbl, sizeof(soclbl), "SOC (%%)  -  %s", xperiod);
+  lbl(scr, soclbl, C_DIM, &lv_font_montserrat_14, 250, 112);
   lv_obj_t *c1 = makeChart(scr, 250, 132, 990, 156, 0, 100);
-  lv_chart_set_point_count(c1, m > 0 ? m : 1);
+  clk(c1, onStatsCycle, LV_EVENT_CLICKED, nullptr);  // tap graph = next period
+  lv_obj_set_style_width(c1, 6, LV_PART_INDICATOR);  // show data-point dots
+  lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(c1, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+  lv_chart_set_point_count(c1, nb);
   lv_chart_series_t *ss = lv_chart_add_series(c1, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < m; i++) lv_chart_set_next_value(c1, ss, socA[i]);
+  for (int i = 0; i < nb; i++)
+    lv_chart_set_next_value(c1, ss, binSoc[i] < 0 ? LV_CHART_POINT_NONE : (int)(binSoc[i] + 0.5f));
 
-  // power chart (IN green / OUT sky)
-  lbl(scr, "POWER  IN / OUT (W)", C_DIM, &lv_font_montserrat_14, 250, 300);
-  lbl(scr, "IN", C_GREEN, &lv_font_montserrat_14, 1140, 300);
-  lbl(scr, "OUT", C_SKY, &lv_font_montserrat_14, 1190, 300);
+  char pwlbl[40];
+  snprintf(pwlbl, sizeof(pwlbl), "POWER  IN / OUT (avg W)  -  %s", xperiod);
+  lbl(scr, pwlbl, C_DIM, &lv_font_montserrat_14, 250, 300);
+  lbl(scr, "IN", C_GREEN, &lv_font_montserrat_14, 1150, 300);
+  lbl(scr, "OUT", C_SKY, &lv_font_montserrat_14, 1200, 300);
   int pmax = 100;
-  for (int i = 0; i < m; i++) {
-    if (inA[i] > pmax) pmax = inA[i];
-    if (outA[i] > pmax) pmax = outA[i];
+  for (int i = 0; i < nb; i++) {
+    if ((int)binInW[i] > pmax) pmax = (int)binInW[i];
+    if ((int)binOutW[i] > pmax) pmax = (int)binOutW[i];
   }
   lv_obj_t *c2 = makeChart(scr, 250, 320, 990, 156, 0, pmax);
-  lv_chart_set_point_count(c2, m > 0 ? m : 1);
+  clk(c2, onStatsCycle, LV_EVENT_CLICKED, nullptr);  // tap graph = next period
+  lv_obj_set_style_width(c2, 6, LV_PART_INDICATOR);  // show data-point dots
+  lv_obj_set_style_height(c2, 6, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(c2, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+  lv_chart_set_point_count(c2, nb);
   lv_chart_series_t *sin = lv_chart_add_series(c2, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
   lv_chart_series_t *sout = lv_chart_add_series(c2, lv_color_hex(C_SKY), LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < m; i++) {
-    lv_chart_set_next_value(c2, sin, inA[i]);
-    lv_chart_set_next_value(c2, sout, outA[i]);
+  for (int i = 0; i < nb; i++) {
+    bool empty = binSoc[i] < 0;
+    lv_chart_set_next_value(c2, sin, empty ? LV_CHART_POINT_NONE : (int)binInW[i]);
+    lv_chart_set_next_value(c2, sout, empty ? LV_CHART_POINT_NONE : (int)binOutW[i]);
   }
 
-  // energy summary for the selected period
   bluetti_stats_t st;
   bluetti_stats_get(&st);
-  float in = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
-  float out = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
-  const char *pname = g_statsPeriod == 0 ? "TODAY" : g_statsPeriod == 1 ? "MONTH" : "YEAR";
-  lv_obj_t *sp = panel(scr, 250, 492, 990, 66, C_TILE, C_TILE_BD);
-  lbl(sp, pname, C_CYAN, &lv_font_montserrat_28, 24, 20);
-  char ea[24], eb[24], ins[40], outs[40];
-  fmtEnergyF(ea, sizeof(ea), in);
-  fmtEnergyF(eb, sizeof(eb), out);
-  snprintf(ins, sizeof(ins), "IN  %s", ea);
-  snprintf(outs, sizeof(outs), "OUT  %s", eb);
-  lbl(sp, ins, C_GREEN, &lv_font_montserrat_28, 260, 20);
-  lbl(sp, outs, C_SKY, &lv_font_montserrat_28, 640, 20);
+  float pin = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
+  float pout = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
+  const char *plab = g_statsPeriod == 0 ? "today (hourly)" : g_statsPeriod == 1 ? "this month (daily)" : "this year (monthly)";
+
+  lv_obj_t *ep = panel(scr, 250, 486, 990, 150, C_TILE, C_TILE_BD);
+  clk(ep, onStatsCycle, LV_EVENT_CLICKED, nullptr);  // tap graph = next period
+  lbl(ep, "ENERGY (Wh)", C_DIM, &lv_font_montserrat_14, 16, 8);
+  lbl(ep, "IN", C_GREEN, &lv_font_montserrat_14, 180, 8);
+  lbl(ep, "OUT", C_SKY, &lv_font_montserrat_14, 230, 8);
+  char tt[80], ea[24], eb[24];
+  fmtEnergyF(ea, sizeof(ea), pin);
+  fmtEnergyF(eb, sizeof(eb), pout);
+  snprintf(tt, sizeof(tt), "%s  IN %s  OUT %s", plab, ea, eb);
+  lbl(ep, tt, C_LIGHT, &lv_font_montserrat_14, 320, 8);
+
+  float mx = 1.0f;
+  for (int i = 0; i < nb; i++) {
+    if (binIn[i] > mx) mx = binIn[i];
+    if (binOut[i] > mx) mx = binOut[i];
+  }
+  const char *mon3[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int colW = 960 / nb, barW = colW / 2 - 2;
+  if (barW < 3) barW = 3;
+  const int baseY = 112, maxH = 72;
+  for (int i = 0; i < nb; i++) {
+    int cx = 16 + i * colW;
+    int hi = (int)(maxH * binIn[i] / mx), ho = (int)(maxH * binOut[i] / mx);
+    if (hi > 0) {
+      lv_obj_t *b = panel(ep, cx, baseY - hi, barW, hi, C_GREEN, C_GREEN);
+      lv_obj_set_style_radius(b, 1, 0);
+    }
+    if (ho > 0) {
+      lv_obj_t *b = panel(ep, cx + barW + 1, baseY - ho, barW, ho, C_SKY, C_SKY);
+      lv_obj_set_style_radius(b, 1, 0);
+    }
+    // sparse x labels: DAY every 3h, MONTH every 5d, YEAR every month
+    bool show = (g_statsPeriod == 0) ? (i % 3 == 0) : (g_statsPeriod == 1) ? (i == 0 || (i + 1) % 5 == 0) : true;
+    if (show) {
+      char xl[6];
+      if (g_statsPeriod == 2)
+        snprintf(xl, sizeof(xl), "%s", mon3[i]);
+      else
+        snprintf(xl, sizeof(xl), "%d", g_statsPeriod == 0 ? i : i + 1);  // hour 0.. or day 1..
+      lbl(ep, xl, C_DIM, &lv_font_montserrat_14, cx, baseY + 6);
+    }
+  }
 
   // session peaks
   int pi = 0, po = 0, ms = 0;
   bluetti_trend_peaks(cur, &pi, &po, &ms);
-  lv_obj_t *pp = panel(scr, 250, 566, 990, 60, C_TILE, C_TILE_BD);
-  char pk[48];
-  snprintf(pk, sizeof(pk), "PEAK IN %dW   OUT %dW   MIN SOC %d%%", pi, po, ms);
-  lbl(pp, pk, C_LIGHT, &lv_font_montserrat_28, 24, 14);
+  lv_obj_t *pp = panel(scr, 688, 638, 552, 60, C_TILE, C_TILE_BD);
+  char pk[56];
+  snprintf(pk, sizeof(pk), "PEAK IN %dW  OUT %dW  MIN SOC %d%%", pi, po, ms);
+  lbl(pp, pk, C_LIGHT, &lv_font_montserrat_28, 18, 14);
 
   lv_obj_t *rst = panel(scr, 250, 638, 200, 60, 0x2A1012, 0x6B2630);
   lv_obj_set_style_border_width(rst, 2, 0);
@@ -1520,16 +1941,25 @@ static void sdLogTick() {
   struct tm t;
   bool haveTime = nowTm(&t);
   char fn[64], ts[24];
+  // 8.3-compliant names (FATFS long-filename support is off): YYYYMMDD.csv
   if (haveTime) {
-    snprintf(fn, sizeof(fn), "/sdcard/bluetti_%04d%02d%02d.csv", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    snprintf(fn, sizeof(fn), "/sdcard/%04d%02d%02d.csv", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M", &t);
   } else {
-    snprintf(fn, sizeof(fn), "/sdcard/bluetti_notime.csv");
+    snprintf(fn, sizeof(fn), "/sdcard/notime.csv");
     snprintf(ts, sizeof(ts), "%lu", (unsigned long)(now / 1000000));
   }
   bool isNew = (access(fn, F_OK) != 0);
+  errno = 0;
   FILE *f = fopen(fn, "a");
-  if (!f) return;
+  if (!f) {
+    static bool warned = false;
+    if (!warned) {
+      ESP_LOGW(TAG, "sd log fopen '%s' failed: errno=%d (%s)", fn, errno, strerror(errno));
+      warned = true;
+    }
+    return;
+  }
   if (isNew) fprintf(f, "time,unit,model,soc,ac_in,dc_in,ac_out,dc_out,pack_v,pack_a,temp_c,rem_wh\n");
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     bluetti_live_t L;
@@ -1569,9 +1999,9 @@ extern "C" void app_main(void) {
            (unsigned)lv_display_get_vertical_resolution(disp));
 
   bluetti_light_begin();  // external light PWM on Port.A
-  bluetti_stats_begin();  // energy statistics (NVS)
-  ui_settings_load();     // brightness + sleep timeout
-  tab5.brightness((float)g_brightness);
+  bluetti_sound_begin();  // UI beeps on the speaker
+  tab5.initialize_battery_monitoring();  // Tab5's own battery (INA226)
+  tab5.enable_battery_charging(true);    // allow charging from USB-C
 
   g_rtcReady = tab5.initialize_rtc();  // RX8130CE real-time clock
   ESP_LOGI(TAG, "RTC %s", g_rtcReady ? "ready" : "unavailable");
@@ -1580,6 +2010,26 @@ extern "C" void app_main(void) {
     g_sdOk = tab5.initialize_sdcard(cfg) && tab5.is_sd_card_available();
     ESP_LOGI(TAG, "SD card %s", g_sdOk ? "mounted" : "not detected");
   }
+  if (g_sdOk) {  // diagnostic: can we actually write to the card?
+    errno = 0;
+    FILE *tf = fopen("/sdcard/boot.txt", "a");
+    if (tf) {
+      fprintf(tf, "boot ok\n");
+      fclose(tf);
+      ESP_LOGI(TAG, "SD write test OK (/sdcard/boot.txt)");
+    } else {
+      ESP_LOGW(TAG, "SD write test FAILED: fopen errno=%d (%s)", errno, strerror(errno));
+    }
+  }
+  // After a reflash wipes NVS, pull settings back from the SD backup BEFORE the
+  // modules load from NVS, so registered units and settings survive.
+  if (g_sdOk && bluetti_backup_restore_if_needed())
+    ESP_LOGI(TAG, "settings restored from SD backup");
+
+  bluetti_stats_begin();  // energy statistics (NVS)
+  ui_settings_load();     // brightness + sleep timeout + volume
+  tab5.brightness((float)g_brightness);
+  bluetti_sound_set_volume(g_volume);
 
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
@@ -1614,10 +2064,28 @@ extern "C" void app_main(void) {
       }
     }
     sdLogTick();  // CSV logging to SD, once a minute
+    bluetti_backup_tick();  // mirror settings to SD every few minutes
+
+    // apply a clock set from the phone browser (/api/time), in the UI thread
+    if (g_pendingEpoch > 1700000000L) {
+      time_t t = (time_t)g_pendingEpoch + 9 * 3600;  // JST (Asia/Tokyo)
+      g_pendingEpoch = 0;
+      struct tm tmv;
+      gmtime_r(&t, &tmv);
+      if (g_rtcReady) espp::M5StackTab5::get().set_rtc_time(tmv);
+    }
+    // start the web / Siri server once Wi-Fi has an IP (needs netif up)
+    if (!g_webStarted && bluetti_wifi_state() == BW_CONNECTED) {
+      bluetti_web_begin();
+      g_webStarted = true;
+    }
+
     // live BLE data -> redraw the dashboard only when the shown unit's values
     // actually changed (idle stations no longer trigger constant rebuilds)
     bool moved = applyLive();
-    if (moved && g_screen == 0 && dashChanged()) showDashboard();
+    if ((moved || g_uiDirty) && g_screen == 0 && dashChanged()) showDashboard();
+    if (moved && g_screen == 1) showOverview();  // refresh the 4-up overview live
+    g_uiDirty = false;
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
     if (g_liveSub) {
       int sig = bluetti_ble_nearby_count();
@@ -1633,6 +2101,11 @@ extern "C" void app_main(void) {
     }
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     vTaskDelay(pdMS_TO_TICKS(10));
-    if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
+    if (++beat % 1000 == 0) {
+      ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
+      auto bs = tab5.read_battery_status();  // diagnostic: battery / charge state
+      ESP_LOGI(TAG, "batt: present=%d charging=%d pct=%.0f V=%.2f I=%.0fmA P=%.0fmW",
+               bs.is_present, bs.is_charging, bs.charge_percent, bs.voltage_v, bs.current_ma, bs.power_mw);
+    }
   }
 }

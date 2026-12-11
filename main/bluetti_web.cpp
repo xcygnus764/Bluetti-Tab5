@@ -1,0 +1,539 @@
+#include "bluetti_web.h"
+
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "mdns.h"
+#include "qrcode.h"
+
+#include "bluetti_ble.h"
+#include "bluetti_light.h"
+#include "bluetti_wifi.h"
+
+static const char *TAG = "bluetti_web";
+static httpd_handle_t s_httpd = nullptr;
+static bool s_mdns = false;
+static int s_extLast = 10;  // level restored by "点灯" / on
+
+static const char *SC_DEFAULT_NAME = "電源（音声操作）";
+static const char *SC_DEFAULT_URL = "https://www.icloud.com/shortcuts/8c1cdf497e0949328f3370f88861e1ef";
+
+// ---------- small helpers ----------
+static bool qarg(httpd_req_t *req, const char *key, char *out, size_t n) {
+  size_t qlen = httpd_req_get_url_query_len(req) + 1;
+  if (qlen <= 1) return false;
+  char *q = (char *)malloc(qlen);
+  if (!q) return false;
+  bool ok = false;
+  if (httpd_req_get_url_query_str(req, q, qlen) == ESP_OK)
+    ok = httpd_query_key_value(q, key, out, n) == ESP_OK;
+  free(q);
+  return ok;
+}
+static bool hasArg(httpd_req_t *req, const char *key) {
+  char v[8];
+  return qarg(req, key, v, sizeof v);
+}
+static int argInt(httpd_req_t *req, const char *key, int def) {
+  char v[16];
+  return qarg(req, key, v, sizeof v) ? atoi(v) : def;
+}
+static esp_err_t sendText(httpd_req_t *req, const std::string &t) {
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  return httpd_resp_send(req, t.c_str(), t.size());
+}
+static esp_err_t sendHtml(httpd_req_t *req, const std::string &t) {
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  return httpd_resp_send(req, t.c_str(), t.size());
+}
+static void replaceAll(std::string &s, const char *from, const char *to) {
+  size_t p = 0, fl = strlen(from);
+  if (!fl) return;
+  while ((p = s.find(from, p)) != std::string::npos) {
+    s.replace(p, fl, to);
+    p += strlen(to);
+  }
+}
+static std::string urlDecode(const std::string &in) {
+  std::string out;
+  for (size_t i = 0; i < in.size(); i++) {
+    char c = in[i];
+    if (c == '+') {
+      out += ' ';
+    } else if (c == '%' && i + 2 < in.size() && isxdigit((unsigned char)in[i + 1]) && isxdigit((unsigned char)in[i + 2])) {
+      char h[3] = {in[i + 1], in[i + 2], 0};
+      out += (char)strtol(h, nullptr, 16);
+      i += 2;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+// ---------- station info / actions ----------
+static std::string modelOf(int i) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(i, &L);
+  if (L.model[0]) return std::string(L.model);
+  char nm[24];
+  if (bluetti_ble_slot_name(i, nm, sizeof(nm)) && nm[0]) return std::string(nm);
+  return std::string("BLUETTI");
+}
+static std::string stationName(int i) { return std::to_string(i + 1) + "号機 " + modelOf(i); }
+
+static std::string hm(int minutes) {
+  if (minutes <= 0) return "0分";
+  int h = minutes / 60, m = minutes % 60;
+  std::string s;
+  if (h > 0) s += std::to_string(h) + "時間";
+  s += std::to_string(m) + "分";
+  return s;
+}
+
+static std::string setOutput(int i, bool ac, int target, bool confirmed) {
+  if (i == -2) return "その号機は登録されていません";
+  if (i < 0 || !bluetti_ble_slot_valid(i)) return "機器が登録されていません";
+  bluetti_live_t L;
+  bluetti_ble_get_live(i, &L);
+  const char *what = ac ? "AC" : "DC";
+  if (!L.connected) return stationName(i) + " に接続していません";
+  int on = ac ? (L.acOn ? 1 : 0) : (L.dcOn ? 1 : 0);
+  if (on == target) return std::string(what) + " はすでに" + (target ? "オン" : "オフ") + "です";
+  if (!ac && !target && !confirmed) return "DC をオフにするには確認が必要です";
+  bluetti_ble_set_output(i, ac ? 0 : 1, target != 0);
+  ESP_LOGI(TAG, "No.%d %s -> %s", i + 1, what, target ? "ON" : "OFF");
+  return stationName(i) + " の " + what + " を" + (target ? "オン" : "オフ") + "にしました";
+}
+
+static std::string setLedMode(int i, int mode) {
+  if (i == -2) return "その号機は登録されていません";
+  if (i < 0 || !bluetti_ble_slot_valid(i)) return "機器が登録されていません";
+  if (mode < 0) mode = 0;
+  if (mode > 3) mode = 3;
+  bluetti_ble_set_led_mode(i, mode);
+  const char *nm[4] = {"消灯", "クール", "暖色", "SOS"};
+  return stationName(i) + " の内蔵ライトを" + nm[mode] + "にしました";
+}
+
+static std::string extLightMsg(int level) {
+  if (level < 0) level = 0;
+  if (level > 10) level = 10;
+  bluetti_light_set(level);
+  if (level > 0) s_extLast = level;
+  if (level == 0) return "照明を消しました";
+  return "照明を明るさ" + std::to_string(level) + "にしました";
+}
+
+static std::string sayStatus(int i) {
+  if (i == -2) return "その号機は登録されていません";
+  if (i < 0 || !bluetti_ble_slot_valid(i)) return "機器が登録されていません";
+  bluetti_live_t L;
+  bluetti_ble_get_live(i, &L);
+  if (!L.connected) return stationName(i) + " に接続していません";
+  std::string t = stationName(i) + "、残量 " + std::to_string(L.soc) + " パーセント。";
+  float rem = ui_remwh(i);
+  if (rem >= 0) t += "残り約 " + std::to_string((int)(rem + 0.5f)) + " ワットアワー。";
+  t += std::string("AC は") + (L.acOn ? "オン" : "オフ");
+  if (L.acOn) t += "、出力 " + std::to_string(L.acOut) + " ワット";
+  t += std::string("。DC は") + (L.dcOn ? "オン" : "オフ");
+  if (L.dcOn) t += "、出力 " + std::to_string(L.dcOut) + " ワット";
+  t += "。";
+  int in = (L.acIn > 0 ? L.acIn : 0) + (L.dcIn > 0 ? L.dcIn : 0);
+  if (in > 0) t += "入力 " + std::to_string(in) + " ワットで充電中です。";
+  if (L.chgState == 1 && L.minFull > 0)
+    t += "このペースで満充電まで約 " + hm(L.minFull) + "です。";
+  else if (L.minEmpty > 0 && (L.acOut > 0 || L.dcOut > 0))
+    t += "このペースであと約 " + hm(L.minEmpty) + "使えます。";
+  return t;
+}
+
+static std::string statusJson(int i) {
+  if (i < 0 || !bluetti_ble_slot_valid(i)) return "{\"ok\":false}";
+  bluetti_live_t L;
+  bluetti_ble_get_live(i, &L);
+  int cap = bluetti_ble_slot_cap_wh(i);
+  float rem = ui_remwh(i);
+  char b[400];
+  snprintf(b, sizeof b,
+           "{\"ok\":true,\"st\":%d,\"model\":\"%s\",\"connected\":%s,\"soc\":%d,\"ac\":%d,\"dc\":%d,"
+           "\"acIn\":%d,\"acOut\":%d,\"dcIn\":%d,\"dcOut\":%d,\"capWh\":%d,\"remainWh\":%.0f,\"calcPct\":%.1f}",
+           i + 1, modelOf(i).c_str(), L.connected ? "true" : "false", L.soc, L.acOn ? 1 : 0, L.dcOn ? 1 : 0,
+           L.acIn, L.acOut, L.dcIn, L.dcOut, cap, rem, (rem >= 0 && cap > 0) ? rem * 100.0f / cap : -1.0f);
+  return b;
+}
+
+static int webSlot(httpd_req_t *req) {
+  char v[8];
+  if (qarg(req, "st", v, sizeof v)) {
+    int n = atoi(v);
+    if (n >= 1 && n <= BLUETTI_MAX_UNITS && bluetti_ble_slot_valid(n - 1)) return n - 1;
+    return -2;
+  }
+  return ui_active_unit();
+}
+
+// ---------- voice (Siri "電源" shortcut) ----------
+static std::string voiceNormalize(std::string t) {
+  static const char *rep[][2] = {
+      {"０", "0"}, {"１", "1"}, {"２", "2"}, {"３", "3"}, {"４", "4"}, {"５", "5"}, {"６", "6"}, {"７", "7"},
+      {"８", "8"}, {"９", "9"}, {"Ａ", "A"}, {"Ｃ", "C"}, {"Ｄ", "D"}, {"Ｏ", "O"}, {"Ｎ", "N"}, {"Ｆ", "F"},
+      {"エーシー", "AC"}, {"えーしー", "AC"}, {"エイシー", "AC"}, {"ＡＣ", "AC"}, {"Ac", "AC"}, {"ac", "AC"}, {"交流", "AC"},
+      {"ディーシー", "DC"}, {"でぃーしー", "DC"}, {"ディシー", "DC"}, {"デイシー", "DC"}, {"ＤＣ", "DC"}, {"Dc", "DC"}, {"dc", "DC"},
+      {"デーシー", "DC"}, {"直流", "DC"}, {"一番", "1番"}, {"二番", "2番"}, {"三番", "3番"}, {"四番", "4番"},
+      {"いちばん", "1番"}, {"にばん", "2番"}, {"さんばん", "3番"}, {"よんばん", "4番"}, {" ", ""}, {"　", ""},
+      {"一号機", "1号機"}, {"二号機", "2号機"}, {"三号機", "3号機"}, {"四号機", "4号機"}, {"いちごうき", "1号機"},
+      {"にごうき", "2号機"}, {"さんごうき", "3号機"}, {"よんごうき", "4号機"}, {"号器", "号機"},
+      {"転倒", "点灯"}, {"店頭", "点灯"}};
+  for (auto &r : rep) replaceAll(t, r[0], r[1]);
+  for (size_t i = 0; i < t.size(); i++)
+    if (t[i] >= 'a' && t[i] <= 'z') t[i] = t[i] - 32;
+  return t;
+}
+static bool hasWord(const std::string &t, std::initializer_list<const char *> words) {
+  for (auto w : words)
+    if (t.find(w) != std::string::npos) return true;
+  return false;
+}
+static int parseLevel(const std::string &t) {
+  if (t.find("10") != std::string::npos) return 10;
+  static const struct { const char *w; int n; } R[] = {
+      {"じゅう", 10}, {"十", 10}, {"寿", 10}, {"きゅう", 9}, {"九", 9}, {"級", 9},
+      {"はち", 8}, {"八", 8}, {"しち", 7}, {"なな", 7}, {"七", 7}, {"ろく", 6}, {"六", 6},
+      {"いち", 1}, {"一", 1}, {"位置", 1}, {"さん", 3}, {"三", 3}, {"よん", 4}, {"四", 4}, {"師", 4},
+      {"ご", 5}, {"五", 5}, {"後", 5}, {"語", 5}, {"御", 5}, {"に", 2}, {"二", 2},
+      {"し", 4}, {"く", 9}, {"ぜろ", 0}, {"零", 0}};
+  for (auto &e : R)
+    if (t.find(e.w) != std::string::npos) return e.n;
+  for (char c : t)
+    if (c >= '0' && c <= '9') return c - '0';
+  return -1;
+}
+static std::string voiceCommand(std::string text, bool confirmed) {
+  (void)confirmed;
+  for (int k = 0; k < 2 && text.find('%') != std::string::npos; k++) text = urlDecode(text);
+  std::string t = voiceNormalize(text);
+  ESP_LOGI(TAG, "[voice] '%s'", t.c_str());
+  const char *help =
+      "「1号機」から「4号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
+  if (t.empty())
+    return "言葉が届いていません。ショートカットの URL の最後に「音声入力されたテキスト」が付いているか確認してください";
+
+  if (hasWord(t, {"明るさ", "あかるさ", "点灯", "消灯"})) {
+    if (hasWord(t, {"消灯", "けして", "けす"})) return extLightMsg(0);
+    int n = parseLevel(t);
+    if (n >= 0) return extLightMsg(n);
+    if (hasWord(t, {"点灯", "つけて", "つけ"})) return extLightMsg(s_extLast);
+    return "照明は「明るさ0」から「明るさ10」で操作してください（0で消灯）";
+  }
+  bool ac = t.find("AC") != std::string::npos, dc = t.find("DC") != std::string::npos;
+  bool on = hasWord(t, {"オン", "ON", "音"});
+  bool off = hasWord(t, {"オフ", "OFF"});
+  if (ac || dc) {
+    if (ac && dc) return help;
+    if (on == off) return std::string(ac ? "AC" : "DC") + " オンか " + (ac ? "AC" : "DC") + " オフで話してください";
+    return setOutput(ui_active_unit(), ac, on ? 1 : 0, true);
+  }
+  if (hasWord(t, {"次", "つぎ"})) {
+    int to = ui_next_unit();
+    if (to < 0) return "機器が登録されていません";
+    return stationName(to) + " を表示しました";
+  }
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    std::string n = std::to_string(i + 1);
+    if (t.find(n + "号") == std::string::npos) continue;
+    if (!bluetti_ble_slot_valid(i)) return n + "号機は登録されていません";
+    ui_set_active_unit(i);
+    return stationName(i) + " を表示しました";
+  }
+  if (hasWord(t, {"残量", "残り", "ざんりょう"})) return sayStatus(ui_active_unit());
+  return std::string("分かりませんでした。") + help;
+}
+
+// ---------- QR code (rendered on-device as inline SVG, no external service) ----------
+static uint8_t s_qr[64 * 64];
+static int s_qrSize = 0;
+static void qr_cb(esp_qrcode_handle_t h) {
+  int n = esp_qrcode_get_size(h);
+  if (n > 64) n = 64;
+  s_qrSize = n;
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++) s_qr[y * 64 + x] = esp_qrcode_get_module(h, x, y) ? 1 : 0;
+}
+static std::string qrSvg(const std::string &data, int px) {
+  s_qrSize = 0;
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = qr_cb;
+  cfg.max_qrcode_version = 10;
+  if (esp_qrcode_generate(&cfg, data.c_str()) != ESP_OK || s_qrSize == 0) return "";
+  int n = s_qrSize, quiet = 2, total = n + quiet * 2;
+  std::string s = "<svg width='" + std::to_string(px) + "' height='" + std::to_string(px) + "' viewBox='0 0 " +
+                  std::to_string(total) + " " + std::to_string(total) +
+                  "' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' style='background:#fff;border-radius:8px'>";
+  s += "<rect width='" + std::to_string(total) + "' height='" + std::to_string(total) + "' fill='#fff'/>";
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++)
+      if (s_qr[y * 64 + x])
+        s += "<rect x='" + std::to_string(x + quiet) + "' y='" + std::to_string(y + quiet) +
+             "' width='1' height='1' fill='#000'/>";
+  s += "</svg>";
+  return s;
+}
+
+// ---------- pages ----------
+static const char *PAGE_HEAD =
+    "<!DOCTYPE html><html lang=ja><head><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'><title>BLUETTI</title>"
+    "<style>body{font-family:sans-serif;background:#11161d;color:#e8edf3;margin:16px}"
+    "a.b{display:block;width:100%;padding:16px;margin:8px 0;border:0;border-radius:10px;"
+    "background:#2f6fd6;color:#fff;font-size:18px;text-align:center;text-decoration:none;box-sizing:border-box}"
+    "a.off{background:#5d6b7c}a{color:#8fb8ff}.s{color:#9aa7b6;font-size:14px}"
+    "code{background:#263241;padding:1px 4px;border-radius:4px}h3{margin-top:24px}p{line-height:1.6}</style>"
+    "</head><body>";
+
+static esp_err_t h_root(httpd_req_t *req) {
+  int i = ui_active_unit();
+  std::string h = PAGE_HEAD;
+  h += "<h2>BLUETTI</h2><p>" + sayStatus(i) + "</p>";
+  if (i >= 0 && bluetti_ble_slot_valid(i)) {
+    std::string q = "&st=" + std::to_string(i + 1);
+    h += "<a class=b href='/api/ac?on=1" + q + "'>AC オン</a>";
+    h += "<a class='b off' href='/api/ac?on=0" + q + "'>AC オフ</a>";
+    h += "<a class=b href='/api/dc?on=1" + q + "'>DC オン</a>";
+    h += "<a class='b off' href='/api/dc?on=0&confirm=1" + q +
+         "' onclick=\"return confirm('DC をオフにしますか？')\">DC オフ</a>";
+    h += "<a class=b href='/api/next'>次の号機</a>";
+  }
+  h += "<p>外部照明（現在: " + (bluetti_light_get() ? "明るさ" + std::to_string(bluetti_light_get()) : std::string("消灯")) + "）</p>";
+  h += "<a class='b off' href='/api/extlight?level=0'>消灯</a>";
+  const int lv[] = {2, 5, 8, 10};
+  const char *ln[] = {"明るさ2", "明るさ5", "明るさ8", "全灯(10)"};
+  for (int k = 0; k < 4; k++)
+    h += "<a class=b href='/api/extlight?level=" + std::to_string(lv[k]) + "'>" + ln[k] + "</a>";
+  h += "<p><a href='/'>更新</a> ・ <a href='/stats'>統計</a> ・ <a href='/settings'>設定</a> ・ "
+       "<a href='/sd'>SD/ログ</a> ・ <a href='/shortcuts'>Siri ショートカット</a></p>"
+       "<script>fetch('/api/time?epoch='+Math.floor(Date.now()/1000))</script></body></html>";
+  return sendHtml(req, h);
+}
+
+static esp_err_t h_shortcuts(httpd_req_t *req) {
+  std::string h = PAGE_HEAD;
+  h += "<h2>iPhone ショートカット</h2>";
+  h += std::string("<a class=b href='") + SC_DEFAULT_URL + "'>" + SC_DEFAULT_NAME + " を追加</a>";
+  h += "<p class=s>押すとショートカットアプリが開きます。「ショートカットを追加」を押してください。"
+       "追加したら「Hey Siri、電源」と呼び、続けて命令を話します。</p>";
+  // install QR (iCloud shortcut link) — scan with another iPhone's camera
+  std::string qr = qrSvg(SC_DEFAULT_URL, 240);
+  if (!qr.empty()) {
+    h += "<h3>QRコードで追加</h3><div style='text-align:center'>" + qr + "</div>";
+    h += "<p class=s>別の iPhone のカメラでこの QR を読み取ると、ショートカットの追加画面が開きます。</p>";
+  }
+  h += "<h3>自分で作る場合（「電源」ショートカットの中身）</h3><ol>"
+       "<li>「テキストを音声入力」（言語：日本語）</li>"
+       "<li>「URLの内容を取得」 <code>http://bluetti.local/api/voice?text=</code>＋「音声入力されたテキスト」</li>"
+       "<li>「テキストを読み上げる」（URLの内容）</li></ol>"
+       "<p>「Hey Siri、電源」→ 続けて「1号機」〜「4号機」「次の号機」「残量」「AC オン」「AC オフ」「DC オン」「DC オフ」、"
+       "外部照明の「明るさ0」〜「明るさ10」（0で消灯）のどれかで答えます。AC / DC は画面に表示中の号機を操作します。"
+       "音声での DC オフは確認なしで実行します。</p>"
+       "<p><a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
+// ---------- API handlers ----------
+static esp_err_t h_ac(httpd_req_t *req) {
+  if (!hasArg(req, "on")) return sendText(req, "on=1 か on=0 を付けてください");
+  return sendText(req, setOutput(webSlot(req), true, argInt(req, "on", 0) ? 1 : 0, true));
+}
+static esp_err_t h_dc(httpd_req_t *req) {
+  if (!hasArg(req, "on")) return sendText(req, "on=1 か on=0 を付けてください");
+  char c[4];
+  bool conf = qarg(req, "confirm", c, sizeof c) && c[0] == '1';
+  return sendText(req, setOutput(webSlot(req), false, argInt(req, "on", 0) ? 1 : 0, conf));
+}
+static esp_err_t h_led(httpd_req_t *req) { return sendText(req, setLedMode(webSlot(req), argInt(req, "m", 0))); }
+static esp_err_t h_extlight(httpd_req_t *req) {
+  int lvl;
+  if (hasArg(req, "on"))
+    lvl = argInt(req, "on", 0) ? s_extLast : 0;
+  else
+    lvl = argInt(req, "level", 0);
+  return sendText(req, extLightMsg(lvl));
+}
+static esp_err_t h_say(httpd_req_t *req) { return sendText(req, sayStatus(webSlot(req))); }
+static esp_err_t h_status(httpd_req_t *req) {
+  httpd_resp_set_type(req, "application/json");
+  std::string j = statusJson(webSlot(req));
+  return httpd_resp_send(req, j.c_str(), j.size());
+}
+static esp_err_t h_next(httpd_req_t *req) {
+  int to = ui_next_unit();
+  if (to < 0) return sendText(req, "機器が登録されていません");
+  return sendText(req, stationName(to) + " を表示しました");
+}
+static esp_err_t h_show(httpd_req_t *req) {
+  int i = webSlot(req);
+  if (i == -2 || i < 0 || !bluetti_ble_slot_valid(i)) return sendText(req, "その号機は登録されていません");
+  ui_set_active_unit(i);
+  return sendText(req, stationName(i) + " を表示しました");
+}
+static esp_err_t h_voice(httpd_req_t *req) {
+  char t[256] = {0};
+  qarg(req, "text", t, sizeof t);
+  char c[4];
+  bool conf = qarg(req, "confirm", c, sizeof c) && c[0] == '1';
+  return sendText(req, voiceCommand(t, conf));
+}
+static esp_err_t h_time(httpd_req_t *req) {
+  long e = (long)argInt(req, "epoch", 0);  // note: argInt is int; epoch fits for now
+  if (e > 1700000000L) ui_set_clock_epoch(e);
+  return sendText(req, "ok");
+}
+
+// /stats — per-unit status table
+static esp_err_t h_stats(httpd_req_t *req) {
+  std::string h = PAGE_HEAD;
+  h += "<h2>統計 / 状態</h2><table border=1 cellpadding=6 style='border-collapse:collapse;width:100%'>";
+  h += "<tr><td>号機</td><td>SOC</td><td>残量Wh</td><td>容量Wh</td><td>IN W</td><td>OUT W</td></tr>";
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    if (!bluetti_ble_slot_valid(i)) continue;
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    float rem = ui_remwh(i);
+    int cap = bluetti_ble_slot_cap_wh(i);
+    h += "<tr><td>" + stationName(i) + "</td><td>" + std::to_string(L.soc) + "%</td><td>" +
+         (rem >= 0 ? std::to_string((int)rem) : std::string("-")) + "</td><td>" + std::to_string(cap) +
+         "</td><td>" + std::to_string(L.acIn + L.dcIn) + "</td><td>" + std::to_string(L.acOut + L.dcOut) +
+         "</td></tr>";
+  }
+  h += "</table><p><a href='/sd'>SD / ログ</a> ・ <a href='/settings'>設定</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
+// /settings — read-only view (edit on the device)
+static esp_err_t h_settings(httpd_req_t *req) {
+  std::string h = PAGE_HEAD;
+  h += "<h2>設定（表示のみ）</h2><p class=s>編集は本体の設定画面で行ってください。</p>";
+  h += "<table border=1 cellpadding=6 style='border-collapse:collapse;width:100%'>";
+  h += "<tr><td>号機</td><td>容量Wh</td><td>AC待機W</td><td>DC待機W</td></tr>";
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    if (!bluetti_ble_slot_valid(i)) continue;
+    h += "<tr><td>" + stationName(i) + "</td><td>" + std::to_string(bluetti_ble_slot_cap_wh(i)) + "</td><td>" +
+         std::to_string(bluetti_ble_slot_sb_ac(i)) + "</td><td>" + std::to_string(bluetti_ble_slot_sb_dc(i)) +
+         "</td></tr>";
+  }
+  h += "</table><p><a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
+// /sd — list CSV logs with download links
+static esp_err_t h_sd(httpd_req_t *req) {
+  std::string h = PAGE_HEAD;
+  h += "<h2>SD / ログ</h2>";
+  DIR *d = opendir("/sdcard");
+  if (!d) {
+    h += "<p>SD カードがありません。</p>";
+  } else {
+    h += "<ul>";
+    struct dirent *e;
+    int count = 0;
+    while ((e = readdir(d)) != nullptr) {
+      size_t L = strlen(e->d_name);
+      if (L < 5 || strcasecmp(e->d_name + L - 4, ".csv") != 0) continue;  // *.csv (any case)
+      char full[300];
+      snprintf(full, sizeof(full), "/sdcard/%s", e->d_name);
+      struct stat st;
+      long kb = (stat(full, &st) == 0) ? (long)(st.st_size / 1024) : 0;
+      h += "<li><a href='/sd/file?name=" + std::string(e->d_name) + "'>" + e->d_name + "</a>  (" +
+           std::to_string(kb) + " KB)</li>";
+      count++;
+    }
+    closedir(d);
+    h += "</ul>";
+    if (!count) h += "<p>ログファイルはまだありません。</p>";
+  }
+  h += "<p><a href='/stats'>統計</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
+// /sd/file?name=... — download one log file
+static esp_err_t h_sdfile(httpd_req_t *req) {
+  char name[64] = {0};
+  if (!qarg(req, "name", name, sizeof(name))) return sendText(req, "name required");
+  size_t L = strlen(name);
+  bool csv = L >= 5 && strcasecmp(name + L - 4, ".csv") == 0;
+  if (strstr(name, "..") || strchr(name, '/') || !csv) return sendText(req, "bad name");
+  char full[300];
+  snprintf(full, sizeof(full), "/sdcard/%s", name);
+  FILE *f = fopen(full, "rb");
+  if (!f) {
+    httpd_resp_set_status(req, "404 Not Found");
+    return httpd_resp_sendstr(req, "not found");
+  }
+  httpd_resp_set_type(req, "text/csv; charset=utf-8");
+  char disp[96];
+  snprintf(disp, sizeof(disp), "attachment; filename=%s", name);
+  httpd_resp_set_hdr(req, "Content-Disposition", disp);
+  char buf[1024];
+  size_t r;
+  while ((r = fread(buf, 1, sizeof(buf), f)) > 0) {
+    if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;
+  }
+  fclose(f);
+  httpd_resp_send_chunk(req, nullptr, 0);
+  return ESP_OK;
+}
+
+static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t *)) {
+  httpd_uri_t u = {};
+  u.uri = path;
+  u.method = m;
+  u.handler = fn;
+  httpd_register_uri_handler(s_httpd, &u);
+}
+
+void bluetti_web_begin(void) {
+  if (s_httpd) return;
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.max_uri_handlers = 20;
+  cfg.lru_purge_enable = true;
+  cfg.stack_size = 8192;
+  if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
+    ESP_LOGW(TAG, "httpd start failed");
+    s_httpd = nullptr;
+    return;
+  }
+  reg("/", HTTP_GET, h_root);
+  reg("/shortcuts", HTTP_GET, h_shortcuts);
+  reg("/api/ac", HTTP_GET, h_ac);
+  reg("/api/dc", HTTP_GET, h_dc);
+  reg("/api/led", HTTP_GET, h_led);
+  reg("/api/extlight", HTTP_GET, h_extlight);
+  reg("/api/say", HTTP_GET, h_say);
+  reg("/api/status", HTTP_GET, h_status);
+  reg("/api/next", HTTP_GET, h_next);
+  reg("/api/show", HTTP_GET, h_show);
+  reg("/api/voice", HTTP_GET, h_voice);
+  reg("/api/time", HTTP_GET, h_time);
+  reg("/stats", HTTP_GET, h_stats);
+  reg("/settings", HTTP_GET, h_settings);
+  reg("/sd", HTTP_GET, h_sd);
+  reg("/sd/file", HTTP_GET, h_sdfile);
+
+  if (!s_mdns && mdns_init() == ESP_OK) {
+    mdns_hostname_set("bluetti");
+    mdns_instance_name_set("BLUETTI Tab5");
+    mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
+    s_mdns = true;
+  }
+  ESP_LOGI(TAG, "web up: http://bluetti.local/  (%s)", bluetti_wifi_ip());
+}

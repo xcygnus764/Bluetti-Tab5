@@ -12,7 +12,7 @@ add_custom_command(
     OUTPUT "${CMAKE_BINARY_DIR}/bluetti-tab5-merged.bin"
     COMMAND ${python} -m esptool --chip esp32p4 merge_bin
             -o "${CMAKE_BINARY_DIR}/bluetti-tab5-merged.bin"
-            --flash_mode dio --flash_freq 80m --flash_size 16MB
+            --flash_mode qio --flash_freq 80m --flash_size 16MB
             0x2000  "${CMAKE_BINARY_DIR}/bootloader/bootloader.bin"
             0x8000  "${CMAKE_BINARY_DIR}/partition_table/partition-table.bin"
             0x10000 "${CMAKE_BINARY_DIR}/bluetti-tab5.bin"

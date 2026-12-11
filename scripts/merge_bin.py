@@ -36,7 +36,7 @@ if missing:
 cmd = [
     sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin",
     "-o", OUT,
-    "--flash_mode", "dio", "--flash_freq", "80m", "--flash_size", "16MB",
+    "--flash_mode", "qio", "--flash_freq", "80m", "--flash_size", "16MB",
 ]
 for off, path in PARTS:
     cmd += [off, path]

@@ -29,6 +29,7 @@
 #include "bluetti_backup.h"
 #include "qrcode.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -500,6 +501,28 @@ static bool nowTm(struct tm *out) {
 static void ui_settings_save();              // defined later
 static void onStatusBright(lv_event_t *e);   // slide on the status bar = brightness
 
+// Cached pointer to the status-bar battery label so it can be refreshed on a
+// timer (loop) independently of BLE/Wi-Fi redraws. Reassigned every statusBar().
+static lv_obj_t *g_battLbl = nullptr;
+static void battRefresh() {
+  if (!g_battLbl) return;
+  auto &t = espp::M5StackTab5::get();
+  auto bs = t.read_battery_status();
+  if (!bs.is_present) { lv_label_set_text(g_battLbl, ""); return; }
+  int pct = (int)(bs.charge_percent + 0.5f);
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  // "charging" from the INA226 net-current flag can read false during the busy
+  // boot (system draw > USB input). Also consult the charger IC status so the
+  // green CHG state reflects "plugged in", not just instantaneous net current.
+  bool charging = bs.is_charging || t.get_charging_status();
+  char bt[24];
+  snprintf(bt, sizeof(bt), "BAT %d%%%s", pct, charging ? " CHG" : "");
+  uint32_t col = charging ? C_GREEN : (pct <= 20 ? C_AMBER : C_LIGHT);
+  lv_label_set_text(g_battLbl, bt);
+  lv_obj_set_style_text_color(g_battLbl, lv_color_hex(col), 0);
+}
+
 static void statusBar(lv_obj_t *scr) {
   lv_obj_t *status = panel(scr, 0, 0, 1280, 56, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
@@ -524,18 +547,15 @@ static void statusBar(lv_obj_t *scr) {
     snprintf(wf, sizeof(wf), "WiFi %s", bluetti_wifi_ip());
     lbl(status, wf, C_GREEN, &lv_font_montserrat_28, 400, 12);
   }
-  // Tab5's own battery level + charge/discharge state
+  // Tab5's own battery level + charge/discharge state.
+  // Create the label here; battRefresh() fills text/color and keeps it live
+  // from the loop so the green CHG state no longer waits for a BLE/Wi-Fi redraw.
   {
     auto bs = espp::M5StackTab5::get().read_battery_status();
-    if (bs.is_present) {
-      int pct = (int)(bs.charge_percent + 0.5f);
-      if (pct < 0) pct = 0;
-      if (pct > 100) pct = 100;
-      char bt[24];
-      snprintf(bt, sizeof(bt), "BAT %d%%%s", pct, bs.is_charging ? " CHG" : "");
-      uint32_t col = bs.is_charging ? C_GREEN : (pct <= 20 ? C_AMBER : C_LIGHT);
-      lbl(status, bt, col, &lv_font_montserrat_28, 740, 12);
-    }
+    g_battLbl = bs.is_present
+                    ? lbl(status, "", C_LIGHT, &lv_font_montserrat_28, 740, 12)
+                    : nullptr;
+    battRefresh();
   }
   // "BLE" + one dot per connected unit, right-aligned
   int connected = 0;
@@ -1976,6 +1996,21 @@ extern "C" void app_main(void) {
   modbusSelfTest();
   cryptoSelfTest();
 
+  // Initialize NVS FIRST. A full-chip reflash (e.g. EasyLoader/merged bin) wipes
+  // the NVS partition to 0xFF; it must be erased + formatted before anything —
+  // SD restore, BLE slots, Wi-Fi creds — opens a namespace, or every nvs_open
+  // fails and nothing can be restored or saved. idf.py flash leaves NVS intact,
+  // which is why this only bit after a packed-binary flash.
+  {
+    esp_err_t nvserr = nvs_flash_init();
+    if (nvserr == ESP_ERR_NVS_NO_FREE_PAGES || nvserr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+      ESP_LOGW(TAG, "NVS needs format (%s) — erasing", esp_err_to_name(nvserr));
+      nvs_flash_erase();
+      nvserr = nvs_flash_init();
+    }
+    ESP_LOGI(TAG, "NVS init: %s", esp_err_to_name(nvserr));
+  }
+
   auto &tab5 = espp::M5StackTab5::get();
   tab5.initialize_io_expanders();
   if (!tab5.initialize_lcd()) {
@@ -2100,12 +2135,15 @@ extern "C" void app_main(void) {
       }
     }
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
+    if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     vTaskDelay(pdMS_TO_TICKS(10));
-    if (++beat % 1000 == 0) {
-      ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
-      auto bs = tab5.read_battery_status();  // diagnostic: battery / charge state
-      ESP_LOGI(TAG, "batt: present=%d charging=%d pct=%.0f V=%.2f I=%.0fmA P=%.0fmW",
-               bs.is_present, bs.is_charging, bs.charge_percent, bs.voltage_v, bs.current_ma, bs.power_mw);
+    ++beat;
+    if (beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
+    if (beat % 200 == 0) {  // ~2s battery trace (captures pre-Wi-Fi charge state)
+      auto bs = tab5.read_battery_status();
+      ESP_LOGI(TAG, "batt: present=%d charging=%d chgIC=%d pct=%.0f V=%.2f I=%.0fmA P=%.0fmW",
+               bs.is_present, bs.is_charging, tab5.get_charging_status(), bs.charge_percent,
+               bs.voltage_v, bs.current_ma, bs.power_mw);
     }
   }
 }

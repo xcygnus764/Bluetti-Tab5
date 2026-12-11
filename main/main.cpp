@@ -14,6 +14,7 @@
 #include "bluetti_light.h"
 #include "bluetti_modbus.h"
 #include "bluetti_stats.h"
+#include "bluetti_trend.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -99,7 +100,13 @@ static bool applyLive() {
     bluetti_live_t L;
     bluetti_ble_get_live(i, &L);
     if (L.present) count++;
-    if (L.connected) { totalIn += L.acIn + L.dcIn; totalOut += L.acOut + L.dcOut; }
+    if (L.connected) {
+      totalIn += L.acIn + L.dcIn;
+      totalOut += L.acOut + L.dcOut;
+      // soc>0 skips the pre-first-poll 0 reading that would dent the SOC chart
+      // and min-SOC; a real station reports a nonzero SOC.
+      if (d && L.soc > 0) bluetti_trend_sample(i, L.soc, L.acIn + L.dcIn, L.acOut + L.dcOut);
+    }
     if (!L.present) continue;
     Unit &u = units[i];
     // present-but-not-yet-polled slots clear the boot mock and show "..."
@@ -594,40 +601,108 @@ static void onStatsReset(lv_event_t *) {
   bluetti_stats_reset();
   showStats();
 }
+static int g_statsPeriod = 0;  // 0 today, 1 month, 2 year
+static void onStatsPeriod(lv_event_t *e) {
+  g_statsPeriod = (int)(intptr_t)lv_event_get_user_data(e);
+  showStats();
+}
+// styled empty line chart, Y range [ymin,ymax]
+static lv_obj_t *makeChart(lv_obj_t *parent, int x, int y, int w, int h, int ymin, int ymax) {
+  lv_obj_t *c = lv_chart_create(parent);
+  lv_obj_set_pos(c, x, y);
+  lv_obj_set_size(c, w, h);
+  lv_obj_set_style_bg_color(c, lv_color_hex(C_TILE), 0);
+  lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(c, lv_color_hex(C_TILE_BD), 0);
+  lv_obj_set_style_border_width(c, 1, 0);
+  lv_obj_set_style_radius(c, 8, 0);
+  lv_obj_set_style_pad_all(c, 6, 0);
+  lv_obj_set_style_line_width(c, 3, LV_PART_ITEMS);
+  lv_obj_set_style_width(c, 0, LV_PART_INDICATOR);   // hide data points
+  lv_obj_set_style_height(c, 0, LV_PART_INDICATOR);
+  lv_chart_set_type(c, LV_CHART_TYPE_LINE);
+  lv_chart_set_div_line_count(c, 3, 0);
+  lv_chart_set_range(c, LV_CHART_AXIS_PRIMARY_Y, ymin, ymax);
+  return c;
+}
 static void showStats() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "STATISTICS", C_CYAN, &lv_font_montserrat_48, 260, 68);
+  char title[40];
+  snprintf(title, sizeof(title), "STATISTICS  -  Unit %d", cur + 1);
+  lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
 
+  // period tabs (drive the energy summary below)
+  const char *pn[3] = {"DAY", "MONTH", "YEAR"};
+  for (int i = 0; i < 3; i++) {
+    bool on = g_statsPeriod == i;
+    lv_obj_t *b = panel(scr, 766 + i * 96, 62, 88, 46, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
+    lv_obj_t *l = lbl(b, pn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(l);
+    clk(b, onStatsPeriod, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+  }
+
+  static int socA[BT_TREND_CAP], inA[BT_TREND_CAP], outA[BT_TREND_CAP];
+  int m = bluetti_trend_get(cur, socA, inA, outA);
+
+  // SOC chart
+  lbl(scr, "SOC (%)", C_DIM, &lv_font_montserrat_14, 250, 116);
+  lv_obj_t *c1 = makeChart(scr, 250, 136, 760, 118, 0, 100);
+  lv_chart_set_point_count(c1, m > 0 ? m : 1);
+  lv_chart_series_t *ss = lv_chart_add_series(c1, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
+  for (int i = 0; i < m; i++) lv_chart_set_next_value(c1, ss, socA[i]);
+
+  // power chart (IN green / OUT sky)
+  lbl(scr, "POWER  IN / OUT (W)", C_DIM, &lv_font_montserrat_14, 250, 266);
+  lbl(scr, "IN", C_GREEN, &lv_font_montserrat_14, 900, 266);
+  lbl(scr, "OUT", C_SKY, &lv_font_montserrat_14, 950, 266);
+  int pmax = 100;
+  for (int i = 0; i < m; i++) {
+    if (inA[i] > pmax) pmax = inA[i];
+    if (outA[i] > pmax) pmax = outA[i];
+  }
+  lv_obj_t *c2 = makeChart(scr, 250, 286, 760, 118, 0, pmax);
+  lv_chart_set_point_count(c2, m > 0 ? m : 1);
+  lv_chart_series_t *sin = lv_chart_add_series(c2, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
+  lv_chart_series_t *sout = lv_chart_add_series(c2, lv_color_hex(C_SKY), LV_CHART_AXIS_PRIMARY_Y);
+  for (int i = 0; i < m; i++) {
+    lv_chart_set_next_value(c2, sin, inA[i]);
+    lv_chart_set_next_value(c2, sout, outA[i]);
+  }
+
+  // energy summary for the selected period
   bluetti_stats_t st;
   bluetti_stats_get(&st);
-  struct Row {
-    const char *name;
-    float in, out;
-  } rows[3] = {{"TODAY", st.todayIn, st.todayOut},
-               {"MONTH", st.monthIn, st.monthOut},
-               {"YEAR", st.yearIn, st.yearOut}};
-  int y = 160;
-  for (int i = 0; i < 3; i++) {
-    lv_obj_t *p = panel(scr, 260, y, 770, 84, C_TILE, C_TILE_BD);
-    lbl(p, rows[i].name, C_CYAN, &lv_font_montserrat_28, 20, 26);
-    char a[24], b[24], ins[40], outs[40];
-    fmtEnergyF(a, sizeof(a), rows[i].in);
-    fmtEnergyF(b, sizeof(b), rows[i].out);
-    snprintf(ins, sizeof(ins), "IN  %s", a);
-    snprintf(outs, sizeof(outs), "OUT  %s", b);
-    lbl(p, ins, C_GREEN, &lv_font_montserrat_28, 220, 26);
-    lbl(p, outs, C_SKY, &lv_font_montserrat_28, 500, 26);
-    y += 96;
-  }
-  lv_obj_t *rst = panel(scr, 260, y + 6, 200, 64, 0x2A1012, 0x6B2630);
+  float in = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
+  float out = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
+  const char *pname = g_statsPeriod == 0 ? "TODAY" : g_statsPeriod == 1 ? "MONTH" : "YEAR";
+  lv_obj_t *sp = panel(scr, 250, 418, 760, 64, C_TILE, C_TILE_BD);
+  lbl(sp, pname, C_CYAN, &lv_font_montserrat_28, 20, 18);
+  char ea[24], eb[24], ins[40], outs[40];
+  fmtEnergyF(ea, sizeof(ea), in);
+  fmtEnergyF(eb, sizeof(eb), out);
+  snprintf(ins, sizeof(ins), "IN  %s", ea);
+  snprintf(outs, sizeof(outs), "OUT  %s", eb);
+  lbl(sp, ins, C_GREEN, &lv_font_montserrat_28, 200, 18);
+  lbl(sp, outs, C_SKY, &lv_font_montserrat_28, 470, 18);
+
+  // session peaks
+  int pi = 0, po = 0, ms = 0;
+  bluetti_trend_peaks(cur, &pi, &po, &ms);
+  lv_obj_t *pp = panel(scr, 250, 490, 760, 60, C_TILE, C_TILE_BD);
+  char pk[48];
+  snprintf(pk, sizeof(pk), "PEAK IN %dW   OUT %dW   MIN SOC %d%%", pi, po, ms);
+  lbl(pp, pk, C_LIGHT, &lv_font_montserrat_28, 20, 14);
+
+  lv_obj_t *rst = panel(scr, 250, 562, 180, 56, 0x2A1012, 0x6B2630);
   lv_obj_set_style_border_width(rst, 2, 0);
   lv_obj_t *rl = lbl(rst, "RESET", 0xF08080, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(rl);
   clk(rst, onStatsReset, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *back = panel(scr, 480, y + 6, 200, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *back = panel(scr, 448, 562, 180, 56, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);

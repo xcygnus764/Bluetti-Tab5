@@ -13,6 +13,7 @@
 #include "bluetti_crypto.h"
 #include "bluetti_light.h"
 #include "bluetti_modbus.h"
+#include "bluetti_stats.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -102,6 +103,7 @@ static bool applyLive() {
   // keep live power flow visible on the HOUR panel (instantaneous W)
   u.hourInWh = L.acIn + L.dcIn;
   u.hourOutWh = L.acOut + L.dcOut;
+  if (L.connected) bluetti_stats_sample(L.acIn + L.dcIn, L.acOut + L.dcOut);
   return true;
 }
 
@@ -160,6 +162,7 @@ static void showOverview();
 static void showScreen(int which);  // 0 STATS, 1 SETUP, 2 LIGHT
 static void showLight();
 static void showSettings();
+static void showStats();
 
 // event handlers
 static void onStationTap(lv_event_t *) {
@@ -191,7 +194,7 @@ static void onNav(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
   if (i == 2) showLight();
   else if (i == 1) showSettings();
-  else showScreen(0);  // STATS (statistics screen comes in the next build)
+  else showStats();
 }
 static void onBack(lv_event_t *) { showDashboard(); }
 static void onPickUnit(lv_event_t *e) {
@@ -459,6 +462,56 @@ static void showSettings() {
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 }
 
+// ---- statistics screen (today / month / year energy) ----
+static void fmtEnergyF(char *b, size_t n, float wh) {
+  if (wh >= 1000.0f)
+    snprintf(b, n, "%.2f kWh", wh / 1000.0f);
+  else
+    snprintf(b, n, "%.0f Wh", wh);
+}
+static void onStatsReset(lv_event_t *) {
+  bluetti_stats_reset();
+  showStats();
+}
+static void showStats() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "STATISTICS", C_CYAN, &lv_font_montserrat_48, 260, 68);
+
+  bluetti_stats_t st;
+  bluetti_stats_get(&st);
+  struct Row {
+    const char *name;
+    float in, out;
+  } rows[3] = {{"TODAY", st.todayIn, st.todayOut},
+               {"MONTH", st.monthIn, st.monthOut},
+               {"YEAR", st.yearIn, st.yearOut}};
+  int y = 160;
+  for (int i = 0; i < 3; i++) {
+    lv_obj_t *p = panel(scr, 260, y, 770, 84, C_TILE, C_TILE_BD);
+    lbl(p, rows[i].name, C_CYAN, &lv_font_montserrat_28, 20, 26);
+    char a[24], b[24], ins[40], outs[40];
+    fmtEnergyF(a, sizeof(a), rows[i].in);
+    fmtEnergyF(b, sizeof(b), rows[i].out);
+    snprintf(ins, sizeof(ins), "IN  %s", a);
+    snprintf(outs, sizeof(outs), "OUT  %s", b);
+    lbl(p, ins, C_GREEN, &lv_font_montserrat_28, 220, 26);
+    lbl(p, outs, C_SKY, &lv_font_montserrat_28, 500, 26);
+    y += 96;
+  }
+  lv_obj_t *rst = panel(scr, 260, y + 6, 200, 64, 0x2A1012, 0x6B2630);
+  lv_obj_set_style_border_width(rst, 2, 0);
+  lv_obj_t *rl = lbl(rst, "RESET", 0xF08080, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(rl);
+  clk(rst, onStatsReset, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *back = panel(scr, 480, y + 6, 200, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+}
+
 static void modbusSelfTest() {
   Bytes req = bluetti::buildRead(100, 6);
   char line[64] = {0};
@@ -498,7 +551,8 @@ extern "C" void app_main(void) {
   ESP_LOGI(TAG, "display %ux%u (landscape)", (unsigned)lv_display_get_horizontal_resolution(disp),
            (unsigned)lv_display_get_vertical_resolution(disp));
 
-  bluetti_light_begin();  // external light PWM on Port.A G53
+  bluetti_light_begin();  // external light PWM on Port.A
+  bluetti_stats_begin();  // energy statistics (NVS)
 
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");

@@ -1055,9 +1055,18 @@ static void showLight() {
 }
 
 // ---- settings: brightness slider + screen-sleep timeout (persisted) ----
-static int g_brightness = 80;  // screen brightness %
+static int g_brightness = 80;  // screen brightness % (normal/day)
 static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
 static int g_volume = 80;      // beep volume %
+// auto night-dim (time-based, 1-hour granularity)
+static int g_dimEnable = 0;    // 0 = off, 1 = on
+static int g_dimBright = 25;   // brightness % during the dim window
+static int g_dimStart = 22;    // dim from this hour (0-23)
+static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
+static bool g_dimActive = false;  // currently inside the dim window (last applied)
+static lv_obj_t *g_dimSlider = nullptr;
+static lv_obj_t *g_dimVal = nullptr;
+#define BRI_MIN 2              // lowest selectable brightness (near-off but readable)
 static bool g_slept = false;
 static lv_obj_t *g_briSlider = nullptr;
 static lv_obj_t *g_briVal = nullptr;
@@ -1070,6 +1079,10 @@ static void ui_settings_save() {
   nvs_set_i32(h, "bri", g_brightness);
   nvs_set_i32(h, "slp", g_sleepMin);
   nvs_set_i32(h, "vol", g_volume);
+  nvs_set_i32(h, "dmen", g_dimEnable);
+  nvs_set_i32(h, "dmbr", g_dimBright);
+  nvs_set_i32(h, "dmst", g_dimStart);
+  nvs_set_i32(h, "dmnd", g_dimEnd);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -1077,12 +1090,47 @@ static void ui_settings_load() {
   nvs_handle_t h;
   if (nvs_open("uisettings", NVS_READONLY, &h) != ESP_OK) return;
   int32_t v;
-  if (nvs_get_i32(h, "bri", &v) == ESP_OK && v >= 10 && v <= 100) g_brightness = v;
+  if (nvs_get_i32(h, "bri", &v) == ESP_OK && v >= BRI_MIN && v <= 100) g_brightness = v;
   if (nvs_get_i32(h, "slp", &v) == ESP_OK && v >= 0) g_sleepMin = v;
   if (nvs_get_i32(h, "vol", &v) == ESP_OK && v >= 0 && v <= 100) g_volume = v;
+  if (nvs_get_i32(h, "dmen", &v) == ESP_OK) g_dimEnable = v ? 1 : 0;
+  if (nvs_get_i32(h, "dmbr", &v) == ESP_OK && v >= BRI_MIN && v <= 100) g_dimBright = v;
+  if (nvs_get_i32(h, "dmst", &v) == ESP_OK && v >= 0 && v <= 23) g_dimStart = v;
+  if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
   nvs_close(h);
 }
-// drag on the top status bar: map X (0..1280) to brightness 10..100, live
+// --- auto night-dim (time-based) ---
+static bool dimWindowNow() {
+  if (!g_dimEnable) return false;
+  struct tm t;
+  if (!nowTm(&t)) return false;  // clock not set -> no dimming
+  int h = t.tm_hour;
+  if (g_dimStart == g_dimEnd) return false;              // empty window
+  if (g_dimStart < g_dimEnd) return h >= g_dimStart && h < g_dimEnd;
+  return h >= g_dimStart || h < g_dimEnd;                // window wraps past midnight
+}
+// Apply the right level when the dim window is entered/left (force = apply now).
+// Only acts on a transition, so the manual slide still works within a period.
+static void applyAutoDim(bool force) {
+  bool want = dimWindowNow();
+  if (!force && want == g_dimActive) return;
+  g_dimActive = want;
+  int b = want ? g_dimBright : g_brightness;
+  if (b < BRI_MIN) b = BRI_MIN;
+  if (b > 100) b = 100;
+  espp::M5StackTab5::get().brightness((float)b);
+}
+// called from the loop; checks the dim window every few seconds
+static void autoDimTick() {
+  static int64_t last = 0;
+  int64_t now = esp_timer_get_time();
+  if (now - last < 5000000LL) return;  // ~5 s
+  last = now;
+  applyAutoDim(false);
+}
+
+// drag on the top status bar: map X (0..1280) to brightness, live.
+// Adjusts whichever level is currently showing (dim level at night, else normal).
 static void onStatusBright(lv_event_t *) {
   lv_indev_t *in = lv_indev_active();
   if (!in) return;
@@ -1091,10 +1139,11 @@ static void onStatusBright(lv_event_t *) {
   int x = p.x;
   if (x < 0) x = 0;
   if (x > 1280) x = 1280;
-  int b = 10 + 90 * x / 1280;
-  if (b < 10) b = 10;
+  int b = BRI_MIN + (100 - BRI_MIN) * x / 1280;
+  if (b < BRI_MIN) b = BRI_MIN;
   if (b > 100) b = 100;
-  g_brightness = b;
+  int *lvl = (g_dimEnable && g_dimActive) ? &g_dimBright : &g_brightness;
+  *lvl = b;
   g_slept = false;
   espp::M5StackTab5::get().brightness((float)b);
 }
@@ -1550,6 +1599,7 @@ static void onRestoreNow(lv_event_t *) {
     esp_restart();
   }
 }
+static void showDim();  // auto night-dim sub-screen (defined below)
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -1562,7 +1612,7 @@ static void showSettings() {
   g_briSlider = lv_slider_create(scr);
   lv_obj_set_pos(g_briSlider, 250, 156);
   lv_obj_set_size(g_briSlider, 430, 34);
-  lv_slider_set_range(g_briSlider, 10, 100);
+  lv_slider_set_range(g_briSlider, BRI_MIN, 100);
   lv_slider_set_value(g_briSlider, g_brightness, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
   lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_CYAN), LV_PART_INDICATOR);
@@ -1670,7 +1720,96 @@ static void showSettings() {
   lv_obj_center(rel);
   clk(reb, onRestoreNow, LV_EVENT_CLICKED, nullptr);
 
-  if (g_setMsg[0]) lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_28, 1012, 642);
+  // AUTO DIM entry (opens the night-dim sub-screen)
+  uint32_t dcol = g_dimEnable ? C_CYAN : C_GRAY;
+  lv_obj_t *dmb = panel(scr, 1012, 626, 238, 64, 0x0C141B, dcol);
+  lv_obj_set_style_border_width(dmb, 2, 0);
+  lv_obj_t *dml = lbl(dmb, g_dimEnable ? "AUTO DIM: ON  >" : "AUTO DIM: OFF  >",
+                      g_dimEnable ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(dml);
+  clk(dmb, [](lv_event_t *) { showDim(); }, LV_EVENT_CLICKED, nullptr);
+
+  if (g_setMsg[0]) lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_28, 760, 70);
+}
+
+// ---- auto night-dim sub-screen ----
+static void onDimSlider(lv_event_t *) {
+  if (!g_dimSlider) return;
+  int v = lv_slider_get_value(g_dimSlider);
+  g_dimBright = v;
+  if (g_dimEnable && g_dimActive) espp::M5StackTab5::get().brightness((float)v);  // live if dim now
+  if (g_dimVal) { char t[8]; snprintf(t, sizeof(t), "%d%%", v); lv_label_set_text(g_dimVal, t); }
+}
+static void onDimReleased(lv_event_t *) { ui_settings_save(); }
+static void onDimToggle(lv_event_t *) { g_dimEnable = !g_dimEnable; ui_settings_save(); applyAutoDim(true); showDim(); }
+static void onDimStartDelta(lv_event_t *e) {
+  g_dimStart = (g_dimStart + (int)(intptr_t)lv_event_get_user_data(e) + 24) % 24;
+  ui_settings_save(); applyAutoDim(true); showDim();
+}
+static void onDimEndDelta(lv_event_t *e) {
+  g_dimEnd = (g_dimEnd + (int)(intptr_t)lv_event_get_user_data(e) + 24) % 24;
+  ui_settings_save(); applyAutoDim(true); showDim();
+}
+static void onDimBack(lv_event_t *) { ui_settings_save(); applyAutoDim(true); showSettings(); }
+
+static void hourStepper(lv_obj_t *scr, int x, int y, const char *label, int hour, lv_event_cb_t cb) {
+  lbl(scr, label, C_DIM, &lv_font_montserrat_28, x, y);
+  lv_obj_t *minus = panel(scr, x, y + 44, 80, 80, 0x0C141B, C_SKY);
+  lv_obj_set_style_border_width(minus, 2, 0);
+  lv_obj_t *ml = lbl(minus, "-", C_SKY, &lv_font_montserrat_48, 0, 0);
+  lv_obj_center(ml);
+  clk(minus, cb, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+  char hh[8];
+  snprintf(hh, sizeof(hh), "%02d", hour);
+  lv_obj_t *hv = lbl(scr, hh, C_LIGHT, &lv_font_montserrat_48, x + 110, y + 54);
+  (void)hv;
+  lv_obj_t *plus = panel(scr, x + 200, y + 44, 80, 80, 0x0C141B, C_SKY);
+  lv_obj_set_style_border_width(plus, 2, 0);
+  lv_obj_t *pl = lbl(plus, "+", C_SKY, &lv_font_montserrat_48, 0, 0);
+  lv_obj_center(pl);
+  clk(plus, cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+}
+
+static void showDim() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "AUTO DIM  (NIGHT)", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  uint32_t ec = g_dimEnable ? C_GREEN : C_GRAY;
+  lv_obj_t *tgl = panel(scr, 250, 128, 400, 88, 0x0C141B, ec);
+  lv_obj_set_style_border_width(tgl, 2, 0);
+  lv_obj_t *tl = lbl(tgl, g_dimEnable ? "ENABLED - tap to turn OFF" : "DISABLED - tap to turn ON",
+                     g_dimEnable ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(tl);
+  clk(tgl, onDimToggle, LV_EVENT_CLICKED, nullptr);
+
+  lbl(scr, "DIM BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 248);
+  g_dimSlider = lv_slider_create(scr);
+  lv_obj_set_pos(g_dimSlider, 250, 292);
+  lv_obj_set_size(g_dimSlider, 640, 34);
+  lv_slider_set_range(g_dimSlider, BRI_MIN, 100);
+  lv_slider_set_value(g_dimSlider, g_dimBright, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(g_dimSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(g_dimSlider, lv_color_hex(C_CYAN), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(g_dimSlider, lv_color_hex(C_CYAN), LV_PART_KNOB);
+  lv_obj_add_event_cb(g_dimSlider, onDimSlider, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(g_dimSlider, onDimReleased, LV_EVENT_RELEASED, nullptr);
+  char dv[8];
+  snprintf(dv, sizeof(dv), "%d%%", g_dimBright);
+  g_dimVal = lbl(scr, dv, C_LIGHT, &lv_font_montserrat_28, 904, 286);
+
+  hourStepper(scr, 250, 366, "DIM FROM (hour)", g_dimStart, onDimStartDelta);
+  hourStepper(scr, 650, 366, "DIM TO (hour)", g_dimEnd, onDimEndDelta);
+
+  lbl(scr, "In the window: dim level.  Outside: normal level.", C_DIM, &lv_font_montserrat_28, 250, 536);
+  lbl(scr, "The top-bar slide adjusts the level showing now.", C_DIM, &lv_font_montserrat_28, 250, 574);
+
+  lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onDimBack, LV_EVENT_CLICKED, nullptr);
 }
 
 // ---- statistics screen (today / month / year energy) ----
@@ -2263,8 +2402,9 @@ extern "C" void app_main(void) {
     ESP_LOGI(TAG, "settings restored from SD backup");
 
   bluetti_stats_begin();  // energy statistics (NVS)
-  ui_settings_load();     // brightness + sleep timeout + volume
+  ui_settings_load();     // brightness + sleep timeout + volume + auto-dim
   tab5.brightness((float)g_brightness);
+  applyAutoDim(true);     // apply dim/normal level for the current time
   bluetti_sound_set_volume(g_volume);
 
   showDashboard();
@@ -2301,6 +2441,7 @@ extern "C" void app_main(void) {
     }
     sdLogTick();  // CSV logging to SD, once a minute
     bluetti_backup_tick();  // mirror settings to SD every few minutes
+    autoDimTick();  // apply time-based night dimming
 
     // apply a clock set from the phone browser (/api/time), in the UI thread
     if (g_pendingEpoch > 1700000000L) {

@@ -801,9 +801,10 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 20, 18);
   lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_14, 96, 28);
   lbl(stbtn, ">", C_CYAN, &lv_font_montserrat_28, 142, 32);
-  // count dots
+  // count dots (tighter spacing when more than 4 units so 8 fit the tile)
+  int dstep = numUnits > 4 ? 20 : 22;
   for (int i = 0; i < numUnits; i++) {
-    lv_obj_t *d = panel(stbtn, 22 + i * 22, 84, 14, 14, i == cur ? C_CYAN : 0x1C3A44, 0x1C3A44);
+    lv_obj_t *d = panel(stbtn, 16 + i * dstep, 84, 14, 14, i == cur ? C_CYAN : 0x1C3A44, 0x1C3A44);
     lv_obj_set_style_radius(d, 7, 0);
     lv_obj_set_style_border_width(d, 0, 0);
   }
@@ -978,21 +979,51 @@ static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, b
   lv_obj_center(t);
   clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);  // overview AC/DC play their own sound
 }
+static int g_ovPage = 0;
+static void onOvPrev(lv_event_t *) { int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1; g_ovPage = (g_ovPage + pages - 1) % pages; showOverview(); }
+static void onOvNext(lv_event_t *) { int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1; g_ovPage = (g_ovPage + 1) % pages; showOverview(); }
+static void onOvGesture(lv_event_t *) {
+  lv_indev_t *in = lv_indev_active();
+  if (!in) return;
+  lv_dir_t d = lv_indev_get_gesture_dir(in);
+  int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1;
+  if (pages < 2) return;
+  if (d == LV_DIR_LEFT) g_ovPage = (g_ovPage + 1) % pages;
+  else if (d == LV_DIR_RIGHT) g_ovPage = (g_ovPage + pages - 1) % pages;
+  else return;
+  showOverview();
+}
 static void showOverview() {
   g_screen = 1;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_48, 250, 66);
-  lbl(scr, "long-press card: single", C_DIM, &lv_font_montserrat_14, 1024, 86);
+  lbl(scr, "tap a card to switch", C_DIM, &lv_font_montserrat_14, 560, 84);
+  clk(scr, onOvGesture, LV_EVENT_GESTURE, nullptr);
+  int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1;
+  if (g_ovPage >= pages) g_ovPage = 0;
+  if (pages > 1) {
+    lv_obj_t *pp = panel(scr, 980, 60, 56, 54, 0x082630, C_CYAN); lv_obj_set_style_border_width(pp, 2, 0);
+    lv_obj_t *ppl = lbl(pp, "<", C_CYAN, &lv_font_montserrat_28, 0, 0); lv_obj_center(ppl);
+    clk(pp, onOvPrev, LV_EVENT_CLICKED, nullptr);
+    char pi[24]; snprintf(pi, sizeof(pi), "%d/%d", g_ovPage + 1, pages);
+    lbl(scr, pi, C_LIGHT, &lv_font_montserrat_28, 1048, 70);
+    lv_obj_t *pn = panel(scr, 1130, 60, 56, 54, 0x082630, C_CYAN); lv_obj_set_style_border_width(pn, 2, 0);
+    lv_obj_t *pnl = lbl(pn, ">", C_CYAN, &lv_font_montserrat_28, 0, 0); lv_obj_center(pnl);
+    clk(pn, onOvNext, LV_EVENT_CLICKED, nullptr);
+  }
 
   const int ox = 250, oy = 128, ow = 497, oh = 274, og = 20;
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    int cx = ox + (i % 2) * (ow + og);
-    int cy = oy + (i / 2) * (oh + og);
+  for (int k = 0; k < 4; k++) {
+    int i = g_ovPage * 4 + k;
+    if (i >= BLUETTI_MAX_UNITS) break;
+    int cx = ox + (k % 2) * (ow + og);
+    int cy = oy + (k / 2) * (oh + og);
     bool present = (i < numUnits);
     if (!present) {  // empty slot
       lv_obj_t *c = panel(scr, cx, cy, ow, oh, 0x070C11, C_PANEL_BD);
+      clk(c, onOvGesture, LV_EVENT_GESTURE, nullptr);
       lv_obj_t *p = lbl(c, "+ ADD UNIT", C_DIM, &lv_font_montserrat_28, 0, 0);
       lv_obj_align(p, LV_ALIGN_CENTER, 0, -14);
       lv_obj_t *s = lbl(c, "(empty slot)", C_DIM, &lv_font_montserrat_14, 0, 0);
@@ -1003,7 +1034,8 @@ static void showOverview() {
     bool connected = liveUnit(i);
     lv_obj_t *c = panel(scr, cx, cy, ow, oh, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(c, i == cur ? 3 : 1, 0);
-    clk(c, onPickUnit, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
+    clk(c, onPickUnit, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+    clk(c, onOvGesture, LV_EVENT_GESTURE, nullptr);
     char t[64];
     snprintf(t, sizeof(t), "Unit %d  %.23s", i + 1, connected ? u.model : "...");
     lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
@@ -2200,9 +2232,18 @@ static void showDevice() {
 
   // left column: registered slots (tap to configure)
   lbl(scr, "REGISTERED", C_DIM, &lv_font_montserrat_14, 250, 118);
+  lv_obj_t *reg = lv_obj_create(scr);
+  lv_obj_set_pos(reg, 250, 140);
+  lv_obj_set_size(reg, 500, 514);
+  lv_obj_set_style_bg_opa(reg, 0, 0);
+  lv_obj_set_style_border_width(reg, 0, 0);
+  lv_obj_set_style_pad_all(reg, 0, 0);
+  lv_obj_set_style_radius(reg, 0, 0);
+  lv_obj_set_scroll_dir(reg, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(reg, LV_SCROLLBAR_MODE_AUTO);
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    int y = 142 + i * 128;
-    lv_obj_t *p = panel(scr, 250, y, 490, 116, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
+    int y = i * 128;
+    lv_obj_t *p = panel(reg, 0, y, 480, 116, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(p, i == cur ? 2 : 1, 0);
     char hdr[16];
     snprintf(hdr, sizeof(hdr), "Unit %d", i + 1);

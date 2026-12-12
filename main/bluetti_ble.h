@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define BLUETTI_MAX_UNITS 4
+#define BLUETTI_MAX_UNITS 8
 
 typedef struct {
   bool present;        // a slot is scanning/connecting/connected here

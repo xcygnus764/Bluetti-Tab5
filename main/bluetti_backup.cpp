@@ -20,11 +20,13 @@ struct Entry {
 };
 static const Entry ENTRIES[] = {
     {"btslots", "s0", 'b'}, {"btslots", "s1", 'b'}, {"btslots", "s2", 'b'}, {"btslots", "s3", 'b'},
+    {"btslots", "s4", 'b'}, {"btslots", "s5", 'b'}, {"btslots", "s6", 'b'}, {"btslots", "s7", 'b'},
     {"uisettings", "bri", 'i'}, {"uisettings", "slp", 'i'}, {"uisettings", "vol", 'i'},
     {"uisettings", "dmen", 'i'}, {"uisettings", "dmbr", 'i'},
     {"uisettings", "dmst", 'i'}, {"uisettings", "dmnd", 'i'},
     {"wifi", "ssid", 's'}, {"wifi", "pass", 's'},
     {"benergy", "u0", 'b'}, {"benergy", "u1", 'b'}, {"benergy", "u2", 'b'}, {"benergy", "u3", 'b'},
+    {"benergy", "u4", 'b'}, {"benergy", "u5", 'b'}, {"benergy", "u6", 'b'}, {"benergy", "u7", 'b'},
 };
 static const int N_ENTRIES = sizeof(ENTRIES) / sizeof(ENTRIES[0]);
 

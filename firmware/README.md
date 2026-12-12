@@ -3,8 +3,6 @@
 `bluetti-tab5-firmware.zip` — EasyLoader self-flashing Windows executable
 for the M5Stack Tab5 (ESP32-P4), built from this repository (latest build).
 
-- The archive is password-protected. The password is **not** published here;
-  ask the repository owner.
 - The packed image is the merged build binary (bootloader + partition table +
   app). It contains **no** NVS data, so no Wi-Fi credentials or registered BLE
   units are included — those are provisioned on-device, or restored from the

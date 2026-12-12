@@ -101,6 +101,7 @@ static std::string hm(int minutes) {
   return s;
 }
 
+static const char *s_src = "web";  // who is asking (httpd handles one request at a time)
 static std::string setOutput(int i, bool ac, int target, bool confirmed) {
   if (i == -2) return "その号機は登録されていません";
   if (i < 0 || !bluetti_ble_slot_valid(i)) return "機器が登録されていません";
@@ -112,6 +113,7 @@ static std::string setOutput(int i, bool ac, int target, bool confirmed) {
   if (on == target) return std::string(what) + " はすでに" + (target ? "オン" : "オフ") + "です";
   if (!ac && !target && !confirmed) return "DC をオフにするには確認が必要です";
   bluetti_ble_set_output(i, ac ? 0 : 1, target != 0);
+  ui_event_output(i, ac ? 0 : 1, target != 0, s_src);
   ESP_LOGI(TAG, "No.%d %s -> %s", i + 1, what, target ? "ON" : "OFF");
   return stationName(i) + " の " + what + " を" + (target ? "オン" : "オフ") + "にしました";
 }
@@ -122,6 +124,7 @@ static std::string setLedMode(int i, int mode) {
   if (mode < 0) mode = 0;
   if (mode > 3) mode = 3;
   bluetti_ble_set_led_mode(i, mode);
+  ui_event_output(i, 2, mode, s_src);
   const char *nm[4] = {"消灯", "クール", "暖色", "SOS"};
   return stationName(i) + " の内蔵ライトを" + nm[mode] + "にしました";
 }
@@ -130,6 +133,11 @@ static std::string extLightMsg(int level) {
   if (level < 0) level = 0;
   if (level > 10) level = 10;
   bluetti_light_set(level);
+  {
+    char ev[24];
+    snprintf(ev, sizeof(ev), "EXT LIGHT %d", level);
+    ui_event(-1, ev, s_src);
+  }
   if (level > 0) s_extLast = level;
   if (level == 0) return "照明を消しました";
   return "照明を明るさ" + std::to_string(level) + "にしました";
@@ -391,7 +399,10 @@ static esp_err_t h_voice(httpd_req_t *req) {
   qarg(req, "text", t, sizeof t);
   char c[4];
   bool conf = qarg(req, "confirm", c, sizeof c) && c[0] == '1';
-  return sendText(req, voiceCommand(t, conf));
+  s_src = "Siri";
+  std::string ans = voiceCommand(t, conf);
+  s_src = "web";
+  return sendText(req, ans);
 }
 static esp_err_t h_time(httpd_req_t *req) {
   long e = (long)argInt(req, "epoch", 0);  // note: argInt is int; epoch fits for now
@@ -448,7 +459,12 @@ static esp_err_t h_sd(httpd_req_t *req) {
     int count = 0;
     while ((e = readdir(d)) != nullptr) {
       size_t L = strlen(e->d_name);
-      if (L < 5 || strcasecmp(e->d_name + L - 4, ".csv") != 0) continue;  // *.csv (any case)
+      bool isCsv = L >= 5 && strcasecmp(e->d_name + L - 4, ".csv") == 0;  // *.csv (any case)
+      bool isBoot = strcasecmp(e->d_name, "boot.txt") == 0 ||              // restart history
+                    strcasecmp(e->d_name, "events.txt") == 0;             // operation history
+      bool isDump = strncasecmp(e->d_name, "regdump", 7) == 0 && L >= 5 &&
+                    strcasecmp(e->d_name + L - 4, ".txt") == 0;           // register survey
+      if (!isCsv && !isBoot && !isDump) continue;
       char full[300];
       snprintf(full, sizeof(full), "/sdcard/%s", e->d_name);
       struct stat st;
@@ -461,7 +477,38 @@ static esp_err_t h_sd(httpd_req_t *req) {
     h += "</ul>";
     if (!count) h += "<p>ログファイルはまだありません。</p>";
   }
+  // register survey: start it from here, then download REGDUMPn.TXT above
+  h += "<h2>レジスタ調査（他機種の対応用）</h2>";
+  int pct = 0;
+  int ds = bluetti_ble_dump_state(&pct);
+  if (ds == 1) {
+    h += "<p>調査中… " + std::to_string(pct) + "%（数分かかります。このページを再読み込みすると進み具合が更新されます）</p>";
+    h += "<p><a href='/api/dump?stop=1'>中止する</a></p>";
+  } else {
+    if (ds == 2) h += "<p>調査が終わりました。上の一覧の REGDUMP のファイルを保存して送ってください。</p>";
+    if (ds == 3) h += "<p>SD カードに書き込めませんでした。SD カードを確認してください。</p>";
+    if (ds == 4) h += "<p>調査が途中で止まりました（中止または接続切れ）。途中までのファイルは残っています。</p>";
+    h += "<p>表示中の号機のレジスタ 0〜7999 を読み取り専用で読み、SD カードに保存します。"
+         "数分かかり、その間ほかの号機の表示は更新されません。</p>";
+    h += "<p><a href='/api/dump'>表示中の号機で調査を始める</a></p>";
+  }
   h += "<p><a href='/stats'>統計</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
+// /api/dump — start (or ?stop=1) the read-only register survey of one unit
+static esp_err_t h_dump(httpd_req_t *req) {
+  char v[8];
+  std::string h = PAGE_HEAD;
+  if (qarg(req, "stop", v, sizeof v)) {
+    bluetti_ble_dump_stop();
+    h += "<p>調査を中止しました。</p>";
+  } else if (bluetti_ble_dump_start(webSlot(req))) {
+    h += "<p>レジスタ調査を始めました。数分かかります。終わるまで本体のボタンには触れないでください。</p>";
+  } else {
+    h += "<p>始められませんでした。号機が接続されているか、すでに調査中でないか確認してください。</p>";
+  }
+  h += "<p><a href='/sd'>SD / ログ に戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 
@@ -471,7 +518,11 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   if (!qarg(req, "name", name, sizeof(name))) return sendText(req, "name required");
   size_t L = strlen(name);
   bool csv = L >= 5 && strcasecmp(name + L - 4, ".csv") == 0;
-  if (strstr(name, "..") || strchr(name, '/') || !csv) return sendText(req, "bad name");
+  bool boot = strcasecmp(name, "boot.txt") == 0 ||  // restart / operation history, shown in the browser
+              strcasecmp(name, "events.txt") == 0;
+  bool dump = strncasecmp(name, "regdump", 7) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
+  if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump))
+    return sendText(req, "bad name");
   char full[300];
   snprintf(full, sizeof(full), "/sdcard/%s", name);
   FILE *f = fopen(full, "rb");
@@ -479,10 +530,14 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
     httpd_resp_set_status(req, "404 Not Found");
     return httpd_resp_sendstr(req, "not found");
   }
-  httpd_resp_set_type(req, "text/csv; charset=utf-8");
   char disp[96];
-  snprintf(disp, sizeof(disp), "attachment; filename=%s", name);
-  httpd_resp_set_hdr(req, "Content-Disposition", disp);
+  if (boot) {
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");  // open in the browser
+  } else {
+    httpd_resp_set_type(req, dump ? "text/plain; charset=utf-8" : "text/csv; charset=utf-8");
+    snprintf(disp, sizeof(disp), "attachment; filename=%s", name);
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+  }
   char buf[1024];
   size_t r;
   while ((r = fread(buf, 1, sizeof(buf), f)) > 0) {
@@ -528,6 +583,7 @@ void bluetti_web_begin(void) {
   reg("/settings", HTTP_GET, h_settings);
   reg("/sd", HTTP_GET, h_sd);
   reg("/sd/file", HTTP_GET, h_sdfile);
+  reg("/api/dump", HTTP_GET, h_dump);
 
   if (!s_mdns && mdns_init() == ESP_OK) {
     mdns_hostname_set("bluetti");

@@ -69,6 +69,16 @@ int bluetti_ble_slot_sb_ac(int slot);             // AC standby watts
 int bluetti_ble_slot_sb_dc(int slot);             // DC standby watts
 void bluetti_ble_slot_set_standby(int slot, int ac, int dc);
 
+// ---- register survey (read-only, for collecting an unknown model's map) ----
+// Reads holding registers 0-7999 of slot idx and writes the ones that answer
+// to /sdcard/REGDUMPn.TXT (n = idx + 1). Takes a few minutes; the other units
+// are not polled meanwhile. start() is false if the slot is not connected or
+// a survey is already running.
+bool bluetti_ble_dump_start(int idx);
+void bluetti_ble_dump_stop(void);
+// 0 idle, 1 running, 2 done, 3 cannot write the SD card, 4 stopped / link lost.
+int bluetti_ble_dump_state(int *pct);
+
 #ifdef __cplusplus
 }
 #endif

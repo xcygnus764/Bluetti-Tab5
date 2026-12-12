@@ -23,7 +23,9 @@ static int s_level = 0;
 // gamma ~2 with a small floor so level 1 is visible (matches the CoreS3 light)
 static uint32_t duty_for(int level) {
   if (level <= 0) return 0;
-  if (level > 10) level = 10;
+  // Level 10 = truly 100% on (duty 2^8): the output stays high with no 1 kHz
+  // switching at all. 255 would still leave a tiny off pulse every cycle.
+  if (level >= 10) return 256;
   float g = (float)level / 10.0f;
   g = g * g;
   uint32_t d = (uint32_t)(6.0f + (255.0f - 6.0f) * g + 0.5f);

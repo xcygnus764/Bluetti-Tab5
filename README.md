@@ -13,6 +13,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 |---|---|---|
 | とにかく使いたい（プログラムの知識なし） | **`BLUETTI-Tab5-easy-guide.pdf`**（かんたんガイド） | `firmware/bluetti-tab5-firmware.zip` を展開して EasyLoader で Burn |
 | プログラムを変更したい・開発環境がある | **`BLUETTI-Tab5-advanced-guide.pdf`**（上級者向けガイド） | ESP-IDF v5.4.5 でビルドして書き込み |
+| 不具合や未対応機種の調査に協力する | **`BLUETTI-Tab5-log-guide.pdf`**（ログの取り方ガイド） | — |
 
 ファイル名をクリックし、右上のダウンロードボタン（↓）でダウンロードできます。
 
@@ -28,6 +29,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 - EasyLoader（`firmware/bluetti-tab5-firmware.zip`）での書き込み、ビルドごとのマージ bin 自動生成
 - microSD カード：設定の自動バックアップと、書き込み後の自動復元（欠けたキーのみ補完）、設定画面の BACKUP NOW / RESTORE、1分ごとの CSV 記録、`/stats` の統計グラフ（日・月・年）
 - 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態の表示、ビープ音と音量調整
+- 調査用の記録：レジスタ調査（REG DUMP → `REGDUMPn.TXT`）、操作の履歴（`EVENTS.TXT`）、再起動の時刻と理由（`BOOT.TXT`）。`bluetti.local/sd` から取り出し
 - 残り時間（LEFT / FULL、本体計算値＋自前推定）、電池の電圧と W（CELL）、電池温度、機種からの定格容量の自動設定（AUTO）
 - 外部照明（Grove - MOSFET を Port.A に接続、G53 で PWM 調光）：`bluetti.local` と Siri「明るさ0〜10」
 
@@ -40,6 +42,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 | `firmware/bluetti-tab5-firmware.zip` | 書き込みソフト（M5Stack EasyLoader Packer で作成、Windows 用） |
 | `BLUETTI-Tab5-easy-guide.pdf` | かんたんガイド（書き込みと使い方） |
 | `BLUETTI-Tab5-advanced-guide.pdf` | 上級者向けガイド（開発環境・ビルド・配布ファイルの作り方を含む） |
+| `BLUETTI-Tab5-log-guide.pdf` | ログの取り方ガイド（レジスタ調査・操作履歴・再起動履歴の取り出し方） |
 | `main/main.cpp` | 本体プログラム（画面・タッチ・電力量・統計・設定・SD・音） |
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |
 | `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き |

@@ -416,6 +416,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
 }
 
 // ---- one encrypted transaction ----
+static uint32_t s_resp_ms = 3000;  // reply timeout; the register survey shortens it
 static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
   Frame junk;
   while (xQueueReceive(lk.resp_q, &junk, 0) == pdTRUE) {}
@@ -425,7 +426,7 @@ static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
   xSemaphoreGive(lk.crypto_lock);
   if (write_chr(lk, enc.data(), enc.size()) != 0) return false;
 
-  TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(3000);
+  TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(s_resp_ms);
   for (;;) {
     TickType_t now = xTaskGetTickCount();
     if (now >= deadline) return false;
@@ -493,10 +494,102 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   ESP_LOGI(T, "[conn %u] poll ok: SOC=%d%% AC in/out=%d/%d", lk.conn, soc, ai, ao);
 }
 
+// ---- register survey (read-only) ----
+// Reads every holding register 0-7999 of one station with function 0x03 and
+// saves the ones that answer to /sdcard/REGDUMPn.TXT (n = unit number), so the
+// register map of an unknown model can be collected without a PC: the file is
+// then downloaded from http://bluetti.local/sd or taken off the card.
+// Same line format as the CoreS3 serial dump: "R<first register>: v v v ...".
+static const uint16_t DUMP_END = 8000, DUMP_BLOCK = 20, DUMP_SUB = 5;
+static volatile int s_dump_req = -1;     // slot waiting to be surveyed, -1 = none
+static volatile bool s_dump_stop = false;
+static volatile int s_dump_state = 0;    // 0 idle, 1 running, 2 done, 3 SD error, 4 stopped / link lost
+static volatile int s_dump_pct = 0;
+
+static bool link_live(const Link &lk) {
+  return lk.in_use && lk.handshake_done && lk.conn != BLE_HS_CONN_HANDLE_NONE;
+}
+static void dump_line(FILE *f, uint16_t addr, const Bytes &p) {
+  fprintf(f, "R%u:", (unsigned)addr);
+  for (size_t i = 0; i + 1 < p.size(); i += 2) fprintf(f, " %u", (unsigned)((p[i] << 8) | p[i + 1]));
+  fprintf(f, "\n");
+}
+static void do_dump(int idx) {
+  Link &lk = L[idx];
+  char fn[40];
+  snprintf(fn, sizeof(fn), "/sdcard/REGDUMP%d.TXT", idx + 1);
+  FILE *f = fopen(fn, "w");
+  if (!f) {
+    ESP_LOGW(T, "[dump] cannot create %s (no SD card?)", fn);
+    s_dump_state = 3;
+    return;
+  }
+  char model[24];
+  xSemaphoreTake(lk.live_lock, portMAX_DELAY);
+  snprintf(model, sizeof(model), "%s", lk.live.model);
+  xSemaphoreGive(lk.live_lock);
+  fprintf(f, "==== DUMP No.%d %s ====\n", idx + 1, model);
+  fprintf(f, "format: R<first register>: values (decimal) ...\n");
+  ESP_LOGI(T, "[dump] No.%d %s -> %s", idx + 1, model, fn);
+
+  s_resp_ms = 800;
+  int okBlocks = 0;
+  bool stopped = false;
+  TickType_t t0 = xTaskGetTickCount();
+  for (uint32_t a = 0; a < DUMP_END; a += DUMP_BLOCK) {
+    s_dump_pct = (int)(a * 100 / DUMP_END);
+    if (s_dump_stop || !link_live(lk)) { stopped = true; break; }
+    Bytes p;
+    TickType_t t = xTaskGetTickCount();
+    if (read_regs(lk, (uint16_t)a, DUMP_BLOCK, p)) {
+      dump_line(f, (uint16_t)a, p);
+      okBlocks++;
+    } else if (xTaskGetTickCount() - t > pdMS_TO_TICKS(500)) {
+      vTaskDelay(pdMS_TO_TICKS(150));  // no answer at all: skip the block, let a late reply drain
+    } else {
+      // a quick refusal (exception) may mean only part of the block is valid
+      for (uint32_t b = a; b < a + DUMP_BLOCK; b += DUMP_SUB) {
+        Bytes q;
+        if (read_regs(lk, (uint16_t)b, DUMP_SUB, q)) dump_line(f, (uint16_t)b, q);
+      }
+    }
+    if ((a / DUMP_BLOCK) % 10 == 9) fflush(f);
+  }
+  s_resp_ms = 3000;
+  unsigned secs = (unsigned)((xTaskGetTickCount() - t0) / configTICK_RATE_HZ);
+  fprintf(f, "==== DUMP END No.%d: %d blocks, %u s%s ====\n", idx + 1, okBlocks, secs,
+          stopped ? " (stopped before the end)" : "");
+  fclose(f);
+  ESP_LOGI(T, "[dump] end: %d blocks, %u s%s", okBlocks, secs, stopped ? " (stopped)" : "");
+  s_dump_pct = stopped ? s_dump_pct : 100;
+  s_dump_state = stopped ? 4 : 2;
+}
+
+bool bluetti_ble_dump_start(int idx) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || s_dump_state == 1) return false;
+  if (!link_live(L[idx])) return false;
+  s_dump_stop = false;
+  s_dump_pct = 0;
+  s_dump_state = 1;
+  s_dump_req = idx;
+  if (s_wake) xSemaphoreGive(s_wake);
+  return true;
+}
+void bluetti_ble_dump_stop(void) { s_dump_stop = true; }
+int bluetti_ble_dump_state(int *pct) {
+  if (pct) *pct = s_dump_pct;
+  return s_dump_state;
+}
+
 static void poll_task(void *arg) {
   ESP_LOGI(T, "poll task started");
   TickType_t pack_at[BLUETTI_MAX_UNITS] = {0};
   for (;;) {
+    int dq = s_dump_req;
+    if (dq >= 0) {  // a register survey was requested: run it before the normal polling
+      s_dump_req = -1;
+      do_dump(dq);
+    }
     bool any = false;
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
       if (L[i].in_use && L[i].handshake_done && L[i].conn != BLE_HS_CONN_HANDLE_NONE) {

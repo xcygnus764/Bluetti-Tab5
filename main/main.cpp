@@ -35,6 +35,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "lvgl.h"
 #include "m5stack-tab5.hpp"
 
@@ -352,6 +353,80 @@ static void hmText(float h, char *b, size_t n) {  // 6.33 -> "6:20", 41.5 -> "1d
 static volatile bool g_uiDirty = false;  // request a dashboard rebuild from the UI loop
 static volatile long g_pendingEpoch = 0;  // clock to apply (UTC epoch) from the UI loop
 static bool g_webStarted = false;         // web / Siri server started once Wi-Fi is up
+// ---- operation history -> /sdcard/EVENTS.TXT ----
+// Who switched what, and when: requests from the screen / browser / Siri, and
+// changes seen on the station itself (its own buttons or the official app).
+// Events are queued from any task and written by the UI loop (eventsFlush).
+struct UiEvent {
+  int8_t unit;  // 0-based, -1 = not about one unit
+  char text[40];
+  char src[12];
+};
+static QueueHandle_t g_evQ = nullptr;
+static volatile TickType_t g_cmdAt[BLUETTI_MAX_UNITS][3] = {};  // tick of our last AC / DC / LIGHT request
+static volatile bool g_cmdSet[BLUETTI_MAX_UNITS][3] = {};
+extern "C" void ui_event(int unit, const char *text, const char *src) {
+  if (!g_evQ) return;
+  UiEvent e;
+  e.unit = (int8_t)unit;
+  snprintf(e.text, sizeof(e.text), "%s", text ? text : "");
+  snprintf(e.src, sizeof(e.src), "%s", src ? src : "");
+  xQueueSend(g_evQ, &e, 0);
+}
+// which: 0 AC, 1 DC, 2 built-in light (value = mode 0-3)
+extern "C" void ui_event_output(int unit, int which, int value, const char *src) {
+  if (unit < 0 || unit >= BLUETTI_MAX_UNITS || which < 0 || which > 2) return;
+  g_cmdAt[unit][which] = xTaskGetTickCount();
+  g_cmdSet[unit][which] = true;
+  static const char *lm[4] = {"OFF", "COOL", "WARM", "SOS"};
+  char t[40];
+  if (which == 2) snprintf(t, sizeof(t), "LIGHT %s request", lm[value & 3]);
+  else snprintf(t, sizeof(t), "%s %s request", which == 0 ? "AC" : "DC", value ? "ON" : "OFF");
+  ui_event(unit, t, src);
+}
+// Was the change we just saw on the station asked for by us a moment ago?
+static bool evOurs(int unit, int which) {
+  if (!g_cmdSet[unit][which]) return false;
+  return xTaskGetTickCount() - g_cmdAt[unit][which] < pdMS_TO_TICKS(15000);
+}
+// Compare the station's reported state with the last one and log what changed.
+static void eventsObserve(int i, const bluetti_live_t &L) {
+  static int8_t pConn[BLUETTI_MAX_UNITS] = {0, 0, 0, 0};
+  static int8_t pAc[BLUETTI_MAX_UNITS], pDc[BLUETTI_MAX_UNITS], pLed[BLUETTI_MAX_UNITS];
+  static const char *lm[4] = {"OFF", "COOL", "WARM", "SOS"};
+  bool have = L.connected && L.model[0];  // first poll done, so the states are real
+  char t[40];
+  if (!have) {
+    if (pConn[i]) ui_event(i, "disconnected", "");
+    pConn[i] = 0;
+    return;
+  }
+  if (!pConn[i]) {  // just connected: note the starting state, nothing "changed"
+    pConn[i] = 1;
+    pAc[i] = L.acOn;
+    pDc[i] = L.dcOn;
+    pLed[i] = (int8_t)L.ledMode;
+    snprintf(t, sizeof(t), "connected %.10s AC %s DC %s", L.model, L.acOn ? "ON" : "OFF", L.dcOn ? "ON" : "OFF");
+    ui_event(i, t, "");
+    return;
+  }
+  if (pAc[i] != (int8_t)L.acOn) {
+    pAc[i] = L.acOn;
+    snprintf(t, sizeof(t), "AC is %s", L.acOn ? "ON" : "OFF");
+    ui_event(i, t, evOurs(i, 0) ? "" : "station");
+  }
+  if (pDc[i] != (int8_t)L.dcOn) {
+    pDc[i] = L.dcOn;
+    snprintf(t, sizeof(t), "DC is %s", L.dcOn ? "ON" : "OFF");
+    ui_event(i, t, evOurs(i, 1) ? "" : "station");
+  }
+  if (pLed[i] != (int8_t)L.ledMode) {
+    pLed[i] = (int8_t)L.ledMode;
+    snprintf(t, sizeof(t), "LIGHT is %s", lm[L.ledMode & 3]);
+    ui_event(i, t, evOurs(i, 2) ? "" : "station");
+  }
+}
+
 extern "C" int ui_active_unit(void) { return cur; }
 extern "C" void ui_set_active_unit(int i) {
   if (i >= 0 && i < BLUETTI_MAX_UNITS && bluetti_ble_slot_valid(i)) {
@@ -386,6 +461,7 @@ static bool applyLive() {
     bluetti_live_t L;
     bluetti_ble_get_live(i, &L);
     if (L.present) count++;
+    eventsObserve(i, L);
     if (L.connected) {
       // standby power (per slot) is counted in the totals while AC / DC is on
       int sb = (L.acOn ? bluetti_ble_slot_sb_ac(i) : 0) + (L.dcOn ? bluetti_ble_slot_sb_dc(i) : 0);
@@ -534,6 +610,7 @@ static void onAC(lv_event_t *) {
   units[cur].acOn = nv;
   if (live) {
     bluetti_ble_set_output(cur, 0, nv);
+    ui_event_output(cur, 0, nv, "screen");
     bluetti_sound_ac();
   } else {
     bluetti_sound_error();
@@ -546,6 +623,7 @@ static void onDC(lv_event_t *) {
   units[cur].dcOn = nv;
   if (live) {
     bluetti_ble_set_output(cur, 1, nv);
+    ui_event_output(cur, 1, nv, "screen");
     bluetti_sound_dc();
   } else {
     bluetti_sound_error();
@@ -558,6 +636,7 @@ static void onLED(lv_event_t *) {
   units[cur].ledOn = (m != 0);
   if (liveUnit(cur)) {
     bluetti_ble_set_led_mode(cur, m);
+    ui_event_output(cur, 2, m, "screen");
     bluetti_sound_led();
   } else {
     bluetti_sound_error();
@@ -573,6 +652,7 @@ static void onAcUnit(lv_event_t *e) {
   units[i].acOn = nv;
   if (live) {
     bluetti_ble_set_output(i, 0, nv);
+    ui_event_output(i, 0, nv, "screen");
     bluetti_sound_ac();
   } else {
     bluetti_sound_error();
@@ -586,6 +666,7 @@ static void onDcUnit(lv_event_t *e) {
   units[i].dcOn = nv;
   if (live) {
     bluetti_ble_set_output(i, 1, nv);
+    ui_event_output(i, 1, nv, "screen");
     bluetti_sound_dc();
   } else {
     bluetti_sound_error();
@@ -950,14 +1031,21 @@ static void showOverview() {
 
 // ---- light screen: external Grove-MOSFET light + station built-in LED ----
 static int g_lightLast = 5;  // level restored by ON
+static void extLightEvent() {  // operation history: external light level
+  char t[24];
+  snprintf(t, sizeof(t), "EXT LIGHT %d", bluetti_light_get());
+  ui_event(-1, t, "screen");
+}
 static void onLightOn(lv_event_t *) {
   bluetti_light_set(g_lightLast > 0 ? g_lightLast : 5);
+  extLightEvent();
   showLight();
 }
 static void onLightOff(lv_event_t *) {
   int l = bluetti_light_get();
   if (l > 0) g_lightLast = l;
   bluetti_light_set(0);
+  extLightEvent();
   showLight();
 }
 static void onLightMinus(lv_event_t *) {
@@ -965,6 +1053,7 @@ static void onLightMinus(lv_event_t *) {
   if (l > 0) {
     l--;
     bluetti_light_set(l);
+    extLightEvent();
     if (l > 0) g_lightLast = l;
   }
   showLight();
@@ -974,6 +1063,7 @@ static void onLightPlus(lv_event_t *) {
   if (l < 10) {
     l++;
     bluetti_light_set(l);
+    extLightEvent();
     g_lightLast = l;
   }
   showLight();
@@ -982,7 +1072,10 @@ static void onLedMode(lv_event_t *e) {
   int m = (int)(intptr_t)lv_event_get_user_data(e);
   units[cur].ledMode = m;  // optimistic: highlight the picked mode at once
   units[cur].ledOn = (m != 0);
-  if (liveUnit(cur)) bluetti_ble_set_led_mode(cur, m);
+  if (liveUnit(cur)) {
+    bluetti_ble_set_led_mode(cur, m);
+    ui_event_output(cur, 2, m, "screen");
+  }
   showLight();
 }
 static void showLight() {
@@ -2244,10 +2337,39 @@ static void stepperRow(lv_obj_t *scr, int x, int y, const char *label, int value
   lv_obj_center(lp);
   clk(bp, cb, LV_EVENT_CLICKED, (void *)(intptr_t)step);
 }
+// Register survey (read-only) of this unit -> /sdcard/REGDUMPn.TXT, for
+// collecting the register map of a model that is not supported yet.
+static lv_obj_t *g_dumpLbl = nullptr;
+static void dumpText(char *b, size_t n) {
+  int pct = 0;
+  switch (bluetti_ble_dump_state(&pct)) {
+    case 1: snprintf(b, n, "STOP  %d%%", pct); break;
+    case 2: snprintf(b, n, "DUMP DONE"); break;
+    case 3: snprintf(b, n, "NO SD CARD"); break;
+    case 4: snprintf(b, n, "DUMP STOPPED"); break;
+    default: snprintf(b, n, "REG DUMP"); break;
+  }
+}
+static void dumpTick() {  // ~400 ms: progress shown on the button
+  if (!g_dumpLbl) return;
+  char t[24];
+  dumpText(t, sizeof(t));
+  lv_label_set_text(g_dumpLbl, t);
+}
+static void onDumpBtn(lv_event_t *) {
+  if (bluetti_ble_dump_state(nullptr) == 1) {
+    bluetti_ble_dump_stop();
+  } else if (!g_sdOk || !bluetti_ble_dump_start(g_slotEdit)) {
+    bluetti_sound_error();  // no SD card, or the unit is not connected
+  }
+  showSlot();
+}
 static void showSlot() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_liveSub = showSlot;  // auto-refresh so RELINK status change is visible
+  g_dumpLbl = nullptr;   // re-created below; the old label died with the screen
+  g_screenTick = dumpTick;
   statusBar(scr);
   sidebar(scr, true);
   if (!bluetti_ble_slot_valid(g_slotEdit)) { showDevice(); return; }
@@ -2292,6 +2414,16 @@ static void showSlot() {
   lv_obj_t *fl = lbl(fb, "FORGET", 0xF08080, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(fl);
   clk(fb, onSlotForget, LV_EVENT_CLICKED, nullptr);
+  {
+    lv_obj_t *db = panel(scr, 770, 520, 240, 70, 0x0C141B, C_PANEL_BD);
+    lv_obj_set_style_border_width(db, 2, 0);
+    char dt[24];
+    dumpText(dt, sizeof(dt));
+    g_dumpLbl = lbl(db, dt, C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(g_dumpLbl);
+    clk(db, onDumpBtn, LV_EVENT_CLICKED, nullptr);
+    lbl(scr, "read-only survey -> SD: REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
+  }
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
@@ -2368,6 +2500,27 @@ static void modbusSelfTest() {
 static void cryptoSelfTest() {
   BluettiCrypto c;
   ESP_LOGI(TAG, "crypto init ok (ready=%d)", (int)c.ready());
+}
+
+// Write queued operation-history lines to /sdcard/EVENTS.TXT (UI loop only).
+static void eventsFlush() {
+  if (!g_evQ || uxQueueMessagesWaiting(g_evQ) == 0) return;
+  FILE *f = g_sdOk ? fopen("/sdcard/events.txt", "a") : nullptr;
+  UiEvent e;
+  while (xQueueReceive(g_evQ, &e, 0) == pdTRUE) {
+    char ts[24] = "no clock";
+    struct tm t;
+    if (nowTm(&t)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &t);
+    char line[112];
+    if (e.unit >= 0)
+      snprintf(line, sizeof(line), "%s No.%d %s%s%s%s", ts, e.unit + 1, e.text, e.src[0] ? " (" : "", e.src,
+               e.src[0] ? ")" : "");
+    else
+      snprintf(line, sizeof(line), "%s %s%s%s%s", ts, e.text, e.src[0] ? " (" : "", e.src, e.src[0] ? ")" : "");
+    ESP_LOGI(TAG, "event: %s", line);
+    if (f) fprintf(f, "%s\n", line);
+  }
+  if (f) fclose(f);
 }
 
 // Append one CSV line per connected unit, once a minute, to the SD card.
@@ -2453,6 +2606,7 @@ extern "C" void app_main(void) {
   ESP_LOGI(TAG, "display %ux%u (landscape)", (unsigned)lv_display_get_horizontal_resolution(disp),
            (unsigned)lv_display_get_vertical_resolution(disp));
 
+  g_evQ = xQueueCreate(16, sizeof(UiEvent));  // operation history (EVENTS.TXT)
   bluetti_light_begin();  // external light PWM on Port.A
   bluetti_sound_begin();  // UI beeps on the speaker
   tab5.initialize_battery_monitoring();  // Tab5's own battery (INA226)
@@ -2465,11 +2619,31 @@ extern "C" void app_main(void) {
     g_sdOk = tab5.initialize_sdcard(cfg) && tab5.is_sd_card_available();
     ESP_LOGI(TAG, "SD card %s", g_sdOk ? "mounted" : "not detected");
   }
+  // Why did we (re)boot? Logged to serial and to boot.txt so an unexpected
+  // restart (e.g. while the external light is on) can be diagnosed afterwards.
+  const char *rr = "other";
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: rr = "POWERON (power applied / lost)"; break;
+    case ESP_RST_BROWNOUT: rr = "BROWNOUT (supply voltage dip)"; break;
+    case ESP_RST_PANIC: rr = "PANIC (firmware crash)"; break;
+    case ESP_RST_INT_WDT: rr = "INT_WDT (watchdog)"; break;
+    case ESP_RST_TASK_WDT: rr = "TASK_WDT (watchdog)"; break;
+    case ESP_RST_WDT: rr = "WDT (watchdog)"; break;
+    case ESP_RST_SW: rr = "SW (software restart)"; break;
+    case ESP_RST_EXT: rr = "EXT (reset pin)"; break;
+    case ESP_RST_USB: rr = "USB (reset by USB)"; break;
+    default: break;
+  }
+  int rrNum = (int)esp_reset_reason();
+  ESP_LOGW(TAG, "reset reason: %s (code %d)", rr, rrNum);
   if (g_sdOk) {  // diagnostic: can we actually write to the card?
     errno = 0;
     FILE *tf = fopen("/sdcard/boot.txt", "a");
     if (tf) {
-      fprintf(tf, "boot ok\n");
+      struct tm bt;
+      char bts[24] = "no clock";
+      if (nowTm(&bt)) strftime(bts, sizeof(bts), "%Y-%m-%d %H:%M:%S", &bt);
+      fprintf(tf, "boot %s reason=%s code=%d\n", bts, rr, rrNum);
       fclose(tf);
       ESP_LOGI(TAG, "SD write test OK (/sdcard/boot.txt)");
     } else {
@@ -2521,6 +2695,7 @@ extern "C" void app_main(void) {
     }
     sdLogTick();  // CSV logging to SD, once a minute
     bluetti_backup_tick();  // mirror settings to SD every few minutes
+    eventsFlush();  // operation history -> EVENTS.TXT
     autoDimTick();  // apply time-based night dimming
 
     // apply a clock set from the phone browser (/api/time), in the UI thread

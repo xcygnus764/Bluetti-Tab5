@@ -646,10 +646,9 @@ static void battRefresh() {
   int pct = (int)(bs.charge_percent + 0.5f);
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
-  // "charging" from the INA226 net-current flag can read false during the busy
-  // boot (system draw > USB input). Also consult the charger IC status so the
-  // green CHG state reflects "plugged in", not just instantaneous net current.
-  bool charging = bs.is_charging || t.get_charging_status();
+  // Show CHG only while actually charging. (get_charging_status() reflects the
+  // charge-enable flag, which stays set after unplugging, so it is not used.)
+  bool charging = bs.is_charging;
   char bt[24];
   snprintf(bt, sizeof(bt), "BAT %d%%%s", pct, charging ? " CHG" : "");
   uint32_t col = charging ? C_GREEN : (pct <= 20 ? C_AMBER : C_LIGHT);

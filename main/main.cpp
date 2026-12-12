@@ -705,74 +705,26 @@ static lv_obj_t *resetScreen() {
   return scr;
 }
 
-// ---- boot / wake splash: full-screen overlay on the top layer, auto-removed ----
+// ---- boot / wake splash: full-screen embedded RGB565 image on the top layer ----
+extern const uint8_t splash_bin_start[] asm("_binary_splash_bin_start");
+static lv_image_dsc_t g_splashDsc;
 static lv_obj_t *g_splash = nullptr;
 static uint32_t g_splashUntil = 0;
-static lv_obj_t *splashRect(lv_obj_t *p, int x, int y, int w, int h, uint32_t c) {
-  lv_obj_t *r = lv_obj_create(p);
-  lv_obj_set_pos(r, x, y);
-  lv_obj_set_size(r, w, h);
-  lv_obj_set_style_bg_color(r, lv_color_hex(c), 0);
-  lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(r, 0, 0);
-  lv_obj_set_style_radius(r, 0, 0);
-  lv_obj_set_style_pad_all(r, 0, 0);
-  lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
-  return r;
-}
 static void showSplash() {
   if (g_splash) { lv_obj_delete(g_splash); g_splash = nullptr; }
-  lv_obj_t *ov = lv_obj_create(lv_layer_top());
-  g_splash = ov;
-  lv_obj_set_pos(ov, 0, 0);
-  lv_obj_set_size(ov, 1280, 720);
-  lv_obj_set_style_bg_color(ov, lv_color_hex(0x04070B), 0);
-  lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(ov, 0, 0);
-  lv_obj_set_style_radius(ov, 0, 0);
-  lv_obj_set_style_pad_all(ov, 0, 0);
-  lv_obj_remove_flag(ov, LV_OBJ_FLAG_SCROLLABLE);
-  // cyber grid
-  for (int x = 0; x <= 1280; x += 80) splashRect(ov, x, 0, 1, 720, 0x0B2630);
-  for (int y = 0; y <= 720; y += 80) splashRect(ov, 0, y, 1280, 1, 0x0B2630);
-  // concentric rings (reactor look)
-  int rd[3] = {430, 324, 230};
-  uint32_t rc[3] = {0x0E3A42, 0x14555E, C_CYAN};
-  int rw[3] = {1, 2, 3};
-  for (int i = 0; i < 3; i++) {
-    lv_obj_t *r = lv_obj_create(ov);
-    lv_obj_set_size(r, rd[i], rd[i]);
-    lv_obj_align(r, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_opa(r, 0, 0);
-    lv_obj_set_style_radius(r, rd[i] / 2, 0);
-    lv_obj_set_style_border_color(r, lv_color_hex(rc[i]), 0);
-    lv_obj_set_style_border_width(r, rw[i], 0);
-    lv_obj_set_style_pad_all(r, 0, 0);
-    lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+  if (!g_splashDsc.data) {  // build the descriptor once (same pattern as the QR image)
+    g_splashDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    g_splashDsc.header.w = 1280;
+    g_splashDsc.header.h = 720;
+    g_splashDsc.header.stride = 1280 * 2;
+    g_splashDsc.data = splash_bin_start;
+    g_splashDsc.data_size = (uint32_t)1280 * 720 * 2;
   }
-  // HUD corner brackets (L shapes in each corner)
-  lv_align_t ca[4] = {LV_ALIGN_TOP_LEFT, LV_ALIGN_TOP_RIGHT, LV_ALIGN_BOTTOM_LEFT, LV_ALIGN_BOTTOM_RIGHT};
-  int dx[4] = {24, -24, 24, -24};
-  int dy[4] = {24, 24, -24, -24};
-  for (int c = 0; c < 4; c++) {
-    lv_obj_t *hb = splashRect(ov, 0, 0, 70, 5, C_CYAN);
-    lv_obj_align(hb, ca[c], dx[c], dy[c]);
-    lv_obj_t *vb = splashRect(ov, 0, 0, 5, 70, C_CYAN);
-    lv_obj_align(vb, ca[c], dx[c], dy[c]);
-  }
-  // text block
-  lv_obj_t *t = lbl(ov, "Display Plus", C_CYAN, &lv_font_montserrat_48, 0, 0);
-  lv_obj_align(t, LV_ALIGN_CENTER, 0, -44);
-  lv_obj_t *s = lbl(ov, "for M5Stack Tab5", 0x9FC3CE, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(s, LV_ALIGN_CENTER, 0, 6);
-  lv_obj_t *bar = splashRect(ov, 0, 0, 240, 5, C_CYAN);
-  lv_obj_align(bar, LV_ALIGN_CENTER, 0, 44);
-  lv_obj_set_style_radius(bar, 2, 0);
-  lv_obj_t *pb = lbl(ov, "Produced by Nonchan", C_DIM, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(pb, LV_ALIGN_CENTER, 0, 86);
-  lv_obj_t *ver = lbl(ov, FW_VERSION, C_CYAN, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(ver, LV_ALIGN_BOTTOM_MID, 0, -36);
-  g_splashUntil = lv_tick_get() + 2200;  // ~2.2 s
+  lv_obj_t *img = lv_image_create(lv_layer_top());
+  g_splash = img;
+  lv_image_set_src(img, &g_splashDsc);
+  lv_obj_set_pos(img, 0, 0);
+  g_splashUntil = lv_tick_get() + 2500;  // ~2.5 s
 }
 static void splashTick() {  // non-blocking removal, called from the UI loop
   if (g_splash && (int32_t)(lv_tick_get() - g_splashUntil) >= 0) {

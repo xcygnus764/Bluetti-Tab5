@@ -11,6 +11,7 @@ idf_component_register(
         "bluetti_web.cpp"
         "bluetti_sound.cpp"
         "bluetti_backup.cpp"
+    EMBED_FILES "splash.bin"   # 1280x720 RGB565 boot/wake splash image
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.
     # esp_hw_support: esp_fill_random().

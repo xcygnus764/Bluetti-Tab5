@@ -2084,7 +2084,9 @@ static void showStats() {
 
 // ---- device setup: registered slots (left) + nearby devices (right) ----
 static int g_slotEdit = 0;
+static int g_capEntry = 0;  // Wh value being typed on the capacity keypad
 static void showSlot();
+static void showCapPad();
 static void onSlotOpen(lv_event_t *e) {
   g_slotEdit = (int)(intptr_t)lv_event_get_user_data(e);
   showSlot();
@@ -2179,18 +2181,26 @@ static void onReconnect(lv_event_t *) {
   bluetti_ble_disconnect(g_slotEdit);
   showSlot();
 }
-static void onCapDelta(lv_event_t *e) {
-  int delta = (int)(intptr_t)lv_event_get_user_data(e);
-  int cur = bluetti_ble_slot_cap_wh(g_slotEdit);
-  if (cur == 0) {  // currently AUTO: start the manual override from the model default
-    char nm[24];
-    bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
-    cur = capFor(nm);
-  }
-  int c = cur + delta;
-  if (c < 0) c = 0;  // step below the floor -> back to 0 = AUTO
-  bluetti_ble_slot_set_cap_wh(g_slotEdit, c);
-  energyResyncCap(g_slotEdit);  // re-sync the remaining meter to the new capacity
+static void onCapOpen(lv_event_t *) {  // open the 0-9 keypad, pre-filled with the current value
+  g_capEntry = bluetti_ble_slot_cap_wh(g_slotEdit);
+  showCapPad();
+}
+static void onCapDigit(lv_event_t *e) {
+  int d = (int)(intptr_t)lv_event_get_user_data(e);
+  if (g_capEntry < 10000) g_capEntry = g_capEntry * 10 + d;  // cap at 5 digits (<=99999)
+  showCapPad();
+}
+static void onCapBack(lv_event_t *) {  // delete the last digit
+  g_capEntry /= 10;
+  showCapPad();
+}
+static void onCapClear(lv_event_t *) {
+  g_capEntry = 0;
+  showCapPad();
+}
+static void onCapDone(lv_event_t *) {  // save the typed value and return to the unit screen
+  bluetti_ble_slot_set_cap_wh(g_slotEdit, g_capEntry);
+  energyResyncCap(g_slotEdit);
   showSlot();
 }
 static void onCapAuto(lv_event_t *) {  // clear to 0 = AUTO (re-detect from model)
@@ -2198,6 +2208,7 @@ static void onCapAuto(lv_event_t *) {  // clear to 0 = AUTO (re-detect from mode
   energyResyncCap(g_slotEdit);
   showSlot();
 }
+static void onCapCancel(lv_event_t *) { showSlot(); }  // leave the keypad without saving
 static void onSbAcDelta(lv_event_t *e) {
   int a = bluetti_ble_slot_sb_ac(g_slotEdit) + (int)(intptr_t)lv_event_get_user_data(e);
   bluetti_ble_slot_set_standby(g_slotEdit, a, bluetti_ble_slot_sb_dc(g_slotEdit));
@@ -2248,11 +2259,21 @@ static void showSlot() {
 
   int capDef = capFor(nm);  // effective default from the central model table
   int cap = bluetti_ble_slot_cap_wh(g_slotEdit);
-  stepperRow(scr, 250, 130, cap == 0 ? "RATED CAPACITY (AUTO = model default)" : "RATED CAPACITY",
-             cap == 0 ? capDef : cap, "Wh", 100, onCapDelta);
+  lbl(scr, cap == 0 ? "RATED CAPACITY (AUTO = model default)" : "RATED CAPACITY", C_DIM,
+      &lv_font_montserrat_28, 250, 126);
+  // tappable value field -> opens the 0-9 keypad
+  {
+    lv_obj_t *cp = panel(scr, 250, 158, 400, 80, C_TILE, C_CYAN);
+    lv_obj_set_style_border_width(cp, 2, 0);
+    char cv[24];
+    snprintf(cv, sizeof(cv), "%d Wh  >", cap == 0 ? capDef : cap);
+    lv_obj_t *cl = lbl(cp, cv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(cl);
+    clk(cp, onCapOpen, LV_EVENT_CLICKED, nullptr);
+  }
   // AUTO button: clear the override back to 0 so the capacity re-detects from model
   {
-    lv_obj_t *ab = panel(scr, 770, 158, 150, 80, 0x0C141B, C_GRAY);
+    lv_obj_t *ab = panel(scr, 670, 158, 150, 80, 0x0C141B, C_GRAY);
     lv_obj_set_style_border_width(ab, 2, 0);
     lv_obj_t *al = lbl(ab, "AUTO", cap == 0 ? C_DIM : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(al);
@@ -2275,6 +2296,66 @@ static void showSlot() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onSlotBack, LV_EVENT_CLICKED, nullptr);
+}
+
+// 0-9 keypad for entering the rated capacity by hand
+static void showCapPad() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  char nm[24];
+  bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
+  char title[48];
+  snprintf(title, sizeof(title), "Unit %d  -  RATED CAPACITY", g_slotEdit + 1);
+  lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  // entry display
+  lv_obj_t *disp = panel(scr, 250, 150, 420, 110, C_TILE, C_CYAN);
+  lv_obj_set_style_border_width(disp, 2, 0);
+  char ev[24];
+  snprintf(ev, sizeof(ev), "%d Wh", g_capEntry);
+  lv_obj_t *el = lbl(disp, ev, C_LIGHT, &lv_font_montserrat_48, 0, 0);
+  lv_obj_center(el);
+  char hint[48];
+  snprintf(hint, sizeof(hint), "model default: %d Wh", capFor(nm));
+  lbl(scr, hint, C_DIM, &lv_font_montserrat_28, 250, 280);
+
+  // keypad: 1-9, then CLR / 0 / DEL
+  static const char *keys[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "DEL"};
+  for (int i = 0; i < 12; i++) {
+    int x = 720 + (i % 3) * 160;
+    int y = 130 + (i / 3) * 120;
+    lv_obj_t *k = panel(scr, x, y, 140, 100, 0x0C141B, C_SKY);
+    lv_obj_set_style_border_width(k, 2, 0);
+    lv_obj_t *kl = lbl(k, keys[i], C_LIGHT, &lv_font_montserrat_48, 0, 0);
+    lv_obj_center(kl);
+    if (i < 9)
+      clk(k, onCapDigit, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
+    else if (i == 9)
+      clk(k, onCapClear, LV_EVENT_CLICKED, nullptr);
+    else if (i == 10)
+      clk(k, onCapDigit, LV_EVENT_CLICKED, (void *)(intptr_t)0);
+    else
+      clk(k, onCapBack, LV_EVENT_CLICKED, nullptr);
+  }
+
+  lv_obj_t *dn = panel(scr, 250, 400, 420, 80, 0x0C241B, C_GREEN);
+  lv_obj_set_style_border_width(dn, 2, 0);
+  lv_obj_t *dl = lbl(dn, "DONE", C_GREEN, &lv_font_montserrat_48, 0, 0);
+  lv_obj_center(dl);
+  clk(dn, onCapDone, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *au = panel(scr, 250, 500, 200, 80, 0x0C141B, C_GRAY);
+  lv_obj_set_style_border_width(au, 2, 0);
+  lv_obj_t *aul = lbl(au, "AUTO", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(aul);
+  clk(au, onCapAuto, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *bk = panel(scr, 470, 500, 200, 80, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bkl = lbl(bk, "CANCEL", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bkl);
+  clk(bk, onCapCancel, LV_EVENT_CLICKED, nullptr);
 }
 
 static void modbusSelfTest() {

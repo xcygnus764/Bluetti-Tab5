@@ -70,6 +70,16 @@ idf.py -p COMxx flash monitor
 - デコンパイルした BLUETTI アプリのソースはコミットしていません（レジスタ番号・意味のみ参照）。
 - 本体画面のラベルは英語です（LVGL の CJK フォント未搭載のため）。Web ページは日本語です。
 
+<a name="donate"></a>
+
+## 寄付・サポート
+
+このプロジェクトが役に立った方からの寄付を受け付けています（任意です）。日本国内の方は PayPay で送れます。
+
+- PayPay アプリで「送る」→ 送金先の検索で PayPay ID **`xcygnus7641`** を入力して送金してください。
+
+使っていただくだけでも大歓迎です。開発の継続の励みになります。
+
 ## クレジット
 
 - 通信と暗号化の処理は [nicpottier/bluetti-esp32-controller](https://github.com/nicpottier/bluetti-esp32-controller)（MIT License）を移植した CoreS3 版からの移植です。

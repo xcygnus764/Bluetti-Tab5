@@ -10,6 +10,7 @@
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
+#include "esp_timer.h"
 #include "nvs.h"
 
 // defined in main.cpp — hand the synced UTC epoch to the UI thread to set RTC
@@ -27,18 +28,38 @@ static wifi_ap_record_t s_aps[20];
 static volatile int s_ap_n = 0;
 static volatile bool s_scanning = false;
 
+// Reconnect driver: keep retrying forever with escalating backoff so that a
+// long Wi-Fi outage (router reboot, hotspot off for hours) recovers on its own.
+// Credentials live in NVS and are never dropped — the old code just gave up
+// after 5 immediate retries and never tried again.
+static esp_timer_handle_t s_reco_timer = nullptr;
+static void reco_cb(void *) {
+  if (s_state == BW_CONNECTING || s_state == BW_FAILED) esp_wifi_connect();
+}
+static void schedule_reconnect(int ms) {
+  if (!s_reco_timer) {
+    esp_timer_create_args_t a = {};
+    a.callback = reco_cb;
+    a.name = "wifi_reco";
+    if (esp_timer_create(&a, &s_reco_timer) != ESP_OK) {
+      esp_wifi_connect();  // fall back to an immediate attempt
+      return;
+    }
+  }
+  esp_timer_stop(s_reco_timer);
+  esp_timer_start_once(s_reco_timer, (uint64_t)ms * 1000);
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT) {
     if (id == WIFI_EVENT_STA_DISCONNECTED) {
       snprintf(s_ip, sizeof(s_ip), "0.0.0.0");
       if (s_state == BW_CONNECTING || s_state == BW_CONNECTED) {
-        if (s_retry < 5) {
-          s_retry++;
-          esp_wifi_connect();
-          s_state = BW_CONNECTING;
-        } else {
-          s_state = BW_FAILED;
-        }
+        s_state = BW_CONNECTING;
+        // Escalating backoff, then retry indefinitely (never give up).
+        int delay_ms = (s_retry < 5) ? 1000 : (s_retry < 10) ? 5000 : 30000;
+        if (s_retry < 1000000) s_retry++;
+        schedule_reconnect(delay_ms);
       }
     } else if (id == WIFI_EVENT_SCAN_DONE) {
       uint16_t n = 20;
@@ -92,6 +113,7 @@ static void do_connect(const char *ssid, const char *pass) {
   cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
   s_retry = 0;
+  if (s_reco_timer) esp_timer_stop(s_reco_timer);  // cancel any pending retry
   s_state = BW_CONNECTING;
   if (esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK) {
     s_state = BW_FAILED;
@@ -174,8 +196,9 @@ void bluetti_wifi_forget(void) {
     nvs_commit(h);
     nvs_close(h);
   }
+  s_state = BW_IDLE;  // set before disconnect so the retry driver stays idle
+  if (s_reco_timer) esp_timer_stop(s_reco_timer);
   if (s_avail) esp_wifi_disconnect();
-  s_state = BW_IDLE;
   s_ssid[0] = 0;
   snprintf(s_ip, sizeof(s_ip), "0.0.0.0");
 }

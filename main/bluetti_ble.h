@@ -64,6 +64,9 @@ bool bluetti_ble_slot_valid(int slot);
 bool bluetti_ble_slot_name(int slot, char *name, int n);
 // per-slot settings, persisted in flash
 int bluetti_ble_slot_cap_wh(int slot);            // rated capacity Wh (0 = model default)
+int bluetti_ble_slot_exp_wh(int slot);            // expansion-battery capacity Wh (0 = none)
+void bluetti_ble_slot_set_exp_wh(int slot, int wh);
+int bluetti_ble_conn_log(char *out, int maxn);    // copy the latest BLE connection log (web /connlog)
 void bluetti_ble_slot_set_cap_wh(int slot, int wh);
 int bluetti_ble_slot_sb_ac(int slot);             // AC standby watts
 int bluetti_ble_slot_sb_dc(int slot);             // DC standby watts

@@ -1,6 +1,7 @@
 // BLE client — see bluetti_ble.h.
 //
-// Scans continuously; every BLUETTI found (service FF00 or AORA/BLUETTI name)
+// Scans continuously; every BLUETTI found (service FF00, or a BLUETTI model
+// name: AORA/BLUETTI/Elite/Apex, or AC/EB/EP/PR + digits e.g. AC60, EB3A)
 // that isn't already connected is given a free Link slot and connected. Per
 // link: exchange MTU, discover FF00/FF01(notify)/FF02(write), subscribe, run
 // the bluetti_crypto V2 handshake, then a poll task reads Modbus registers
@@ -9,6 +10,9 @@
 
 #include <cstring>
 #include <cstdio>
+#include <cctype>
+#include <cstdarg>
+#include "esp_timer.h"
 #include <string>
 
 #include "esp_log.h"
@@ -41,6 +45,47 @@ static const ble_uuid16_t UUID_NOTIFY = BLE_UUID16_INIT(0xFF01);
 static const ble_uuid16_t UUID_WRITE = BLE_UUID16_INIT(0xFF02);
 static const ble_uuid16_t UUID_CCCD = BLE_UUID16_INIT(0x2902);
 
+// ---- in-RAM connection log, served by the web page (no SD writes from the BLE task) ----
+static char s_clog[4096];
+static size_t s_clen = 0;
+static SemaphoreHandle_t s_clog_mtx = nullptr;
+static void conn_log(const char *fmt, ...) {
+  if (!s_clog_mtx) return;
+  char line[200];
+  uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
+  int p = snprintf(line, sizeof line, "%u.%03u  ", (unsigned)(ms / 1000), (unsigned)(ms % 1000));
+  if (p < 0 || p >= (int)sizeof(line)) p = 0;
+  va_list ap;
+  va_start(ap, fmt);
+  int q = vsnprintf(line + p, sizeof(line) - p - 2, fmt, ap);
+  va_end(ap);
+  if (q < 0) return;
+  p += q;
+  if (p > (int)sizeof(line) - 2) p = sizeof(line) - 2;
+  line[p++] = '\n';
+  line[p] = 0;
+  xSemaphoreTake(s_clog_mtx, portMAX_DELAY);
+  if (s_clen + (size_t)p >= sizeof s_clog) {  // full: keep the most recent half (recent attempts survive)
+    size_t keep = sizeof(s_clog) / 2;
+    if (s_clen > keep) { memmove(s_clog, s_clog + (s_clen - keep), keep); s_clen = keep; }
+    else s_clen = 0;
+    s_clog[s_clen] = 0;
+  }
+  if (s_clen + (size_t)p < sizeof s_clog) { memcpy(s_clog + s_clen, line, p); s_clen += p; s_clog[s_clen] = 0; }
+  xSemaphoreGive(s_clog_mtx);
+}
+int bluetti_ble_conn_log(char *out, int maxn) {
+  if (!out || maxn <= 0) return 0;
+  if (!s_clog_mtx) { out[0] = 0; return 0; }
+  xSemaphoreTake(s_clog_mtx, portMAX_DELAY);
+  int n = (int)s_clen;
+  if (n > maxn - 1) n = maxn - 1;
+  memcpy(out, s_clog, n);
+  out[n] = 0;
+  xSemaphoreGive(s_clog_mtx);
+  return n;
+}
+
 static const uint16_t REG_LED = 2007, REG_AC = 2011, REG_DC = 2012;
 
 struct Frame {
@@ -60,6 +105,11 @@ struct Link {
   BluettiCrypto *crypto;
   SemaphoreHandle_t crypto_lock;
   bool handshake_done, session_has_data;
+  bool encrypted;       // true = V2 crypto session; false = V1 plaintext Modbus
+  bool plain_tried;     // V1 plaintext probe already attempted this connection
+  int64_t sub_us;       // esp_timer time at subscribe, 0 = not subscribed yet
+  uint16_t rawlen;      // bytes buffered in rawbuf (V1 plaintext reassembly)
+  uint8_t rawbuf[320];
   QueueHandle_t resp_q;
   QueueHandle_t cmd_q;
   SemaphoreHandle_t live_lock;
@@ -81,6 +131,7 @@ struct Slot {
   char name[24];   // cleaned model name
   int capWh;       // rated capacity, 0 = default by model
   int sbAC, sbDC;  // standby watts while AC / DC is on
+  int expWh;       // expansion-battery capacity Wh (0 = none); kept LAST for NVS back-compat
 };
 static Slot slots[BLUETTI_MAX_UNITS];
 
@@ -127,11 +178,17 @@ static void load_slots(void) {
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) slots[i].valid = false;
   nvs_handle_t h;
   if (nvs_open("btslots", NVS_READONLY, &h) != ESP_OK) return;
+  const size_t OLD = sizeof(Slot) - sizeof(int);  // layout from before expWh was appended
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     char k[8];
     snprintf(k, sizeof(k), "s%d", i);
+    Slot tmp;
+    memset(&tmp, 0, sizeof(tmp));  // an old-format blob lacks expWh -> leaves it 0
     size_t sz = sizeof(Slot);
-    if (nvs_get_blob(h, k, &slots[i], &sz) != ESP_OK || sz != sizeof(Slot)) slots[i].valid = false;
+    if (nvs_get_blob(h, k, &tmp, &sz) == ESP_OK && (sz == sizeof(Slot) || sz == OLD))
+      slots[i] = tmp;
+    else
+      slots[i].valid = false;
   }
   nvs_close(h);
 }
@@ -261,6 +318,10 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   lk.notify_h = lk.write_h = lk.cccd_h = lk.svc_start = lk.svc_end = 0;
   lk.handshake_done = false;
   lk.session_has_data = false;
+  lk.encrypted = true;
+  lk.plain_tried = false;
+  lk.sub_us = 0;
+  lk.rawlen = 0;
   xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
   lk.crypto->reset();
   xSemaphoreGive(lk.crypto_lock);
@@ -275,6 +336,7 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   ble_addr_t a = *addr;
   const uint8_t *m = a.val;
   ESP_LOGI(T, "slot %d: connecting %02x:%02x:%02x:%02x:%02x:%02x", i, m[5], m[4], m[3], m[2], m[1], m[0]);
+  conn_log("==== connect: slot %d [%s]  %02x:%02x:%02x:%02x:%02x:%02x", i, slots[i].name, m[5], m[4], m[3], m[2], m[1], m[0]);
   int rc = ble_gap_connect(s_own_addr_type, &a, 30000, NULL, conn_gap_event, &lk);
   if (rc != 0) {
     ESP_LOGE(T, "connect start failed rc=%d", rc);
@@ -310,6 +372,27 @@ static void maybe_scan(void) {
   if (!s_scanning && !s_connecting) start_scan();
 }
 
+static bool starts_ci(const char *s, const char *p) {
+  for (; *p; s++, p++)
+    if (std::tolower((unsigned char)*s) != std::tolower((unsigned char)*p)) return false;
+  return true;
+}
+
+// Recognize a BLUETTI power station by its advertised name. BLUETTI names are a
+// model code followed by a numeric serial (e.g. AC60xxxxxxxx, AC180xxxx, EB3Axxxx,
+// EP500xxxx, PR30xxxx), plus the AORA series and the Elite / Apex lines.
+static bool looks_like_bluetti(const char *n) {
+  if (!n || !n[0]) return false;
+  if (std::strstr(n, "AORA") || std::strstr(n, "BLUETTI")) return true;
+  if (starts_ci(n, "ELITE") || starts_ci(n, "APEX")) return true;
+  static const char *pfx[] = {"AC", "EB", "EP", "PR"};
+  for (const char *p : pfx) {
+    size_t l = std::strlen(p);
+    if (starts_ci(n, p) && std::isdigit((unsigned char)n[l])) return true;  // e.g. AC60, EB3A
+  }
+  return false;
+}
+
 // True if the advert is a BLUETTI; if so, copies its advertised name into out.
 static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn) {
   if (out && outn > 0) out[0] = 0;
@@ -323,7 +406,11 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
   bool is = false;
   for (int i = 0; i < f.num_uuids16; i++)
     if (f.uuids16[i].value == 0xFF00) is = true;
-  if (!is && n[0] && (strstr(n, "AORA") || strstr(n, "BLUETTI"))) is = true;
+  if (!is && looks_like_bluetti(n)) is = true;
+  // Manufacturer data company ID 0x424C ("BL") — every BLUETTI advertises it.
+  if (!is && n[0] && f.mfg_data && f.mfg_data_len >= 2 &&
+      f.mfg_data[0] == 0x4C && f.mfg_data[1] == 0x42)
+    is = true;
   if (is && out && outn > 0) snprintf(out, outn, "%s", n);
   return is;
 }
@@ -331,6 +418,9 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
 // ---- per-link GATT discovery ----
 static int on_subscribed(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
   ESP_LOGI(T, "[conn %u] subscribed (status=%d) — waiting for challenge", conn, err->status);
+  conn_log("subscribed (status=%d) — waiting for crypto challenge", err->status);
+  Link *lk = (Link *)arg;
+  if (lk) lk->sub_us = esp_timer_get_time();
   return 0;
 }
 static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
@@ -344,6 +434,7 @@ static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_
       ble_gattc_write_flat(conn, lk->cccd_h, v, sizeof(v), on_subscribed, lk);
     } else {
       ESP_LOGE(T, "[conn %u] no CCCD on FF01", conn);
+      conn_log("ERROR: no CCCD (0x2902) on FF01 — cannot subscribe");
     }
   }
   return 0;
@@ -357,9 +448,11 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct 
   if (err->status == BLE_HS_EDONE) {
     if (lk->notify_h && lk->write_h) {
       uint16_t dend = (lk->write_h > lk->notify_h) ? (lk->write_h - 1) : lk->svc_end;
+      conn_log("FF01(notify)+FF02(write) found — reading descriptors");
       ble_gattc_disc_all_dscs(conn, lk->notify_h, dend, on_dsc, lk);
     } else {
       ESP_LOGE(T, "[conn %u] FF01/FF02 not found", conn);
+      conn_log("ERROR: FF01/FF02 characteristics not found (notify=%u write=%u) — AC60 may use different UUIDs", lk->notify_h, lk->write_h);
     }
   }
   return 0;
@@ -371,20 +464,46 @@ static int on_svc(uint16_t conn, const struct ble_gatt_error *err, const struct 
     lk->svc_end = svc->end_handle;
   }
   if (err->status == BLE_HS_EDONE) {
-    if (lk->svc_end) ble_gattc_disc_all_chrs(conn, lk->svc_start ? lk->svc_start : 1, lk->svc_end, on_chr, lk);
-    else ESP_LOGE(T, "[conn %u] service FF00 not found", conn);
+    if (lk->svc_end) {
+      conn_log("service FF00 found (handles %u-%u) — discovering characteristics", lk->svc_start, lk->svc_end);
+      ble_gattc_disc_all_chrs(conn, lk->svc_start ? lk->svc_start : 1, lk->svc_end, on_chr, lk);
+    } else {
+      ESP_LOGE(T, "[conn %u] service FF00 not found", conn);
+      conn_log("ERROR: service FF00 not found on this device");
+    }
   }
   return 0;
 }
 static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu, void *arg) {
   Link *lk = (Link *)arg;
   ESP_LOGI(T, "[conn %u] MTU=%u — discovering services", conn, mtu);
+  conn_log("MTU=%u — discovering services", mtu);
   ble_gattc_disc_svc_by_uuid(conn, &UUID_SVC.u, on_svc, lk);
   return 0;
 }
 
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
+  if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
+    if ((size_t)lk.rawlen + len > sizeof(lk.rawbuf)) lk.rawlen = 0;  // overflow: resync
+    memcpy(lk.rawbuf + lk.rawlen, data, len);
+    lk.rawlen += len;
+    while (lk.rawlen >= 1 && lk.rawbuf[0] != 0x01)  // drop stray bytes before a frame start
+      memmove(lk.rawbuf, lk.rawbuf + 1, --lk.rawlen);
+    for (;;) {
+      if (lk.rawlen < 3) break;
+      size_t expected = (lk.rawbuf[1] & 0x80) ? 5 : (size_t)3 + lk.rawbuf[2] + 2;
+      if (lk.rawlen < expected) break;
+      Frame f;
+      f.len = expected < sizeof(f.data) ? expected : sizeof(f.data);
+      memcpy(f.data, lk.rawbuf, f.len);
+      lk.session_has_data = true;
+      xQueueSend(lk.resp_q, &f, 0);
+      memmove(lk.rawbuf, lk.rawbuf + expected, lk.rawlen - expected);
+      lk.rawlen -= expected;
+    }
+    return;
+  }
   Bytes out;
   xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
   BluettiCrypto::Result r = lk.crypto->feed(data, len, out);
@@ -395,6 +514,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       break;
     case BluettiCrypto::Result::Ready:
       ESP_LOGI(T, "[conn %u] handshake complete", lk.conn);
+      conn_log("crypto handshake complete — session secured, polling");
       lk.handshake_done = true;
       set_live(lk, true, false);
       break;
@@ -420,11 +540,17 @@ static uint32_t s_resp_ms = 3000;  // reply timeout; the register survey shorten
 static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
   Frame junk;
   while (xQueueReceive(lk.resp_q, &junk, 0) == pdTRUE) {}
-  xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
-  lk.crypto->clearBuffer();
-  Bytes enc = lk.crypto->encrypt(req);
-  xSemaphoreGive(lk.crypto_lock);
-  if (write_chr(lk, enc.data(), enc.size()) != 0) return false;
+  Bytes tx;
+  if (lk.encrypted) {
+    xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
+    lk.crypto->clearBuffer();
+    tx = lk.crypto->encrypt(req);
+    xSemaphoreGive(lk.crypto_lock);
+  } else {
+    lk.rawlen = 0;  // drop any stale partial frame before a new request
+    tx = req;
+  }
+  if (write_chr(lk, tx.data(), tx.size()) != 0) return false;
 
   TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(s_resp_ms);
   for (;;) {
@@ -486,6 +612,10 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   }
   if (okD) {
     int traw = bluetti::u16(d, 6005, 6007);
+    if (traw < 1 || traw > 120) {  // AORA30mini (and others) report temp at 6305, not 6007
+      Bytes t;
+      if (read_regs(lk, 6300, 6, t)) traw = bluetti::u16(t, 6300, 6305);
+    }
     lk.live.tempC = (traw >= 1 && traw <= 120) ? traw - 41 : -100;
   }
   int soc = lk.live.soc, ai = lk.live.acIn, ao = lk.live.acOut;
@@ -581,6 +711,28 @@ int bluetti_ble_dump_state(int *pct) {
   return s_dump_state;
 }
 
+// A crypto challenge never arrived: the unit may be an older V1 (plaintext
+// Modbus) model such as AC60/AC70/EB3A. Switch to plaintext and probe once; a
+// structurally valid reply (register data or a Modbus exception) proves the
+// channel is unencrypted, after which polling runs without crypto.
+static bool try_plain_v1(Link &lk) {
+  lk.plain_tried = true;
+  lk.encrypted = false;
+  lk.rawlen = 0;
+  conn_log("no crypto challenge in 3s — trying V1 plaintext Modbus read");
+  Bytes frame;
+  if (transact(lk, bluetti::buildRead(100, 1), frame)) {
+    lk.handshake_done = true;
+    set_live(lk, true, false);
+    conn_log("V1 plaintext reply (%u bytes) — unencrypted session open, polling", (unsigned)frame.size());
+    return true;
+  }
+  lk.encrypted = true;  // no answer: revert so a late V2 challenge can still land
+  lk.rawlen = 0;
+  conn_log("no V1 plaintext reply — reverting to V2 handshake wait");
+  return false;
+}
+
 static void poll_task(void *arg) {
   ESP_LOGI(T, "poll task started");
   TickType_t pack_at[BLUETTI_MAX_UNITS] = {0};
@@ -592,10 +744,17 @@ static void poll_task(void *arg) {
     }
     bool any = false;
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-      if (L[i].in_use && L[i].handshake_done && L[i].conn != BLE_HS_CONN_HANDLE_NONE) {
-        poll_one(L[i], pack_at[i]);
-        any = true;
+      Link &lk = L[i];
+      if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE) continue;
+      if (!lk.handshake_done) {
+        // No V2 challenge after 3s? Try an unencrypted (V1) Modbus read once.
+        if (lk.encrypted && !lk.plain_tried && lk.sub_us != 0 &&
+            esp_timer_get_time() - lk.sub_us > 3000000)
+          try_plain_v1(lk);
+        continue;
       }
+      poll_one(lk, pack_at[i]);
+      any = true;
     }
     // wake early when a control command is queued (AC/DC/LED), else poll on cadence
     if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 5000 : 500));
@@ -613,9 +772,11 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
         lk->conn = event->connect.conn_handle;
         set_live(*lk, false, true);
         ESP_LOGI(T, "[conn %u] connected — exchanging MTU", lk->conn);
+        conn_log("connected — exchanging MTU");
         ble_gattc_exchange_mtu(lk->conn, on_mtu, lk);
       } else {
         ESP_LOGW(T, "connect failed status=%d", event->connect.status);
+        conn_log("ERROR: GAP connect failed (status=%d)", event->connect.status);
         free_link(*lk);
       }
       maybe_scan();
@@ -624,6 +785,8 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
       Link *dl = link_for_conn(event->disconnect.conn.conn_handle);
       if (dl) {
         ESP_LOGW(T, "[conn %u] disconnected (reason=%d)", dl->conn, event->disconnect.reason);
+        conn_log("DISCONNECTED (reason=0x%02x=%d)%s", event->disconnect.reason, event->disconnect.reason,
+                 dl->handshake_done ? "" : " — before handshake completed");
         free_link(*dl);
       }
       maybe_scan();
@@ -709,6 +872,7 @@ int bluetti_ble_register_nearby(int i) {
   slots[s].type = nearby[i].type;
   model_of(nearby[i].name, slots[s].name, sizeof(slots[s].name));
   slots[s].capWh = 0;
+  slots[s].expWh = 0;
   slots[s].sbAC = 10;
   slots[s].sbDC = 5;
   save_slots();
@@ -747,6 +911,15 @@ void bluetti_ble_slot_set_cap_wh(int slot, int wh) {
   slots[slot].capWh = wh;
   save_slots();
 }
+int bluetti_ble_slot_exp_wh(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid) ? slots[slot].expWh : 0;
+}
+void bluetti_ble_slot_set_exp_wh(int slot, int wh) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS || !slots[slot].valid) return;
+  if (wh < 0) wh = 0;
+  slots[slot].expWh = wh;
+  save_slots();
+}
 int bluetti_ble_slot_sb_ac(int slot) {
   return (slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid) ? slots[slot].sbAC : 0;
 }
@@ -761,6 +934,7 @@ void bluetti_ble_slot_set_standby(int slot, int ac, int dc) {
 }
 
 void bluetti_ble_start(void) {
+  if (!s_clog_mtx) s_clog_mtx = xSemaphoreCreateMutex();
   esp_log_level_set("NimBLE", ESP_LOG_WARN);
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     L[i].in_use = false;

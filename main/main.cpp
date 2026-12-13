@@ -118,8 +118,20 @@ static int capFor(const char *model) {
   if (strstr(model, "AORA300") || strstr(model, "ELITE")) return 3014;  // 3014.4 Wh
   if (strstr(model, "AC500")) return 5120;
   if (strstr(model, "AC180")) return 1152;
+  if (strstr(model, "AORA30")) return 288;    // AORA 30 mini: 288 Wh (after AORA300)
   if (strstr(model, "AORA10")) return 128;    // AORA 10: 128 Wh
+  if (strstr(model, "AC60")) return 403;      // AC60 / AC60P: 403.2 Wh
   return 0;
+}
+
+// Effective capacity used for all remaining-Wh / time estimates:
+// main (manual override, else model default) + expansion battery (0 = none).
+static int effCap(int slot, const char *model) {
+  int c = bluetti_ble_slot_cap_wh(slot);
+  if (c == 0) c = capFor(model);  // 0 = AUTO
+  int ex = bluetti_ble_slot_exp_wh(slot);
+  if (ex > 0) c += ex;
+  return c;
 }
 
 // ---- per-unit energy integration (real hourly Wh, session total, remaining) ----
@@ -285,8 +297,7 @@ static void energyResyncCap(int i) {
   if (i < 0 || i >= BLUETTI_MAX_UNITS || !en[i].init) return;
   bluetti_live_t L;
   bluetti_ble_get_live(i, &L);
-  int cap = bluetti_ble_slot_cap_wh(i);
-  if (cap == 0) cap = capFor(L.model);  // 0 = AUTO: use the model default
+  int cap = effCap(i, L.model);  // main + expansion battery
   if (cap > 0) {  // restart the remaining meter from the station's % (like CoreS3 on a cap edit)
     int s = L.soc < 0 ? 0 : (L.soc > 100 ? 100 : L.soc);
     en[i].remWh = cap * s / 100.0f;
@@ -494,8 +505,7 @@ static bool applyLive() {
     u.packI = L.packI;
     u.leftMin = L.minEmpty;
     u.fullMin = L.minFull;
-    int cap = bluetti_ble_slot_cap_wh(i);  // user override, else model default
-    if (cap == 0) cap = capFor(L.model);
+    int cap = effCap(i, L.model);  // main (override/default) + expansion battery
     if (L.connected) {
       energyStep(i, L, cap);
       double hi = 0, ho = 0;
@@ -898,8 +908,7 @@ static void showDashboard() {
   // time to full / empty — CoreS3 style: one figure, station estimate or our own
   bluetti_live_t Lc;
   bluetti_ble_get_live(cur, &Lc);
-  int capc = bluetti_ble_slot_cap_wh(cur);
-  if (capc == 0) capc = capFor(Lc.model);
+  int capc = effCap(cur, Lc.model);  // main + expansion battery
   TimeEst te = timeEstimate(cur, Lc, capc);
   char lf[40];
   uint32_t tcol = 0xEAFFF8;
@@ -2239,6 +2248,7 @@ static void showStats() {
 // ---- device setup: registered slots (left) + nearby devices (right) ----
 static int g_slotEdit = 0;
 static int g_capEntry = 0;  // Wh value being typed on the capacity keypad
+static int g_capEditExp = 0;  // 0 = editing main rated capacity, 1 = editing expansion battery
 static void showSlot();
 static void showCapPad();
 static void onSlotOpen(lv_event_t *e) {
@@ -2344,8 +2354,14 @@ static void onReconnect(lv_event_t *) {
   bluetti_ble_disconnect(g_slotEdit);
   showSlot();
 }
-static void onCapOpen(lv_event_t *) {  // open the 0-9 keypad, pre-filled with the current value
+static void onCapOpen(lv_event_t *) {  // open the keypad for the main rated capacity
+  g_capEditExp = 0;
   g_capEntry = bluetti_ble_slot_cap_wh(g_slotEdit);
+  showCapPad();
+}
+static void onExpOpen(lv_event_t *) {  // open the keypad for the expansion-battery capacity
+  g_capEditExp = 1;
+  g_capEntry = bluetti_ble_slot_exp_wh(g_slotEdit);
   showCapPad();
 }
 static void onCapDigit(lv_event_t *e) {
@@ -2362,12 +2378,18 @@ static void onCapClear(lv_event_t *) {
   showCapPad();
 }
 static void onCapDone(lv_event_t *) {  // save the typed value and return to the unit screen
-  bluetti_ble_slot_set_cap_wh(g_slotEdit, g_capEntry);
+  if (g_capEditExp)
+    bluetti_ble_slot_set_exp_wh(g_slotEdit, g_capEntry);
+  else
+    bluetti_ble_slot_set_cap_wh(g_slotEdit, g_capEntry);
   energyResyncCap(g_slotEdit);
   showSlot();
 }
-static void onCapAuto(lv_event_t *) {  // clear to 0 = AUTO (re-detect from model)
-  bluetti_ble_slot_set_cap_wh(g_slotEdit, 0);
+static void onCapAuto(lv_event_t *) {  // clear to 0 (main: AUTO/model default; expansion: none)
+  if (g_capEditExp)
+    bluetti_ble_slot_set_exp_wh(g_slotEdit, 0);
+  else
+    bluetti_ble_slot_set_cap_wh(g_slotEdit, 0);
   energyResyncCap(g_slotEdit);
   showSlot();
 }
@@ -2471,6 +2493,18 @@ static void showSlot() {
     lv_obj_center(al);
     clk(ab, onCapAuto, LV_EVENT_CLICKED, nullptr);
   }
+  // expansion-battery capacity (0 = none); opens the same keypad in expansion mode
+  {
+    int ex = bluetti_ble_slot_exp_wh(g_slotEdit);
+    lbl(scr, "EXP BATTERY (0 = none)", C_DIM, &lv_font_montserrat_28, 840, 126);
+    lv_obj_t *xp = panel(scr, 840, 158, 300, 80, C_TILE, C_CYAN);
+    lv_obj_set_style_border_width(xp, 2, 0);
+    char xv[24];
+    snprintf(xv, sizeof(xv), "%d Wh  >", ex);
+    lv_obj_t *xl = lbl(xp, xv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(xl);
+    clk(xp, onExpOpen, LV_EVENT_CLICKED, nullptr);
+  }
   stepperRow(scr, 250, 258, "AC STANDBY POWER", bluetti_ble_slot_sb_ac(g_slotEdit), "W", 1, onSbAcDelta);
   stepperRow(scr, 250, 386, "DC STANDBY POWER", bluetti_ble_slot_sb_dc(g_slotEdit), "W", 1, onSbDcDelta);
 
@@ -2509,7 +2543,8 @@ static void showCapPad() {
   char nm[24];
   bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
   char title[48];
-  snprintf(title, sizeof(title), "Unit %d  -  RATED CAPACITY", g_slotEdit + 1);
+  snprintf(title, sizeof(title), g_capEditExp ? "Unit %d  -  EXP BATTERY CAPACITY" : "Unit %d  -  RATED CAPACITY",
+           g_slotEdit + 1);
   lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   // entry display
@@ -2520,7 +2555,10 @@ static void showCapPad() {
   lv_obj_t *el = lbl(disp, ev, C_LIGHT, &lv_font_montserrat_48, 0, 0);
   lv_obj_center(el);
   char hint[48];
-  snprintf(hint, sizeof(hint), "model default: %d Wh", capFor(nm));
+  if (g_capEditExp)
+    snprintf(hint, sizeof(hint), "0 = no expansion battery");
+  else
+    snprintf(hint, sizeof(hint), "model default: %d Wh", capFor(nm));
   lbl(scr, hint, C_DIM, &lv_font_montserrat_28, 250, 280);
 
   // keypad: 1-9, then CLR / 0 / DEL

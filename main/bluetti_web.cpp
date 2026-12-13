@@ -450,6 +450,8 @@ static esp_err_t h_settings(httpd_req_t *req) {
 static esp_err_t h_sd(httpd_req_t *req) {
   std::string h = PAGE_HEAD;
   h += "<h2>SD / ログ</h2>";
+  h += "<p><b><a href='/connlog'>接続ログ (BLE connection log)</a></b> — "
+       "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
   DIR *d = opendir("/sdcard");
   if (!d) {
     h += "<p>SD カードがありません。</p>";
@@ -548,6 +550,19 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// /connlog — the latest BLE connection attempt, as plain text (SD-free, browser-downloadable)
+static esp_err_t h_connlog(httpd_req_t *req) {
+  static char buf[4096];
+  int n = bluetti_ble_conn_log(buf, sizeof buf);
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  if (n <= 0)
+    httpd_resp_sendstr(req, "(no connection attempt logged yet)\n"
+                            "Try connecting the Tab5 to the unit, then reload this page.\n");
+  else
+    httpd_resp_send(req, buf, n);
+  return ESP_OK;
+}
+
 static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t *)) {
   httpd_uri_t u = {};
   u.uri = path;
@@ -583,6 +598,7 @@ void bluetti_web_begin(void) {
   reg("/settings", HTTP_GET, h_settings);
   reg("/sd", HTTP_GET, h_sd);
   reg("/sd/file", HTTP_GET, h_sdfile);
+  reg("/connlog", HTTP_GET, h_connlog);
   reg("/api/dump", HTTP_GET, h_dump);
 
   if (!s_mdns && mdns_init() == ESP_OK) {

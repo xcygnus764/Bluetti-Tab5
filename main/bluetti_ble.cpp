@@ -117,12 +117,14 @@ struct Link {
   SemaphoreHandle_t live_lock;
   bluetti_live_t live;
   volatile bool dirty;
+  int fail_count;       // consecutive poll failures after handshake; forces a reconnect
 };
 
 static Link L[BLUETTI_MAX_UNITS];
 static uint8_t s_own_addr_type = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_connecting = false;  // one connect attempt at a time
+static volatile bool s_shutdown = false;    // set before an OTA reboot: stop (re)connecting
 static SemaphoreHandle_t s_wake = nullptr;   // wakes the poll loop when a cmd is queued
 
 // ---- registered slots (persisted) + nearby scan list ----
@@ -291,6 +293,18 @@ void bluetti_ble_disconnect(int idx) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
   if (L[idx].in_use && L[idx].conn != BLE_HS_CONN_HANDLE_NONE)
     ble_gap_terminate(L[idx].conn, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+// Called just before an OTA reboot. Stops scanning (so nothing reconnects) and
+// cleanly terminates every link, so each BLUETTI unit drops its encrypted
+// session before we restart. The caller then waits ~1.5s for the terminates to
+// go out on-air. Nothing is re-enabled; the reboot follows.
+void bluetti_ble_prepare_reboot(void) {
+  s_shutdown = true;
+  ble_gap_disc_cancel();
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+    if (L[i].in_use && L[i].conn != BLE_HS_CONN_HANDLE_NONE)
+      ble_gap_terminate(L[i].conn, BLE_ERR_REM_USER_CONN_TERM);
 }
 
 // ---- helpers ----
@@ -562,6 +576,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       ESP_LOGI(T, "[conn %u] handshake complete", lk.conn);
       conn_log("crypto handshake complete — session secured, polling");
       lk.handshake_done = true;
+      lk.fail_count = 0;
       set_live(lk, true, false);
       break;
     case BluettiCrypto::Result::Data: {
@@ -819,7 +834,19 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     pack_at = xTaskGetTickCount();
     okD = read_regs(lk, 6005, 5, d);
   }
-  if (!okA) { ESP_LOGW(T, "[conn %u] poll failed", lk.conn); return; }
+  if (!okA) {
+    ESP_LOGW(T, "[conn %u] poll failed", lk.conn);
+    // Self-heal: a unit that kept a stale session across our reboot answers the
+    // handshake but then never replies to polls. After several misses, drop the
+    // link so it reconnects fresh instead of staying stuck.
+    if (lk.handshake_done && ++lk.fail_count >= 5) {
+      ESP_LOGW(T, "[conn %u] %d poll fails — forcing reconnect", lk.conn, lk.fail_count);
+      lk.fail_count = 0;
+      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    return;
+  }
+  lk.fail_count = 0;
 
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
   std::string m = bluetti::swapString(a, (110 - 100) * 2, 12);
@@ -1165,7 +1192,7 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   xSemaphoreGive(s_reg_lock);
 
   // only registered slots connect; skip if already connected/connecting
-  if (si >= 0 && !L[si].in_use && !s_connecting)
+  if (si >= 0 && !L[si].in_use && !s_connecting && !s_shutdown)
     connect_slot(si, &event->disc.addr);
   return 0;
 }

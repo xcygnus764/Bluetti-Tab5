@@ -75,6 +75,7 @@ bool bluetti_ble_get_mac(int idx, char *buf, int n);
 
 // Drop slot idx's connection; scanning then re-finds and reconnects it.
 void bluetti_ble_disconnect(int idx);
+void bluetti_ble_prepare_reboot(void);  // drop BLE sessions cleanly before an OTA reboot
 
 // ---- registered slots & nearby devices (CoreS3-style manual registration) ----
 // Only registered slots are connected. Nearby holds everything seen while

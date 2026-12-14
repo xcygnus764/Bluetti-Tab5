@@ -13,9 +13,10 @@
 #include "esp_crt_bundle.h"
 
 #include "bluetti_wifi.h"
+#include "bluetti_ble.h"
 
 // ====== edit these two lines when cutting a build ======
-#define FW_VERSION "2026-12-15.2"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
+#define FW_VERSION "2026-12-15.3"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
 #define FW_CHANNEL "beta"         // "beta" for test builds, "release" for public
 // =======================================================
 
@@ -141,7 +142,12 @@ static void apply_task(void *) {
       s_progress = 100;
       s_state = OTA_DONE;
       ESP_LOGI(T, "update written; rebooting");
-      vTaskDelay(pdMS_TO_TICKS(1200));  // let the UI show DONE
+      // Tear down the BLE links first, so each BLUETTI unit drops its encrypted
+      // session instead of holding a stale one across our reboot. Without this,
+      // a unit that still thinks the old session is live refuses the fresh
+      // handshake after reboot and its polls fail until it times out (~80s).
+      bluetti_ble_prepare_reboot();
+      vTaskDelay(pdMS_TO_TICKS(1500));  // let the UI show DONE and the terminates go out
       esp_restart();
     } else {
       snprintf(s_error, sizeof(s_error), "verify: %s", esp_err_to_name(err));

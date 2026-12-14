@@ -32,7 +32,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 ## 動作確認済み
 
-- 本体：M5Stack Tab5（ESP32-P4、電池内蔵、横向き 1280×720）
+- 本体：M5Stack Tab5（ESP32-P4、横向き 1280×720。電池は別売り＝別途購入が必要。USB 給電でも動作）
 - ポータブル電源：BLUETTI AORA300（Elite 300）、AORA10、AC60、AC60P、AC200L（暗号化前の旧世代機にも自動対応、他機種は未確認）
 - PC：Windows 11
 - 無線：ESP32-C6（esp-hosted / SDIO）経由の BLE 接続と Wi-Fi STA
@@ -85,6 +85,7 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 ## 注意
 
 - 非公式ツールです。BLUETTI 社・M5Stack 社とは関係ありません。使用は自己責任でお願いします。
+- M5Stack Tab5 の電池は別売りです（別途購入が必要）。別売りのリチウム電池を使う場合は、夏の高温になる車内などに放置しないでください（発火・膨張のおそれ）。使わないときは電池を外して涼しい場所で保管してください。
 - 電力量・残量の値は、数秒ごとの読み取りから計算した目安です。
 - デコンパイルした BLUETTI アプリのソースはコミットしていません（レジスタ番号・意味のみ参照）。
 - 本体画面のラベルは英語です（LVGL の CJK フォント未搭載のため）。Web ページは日本語です。

@@ -1,0 +1,16 @@
+{
+  "name": "BLUETTI Tab5",
+  "version": "release",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32-P4",
+      "parts": [
+        { "path": "ota/release/bootloader.bin",        "offset": 8192 },
+        { "path": "ota/release/partition-table.bin",   "offset": 32768 },
+        { "path": "ota/release/ota_data_initial.bin",  "offset": 61440 },
+        { "path": "ota/release/bluetti-tab5.bin",       "offset": 131072 }
+      ]
+    }
+  ]
+}

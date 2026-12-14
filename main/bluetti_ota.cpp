@@ -1,0 +1,179 @@
+#include "bluetti_ota.h"
+
+#include <string.h>
+#include <stdio.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_err.h"
+#include "esp_ota_ops.h"
+#include "esp_http_client.h"
+#include "esp_https_ota.h"
+#include "esp_crt_bundle.h"
+
+#include "bluetti_wifi.h"
+
+// ====== edit these two lines when cutting a build ======
+#define FW_VERSION "2026-12-15.1"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
+#define FW_CHANNEL "beta"         // "beta" for test builds, "release" for public
+// =======================================================
+
+// Public GitHub path. The channel folder is appended at run time.
+#define OTA_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/"
+
+static const char *T = "ota";
+
+static volatile ota_state_t s_state = OTA_IDLE;
+static volatile int s_progress = 0;
+static char s_latest[32] = "";
+static char s_error[64] = "";
+static volatile bool s_busy = false;  // a check/apply task is running
+
+const char *bluetti_ota_version(void) { return FW_VERSION; }
+const char *bluetti_ota_channel(void) { return FW_CHANNEL; }
+ota_state_t bluetti_ota_state(void) { return s_state; }
+int bluetti_ota_progress(void) { return s_progress; }
+const char *bluetti_ota_latest(void) { return s_latest; }
+const char *bluetti_ota_error(void) { return s_error; }
+
+static void url_for(char *out, size_t n, const char *leaf) {
+  snprintf(out, n, OTA_BASE "%s/%s", FW_CHANNEL, leaf);
+}
+
+void bluetti_ota_begin(void) {
+  // If this image booted as a pending OTA, confirm it so the bootloader keeps
+  // it (otherwise rollback reverts on the next reset).
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  esp_ota_img_states_t st;
+  if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+    esp_ota_mark_app_valid_cancel_rollback();
+    ESP_LOGI(T, "running image marked valid (%s, %s)", run->label, FW_VERSION);
+  }
+}
+
+// ---- version check ----
+static void check_task(void *) {
+  s_state = OTA_CHECKING;
+  s_error[0] = 0;
+  char url[200];
+  url_for(url, sizeof(url), "latest.txt");
+
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.crt_bundle_attach = esp_crt_bundle_attach;  // verify GitHub's TLS cert
+  cfg.timeout_ms = 15000;
+  esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  char body[48] = "";
+  bool ok = false;
+  if (c && esp_http_client_open(c, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(c);
+    int st = esp_http_client_get_status_code(c);
+    int n = esp_http_client_read_response(c, body, sizeof(body) - 1);
+    if (st == 200 && n > 0) {
+      body[n] = 0;
+      // keep the first line, trim trailing whitespace
+      for (char *p = body; *p; p++)
+        if (*p == '\r' || *p == '\n') { *p = 0; break; }
+      for (int i = (int)strlen(body) - 1; i >= 0 && (body[i] == ' ' || body[i] == '\t'); i--) body[i] = 0;
+      ok = body[0] != 0;
+    } else {
+      snprintf(s_error, sizeof(s_error), "server %d", st);
+    }
+  } else {
+    snprintf(s_error, sizeof(s_error), "no connection");
+  }
+  if (c) { esp_http_client_close(c); esp_http_client_cleanup(c); }
+
+  if (ok) {
+    snprintf(s_latest, sizeof(s_latest), "%s", body);
+    bool differ = strcmp(body, FW_VERSION) != 0;
+    s_state = differ ? OTA_AVAILABLE : OTA_UPTODATE;
+    ESP_LOGI(T, "latest=%s current=%s -> %s", body, FW_VERSION, differ ? "update" : "up-to-date");
+  } else {
+    if (!s_error[0]) snprintf(s_error, sizeof(s_error), "read failed");
+    s_state = OTA_ERROR;
+  }
+  s_busy = false;
+  vTaskDelete(nullptr);
+}
+
+// ---- download + write ----
+static void apply_task(void *) {
+  s_state = OTA_UPDATING;
+  s_progress = 0;
+  s_error[0] = 0;
+  char url[200];
+  url_for(url, sizeof(url), "bluetti-tab5.bin");
+
+  esp_http_client_config_t http = {};
+  http.url = url;
+  http.crt_bundle_attach = esp_crt_bundle_attach;
+  http.timeout_ms = 20000;
+  http.keep_alive_enable = true;
+
+  esp_https_ota_config_t ota = {};
+  ota.http_config = &http;
+
+  esp_https_ota_handle_t h = nullptr;
+  esp_err_t err = esp_https_ota_begin(&ota, &h);
+  if (err != ESP_OK || !h) {
+    snprintf(s_error, sizeof(s_error), "begin: %s", esp_err_to_name(err));
+    s_state = OTA_ERROR;
+    s_busy = false;
+    vTaskDelete(nullptr);
+    return;
+  }
+  int total = esp_https_ota_get_image_size(h);  // -1 if unknown
+  while (true) {
+    err = esp_https_ota_perform(h);
+    if (err != ESP_ERR_HTTPS_OTA_IN_PROGRESS) break;
+    int done = esp_https_ota_get_image_len_read(h);
+    if (total > 0) {
+      int pct = (int)((int64_t)done * 100 / total);
+      s_progress = pct < 0 ? 0 : pct > 99 ? 99 : pct;
+    }
+  }
+
+  if (err == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
+    err = esp_https_ota_finish(h);  // verifies and sets the boot partition
+    if (err == ESP_OK) {
+      s_progress = 100;
+      s_state = OTA_DONE;
+      ESP_LOGI(T, "update written; rebooting");
+      vTaskDelay(pdMS_TO_TICKS(1200));  // let the UI show DONE
+      esp_restart();
+    } else {
+      snprintf(s_error, sizeof(s_error), "verify: %s", esp_err_to_name(err));
+    }
+  } else {
+    esp_https_ota_abort(h);
+    snprintf(s_error, sizeof(s_error), "download: %s", esp_err_to_name(err));
+  }
+  if (s_state != OTA_DONE) s_state = OTA_ERROR;
+  s_busy = false;
+  vTaskDelete(nullptr);
+}
+
+void bluetti_ota_check(void) {
+  if (s_busy) return;
+  if (bluetti_wifi_state() != BW_CONNECTED) {
+    snprintf(s_error, sizeof(s_error), "Wi-Fi not connected");
+    s_state = OTA_ERROR;
+    return;
+  }
+  s_busy = true;
+  // TLS needs a generous stack; the handshake buffers go to PSRAM.
+  xTaskCreate(check_task, "ota_check", 9216, nullptr, 4, nullptr);
+}
+
+void bluetti_ota_apply(void) {
+  if (s_busy) return;
+  if (bluetti_wifi_state() != BW_CONNECTED) {
+    snprintf(s_error, sizeof(s_error), "Wi-Fi not connected");
+    s_state = OTA_ERROR;
+    return;
+  }
+  s_busy = true;
+  xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr);
+}

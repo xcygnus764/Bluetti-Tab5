@@ -11,6 +11,7 @@ idf_component_register(
         "bluetti_web.cpp"
         "bluetti_sound.cpp"
         "bluetti_backup.cpp"
+        "bluetti_ota.cpp"
     EMBED_FILES "splash.bin"   # 1280x720 RGB565 boot/wake splash image
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.
@@ -23,5 +24,6 @@ idf_component_register(
     # esp_wifi_remote + esp_netif + esp_event: Wi-Fi STA on the C6 over esp-hosted.
     # esp_http_server + mdns: web control page + Siri API at http://bluetti.local
     # qrcode: render the shortcut install QR on /shortcuts.
-    REQUIRES mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
+    # app_update + esp_https_ota + esp_http_client: OTA firmware update over Wi-Fi.
+    REQUIRES app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
 )

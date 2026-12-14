@@ -43,8 +43,17 @@ CONFIG_LV_DEF_REFR_PERIOD=16
 CONFIG_LV_USE_THEME_DEFAULT=y
 CONFIG_LV_THEME_DEFAULT_DARK=y
 CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+
+# OTA firmware update (two app slots in partitions.csv).
+# Rollback: if a freshly flashed image fails to boot, the bootloader reverts to
+# the previous working slot. The app confirms itself at startup (bluetti_ota_begin).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# Verify GitHub's TLS certificate chain with the bundled CA roots.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 
 # Bigger app partition for the BSP + LVGL
 CONFIG_PARTITION_TABLE_CUSTOM=y

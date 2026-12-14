@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLUETTI Tab5 検証版 書き込み</title>
+<style>
+  body { font-family: system-ui, "Hiragino Kaku Gothic ProN", sans-serif;
+         max-width: 640px; margin: 40px auto; padding: 0 20px; line-height: 1.7;
+         background: #0b0f17; color: #e6f2f0; }
+  h1 { color: #f5b53a; font-size: 1.5rem; }
+  .card { background: #111826; border: 1px solid #24505f; border-radius: 12px;
+          padding: 20px; margin: 20px 0; }
+  .warn { color: #f5b53a; }
+  input { font-size: 1.1rem; padding: 10px; border-radius: 8px; border: 1px solid #3a5565;
+          background: #0b1420; color: #e6f2f0; }
+  button.act, button.go { background: #231a06; color: #f5b53a; border: 2px solid #f5b53a;
+               border-radius: 10px; padding: 12px 24px; font-size: 1.05rem; cursor: pointer; }
+  #gate { text-align: center; }
+  #tool { display: none; }
+</style>
+</head>
+<body>
+  <h1>BLUETTI Tab5 — 検証版（テスター用）</h1>
+  <p class="warn">これは検証用ファームです。一般利用には <a href="flash.html" style="color:#9fd4df">通常版のページ</a> を使ってください。</p>
+
+  <div class="card" id="gate">
+    <p>合言葉を入力してください</p>
+    <input id="pw" type="password" autocomplete="off" placeholder="password">
+    <button class="go" onclick="checkPw()">OK</button>
+    <p id="msg" class="warn"></p>
+  </div>
+
+  <div class="card" id="tool">
+    <p>パソコンの Chrome / Edge で、Tab5 をUSB接続して書き込みます。</p>
+    <p style="text-align:center; margin-top:16px">
+      <esp-web-install-button manifest="manifest-beta.json">
+        <button class="act" slot="activate">検証版を書き込む</button>
+        <span slot="unsupported">Chrome か Edge で開いてください。</span>
+        <span slot="not-allowed">安全な接続(HTTPS)が必要です。</span>
+      </esp-web-install-button>
+    </p>
+    <p class="warn">※ 設定は残ります。書き込み中はUSBを抜かないでください。</p>
+  </div>
+
+  <script>
+    // Simple client-side gate. Keeps general users out; not strong security.
+    function checkPw() {
+      var v = document.getElementById('pw').value;
+      if (v === 'BLUETTI') {
+        document.getElementById('gate').style.display = 'none';
+        document.getElementById('tool').style.display = 'block';
+        var sc = document.createElement('script');
+        sc.type = 'module';
+        sc.src = 'https://cdn.jsdelivr.net/npm/tasmota-esp-web-tools@12/dist/web/install-button.js';
+        document.body.appendChild(sc);
+      } else {
+        document.getElementById('msg').textContent = '合言葉が違います';
+      }
+    }
+    document.getElementById('pw').addEventListener('keyup', function (e) {
+      if (e.key === 'Enter') checkPw();
+    });
+  </script>
+</body>
+</html>

@@ -27,6 +27,7 @@
 #include "bluetti_web.h"
 #include "bluetti_sound.h"
 #include "bluetti_backup.h"
+#include "bluetti_ota.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -81,7 +82,7 @@ struct Unit {
   float calcPct;   // finer % from the energy estimate
 };
 
-static Unit units[4] = {
+static Unit units[BLUETTI_MAX_UNITS] = {  // one per BLE slot (was [4]: slots 5-8 overflowed)
     {"AORA300", 85, true, 2.56f, 23, 1200, 0, 0, 45, true, false, true, 430, 65, 320, 90, 11200, 7400, 42, 98},
     {"AORA300", 61, false, 1.83f, 25, 0, 240, 0, 12, false, true, false, 0, 190, 0, 1260, 980, 15400, 73, 96},
     {"AC180", 44, false, 0.53f, 22, 0, 0, 0, 0, false, false, false, 0, 0, 0, 0, 0, 0, 20, 99},
@@ -100,6 +101,7 @@ static int g_dashShownPanel = -1;
 // units[i] mirror BLE link slot i.
 static bool g_live_connected = false;  // is the *current* unit connected
 static int g_screen = 0;               // 0 dashboard, 1 overview, 2 sub-screen
+static bool g_settingsActive = false;  // true while the SETTINGS screen is shown (SETUP again -> FIRMWARE)
 // an auto-refreshing sub-screen (DEVICE/slot): rebuilt when link status changes
 static void (*g_liveSub)() = nullptr;
 static int g_subSig = -1;
@@ -112,15 +114,68 @@ static bool liveUnit(int u) {
   bluetti_ble_get_live(u, &L);
   return L.connected;
 }
+// Normalise a model name to a lookup key. The name comes either from the
+// model register (R110-115, e.g. "AC60") or, before the first poll, from the
+// BLE advertised name, which is the model followed directly by a 13-digit
+// serial ("AC602317000770463", "AORA 1002449001079965", "Elite 200 V2244...").
+// So: drop a trailing 13-digit serial, drop spaces, upper-case.
+//   "AORA 1002449001079965" -> "AORA100", "AORA30mini2639..." -> "AORA30MINI"
+static void modelKey(const char *model, char *out, size_t n) {
+  out[0] = 0;
+  if (!model || n == 0) return;
+  size_t len = strlen(model);
+  size_t digits = 0;
+  while (digits < len && isdigit((unsigned char)model[len - 1 - digits])) digits++;
+  if (digits >= 13 && len > 13) len -= 13;  // strip the serial number
+  size_t o = 0;
+  for (size_t i = 0; i < len && o + 1 < n; i++) {
+    unsigned char c = (unsigned char)model[i];
+    if (c == ' ' || c == '_' || c == '-') continue;
+    out[o++] = (char)toupper(c);
+  }
+  out[o] = 0;
+}
+
 static int capFor(const char *model) {
-  // Rated capacities (Wh), matching the CoreS3 capDefaultFor table.
-  // Per-unit override available on the DEVICE screen.
-  if (strstr(model, "AORA300") || strstr(model, "ELITE")) return 3014;  // 3014.4 Wh
-  if (strstr(model, "AC500")) return 5120;
-  if (strstr(model, "AC180")) return 1152;
-  if (strstr(model, "AORA30")) return 288;    // AORA 30 mini: 288 Wh (after AORA300)
-  if (strstr(model, "AORA10")) return 128;    // AORA 10: 128 Wh
-  if (strstr(model, "AC60")) return 403;      // AC60 / AC60P: 403.2 Wh
+  // Rated capacities (Wh) by exact model key (see modelKey). Exact match, so
+  // "AORA10" never catches "AORA100" and "AC60" never catches "AC600".
+  // Per-unit override available on the DEVICE screen. 0 = unknown (AUTO).
+  static const struct { const char *key; int wh; } T[] = {
+    // --- AORA / Elite / Apex (V2) ---
+    {"AORA300", 3014},     // 3014.4 Wh
+    {"ELITE300", 3014},    // same unit as AORA 300 (CoreS3 table)
+    {"ELITE200V2", 2074},  // Elite 200 V2 = AORA 200 V2: 2073.6 Wh (54 Ah)
+    {"AORA200V2", 2074},
+    {"AP300", 2765},       // Apex 300: 2764.8 Wh (51.2 V / 54 Ah)
+    {"APEX300", 2765},
+    {"AORA100", 1152},
+    {"AORA100V2", 1024},   // 20 Ah
+    {"AORA100MINI", 1005}, // 1004.8 Wh (3.2 V / 314 Ah)
+    {"AORA80", 768},       // 24 Ah
+    {"AORA30MINI", 288},
+    {"AORA30V2", 288},     // 18 Ah
+    {"AORA30", 288},       // in case the register omits "mini"
+    {"AORA10", 128},
+    {"PINA", 900},         // Pioneer Na: 900 Wh (30 Ah)
+    {"HANDSFREE1", 269},   // 268.8 Wh (22.4 V / 12 Ah)
+    {"HANDSFREE2", 512},   // 25.6 V / 20 Ah
+    // --- AC / EB (V1 plaintext) ---
+    {"AC60", 403},         // 403.2 Wh
+    {"AC60P", 504},
+    {"AC70", 768},         // 24 Ah
+    {"AC2A", 205},         // 204.8 Wh (8 Ah)
+    {"AC50B", 448},        // 20 Ah
+    {"EB3A", 269},         // 268.8 Wh (12 Ah)
+    {"AC180", 1152},
+    {"AC240", 1536},       // 30 Ah
+    {"AC200L", 2048},      // 40 Ah
+    {"AC200MAX", 2048},    // 51.2 V / 40 Ah (name string not yet seen)
+    {"AC500", 5120},
+  };
+  char k[32];
+  modelKey(model, k, sizeof(k));
+  for (const auto &e : T)
+    if (strcmp(k, e.key) == 0) return e.wh;
   return 0;
 }
 
@@ -597,14 +652,18 @@ static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label
 static void showDashboard();
 static void showOverview();
 static void showLight();
+static void onCellOpen(lv_event_t *);
 static void showSettings();
+static void showUpdate();
 static void showStats();
 static void showWifi();
 static void showSiri();
 
 // event handlers
 static void onStationTap(lv_event_t *) {
-  cur = (cur + 1) % numUnits;
+  // On the dashboard the station button cycles to the next unit. From a
+  // sub-screen it is "back to this unit", so return without advancing.
+  if (g_screen == 0) cur = (cur + 1) % numUnits;
   showDashboard();
 }
 static void onStationLong(lv_event_t *) { showOverview(); }
@@ -689,7 +748,7 @@ static void onNav(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
   if (i == 3) showDevice();
   else if (i == 2) showLight();
-  else if (i == 1) showSettings();
+  else if (i == 1) { if (g_settingsActive) showUpdate(); else showSettings(); }  // SETUP again -> FIRMWARE
   else showStats();
 }
 static void onBack(lv_event_t *) { showDashboard(); }
@@ -702,6 +761,7 @@ static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
 static lv_obj_t *resetScreen() {
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
   g_screenTick = nullptr;
+  g_settingsActive = false;
   lv_obj_t *scr = lv_screen_active();
   lv_obj_clean(scr);
   if (g_qrBuf) {  // free the QR image buffer once its canvas is gone
@@ -837,9 +897,9 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   lv_obj_set_style_border_width(stbtn, 2, 0);
   char num[12];
   snprintf(num, sizeof(num), "%d", cur + 1);
-  lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 20, 18);
-  lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_14, 96, 28);
-  lbl(stbtn, ">", C_CYAN, &lv_font_montserrat_28, 142, 32);
+  lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 18, 12);
+  lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_28, 58, 34);  // bigger, like the nav tabs
+  lbl(stbtn, ">", C_CYAN, &lv_font_montserrat_28, 138, 34);
   // count dots (tighter spacing when more than 4 units so 8 fit the tile)
   int dstep = numUnits > 4 ? 20 : 22;
   for (int i = 0; i < numUnits; i++) {
@@ -892,18 +952,26 @@ static void showDashboard() {
   g_dashShownPanel = panelMode;
 
   const int mx = 228, gx = 22, tw = 335, th = 104, bw = 335;
-  char buf[24], l1[64];
+  char buf[24];
 
-  snprintf(l1, sizeof(l1), "Unit %d   -   %.23s", cur + 1, u.model);
-  lbl(scr, l1, C_LIGHT, &lv_font_montserrat_28, mx, 64);
-  snprintf(buf, sizeof(buf), "%d%%", u.soc);
-  uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
-  lbl(scr, buf, socCol, &lv_font_montserrat_48, mx, 98);
+  const int hy = 62;  // single header row, all at 48 pt (same size as SOC)
   bool curLive = liveUnit(cur);
   bool discharging = (u.acOutW + u.dcOutW) > 0;
-  const char *dstate = !curLive ? "CONNECTING" : (u.charging ? "CHARGING" : discharging ? "DISCHARGING" : "IDLE");
+  uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
+  // abbreviated state so the whole row fits on one line even for long models
+  const char *dstate = !curLive ? "CONN" : (u.charging ? "CHG" : discharging ? "DISCHG" : "IDLE");
   uint32_t dcol = !curLive ? C_AMBER : (u.charging ? C_GREEN : discharging ? C_SKY : C_DIM);
-  lbl(scr, dstate, dcol, &lv_font_montserrat_28, mx + 160, 108);
+  int hx = mx;
+  char um[48];
+  snprintf(um, sizeof(um), "Unit %d  %.14s", cur + 1, u.model);
+  lv_obj_t *uml = lbl(scr, um, C_LIGHT, &lv_font_montserrat_48, hx, hy);
+  lv_obj_update_layout(uml);
+  hx += lv_obj_get_width(uml) + 28;
+  snprintf(buf, sizeof(buf), "%d%%", u.soc);
+  lv_obj_t *socl = lbl(scr, buf, socCol, &lv_font_montserrat_48, hx, hy);
+  lv_obj_update_layout(socl);
+  hx += lv_obj_get_width(socl) + 24;
+  lbl(scr, dstate, dcol, &lv_font_montserrat_48, hx, hy);
 
   // time to full / empty — CoreS3 style: one figure, station estimate or our own
   bluetti_live_t Lc;
@@ -924,11 +992,11 @@ static void showDashboard() {
     snprintf(lf, sizeof(lf), "%s%s %s", te.station ? "" : "~", te.charging ? "FULL" : "LEFT", hb);
     tcol = te.charging ? C_GREEN : 0xEAFFF8;
   }
-  lv_obj_t *lft = lbl(scr, lf, tcol, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(lft, LV_ALIGN_TOP_RIGHT, -24, 72);
+  lv_obj_t *lft = lbl(scr, lf, tcol, &lv_font_montserrat_48, 0, 0);
+  lv_obj_align(lft, LV_ALIGN_TOP_RIGHT, -24, hy);
 
   // tiles: col1 battery, col2 AC, col3 DC / row1 in-side, row2 out-side
-  int ty1 = 180, ty2 = ty1 + th + 14;
+  int ty1 = 142, ty2 = ty1 + th + 14;  // compacted up; header is one line now
   char acin[16], dcin[16], acout[16], dcout[16], rem[16], tmp[16];
   snprintf(rem, sizeof(rem), "%d Wh", (int)(u.remainKWh * 1000.0f + 0.5f));
   snprintf(tmp, sizeof(tmp), "%d C", u.tempC);
@@ -944,10 +1012,13 @@ static void showDashboard() {
   tile(scr, mx + 2 * (tw + gx), ty2, tw, th, "DC OUT", dcout, C_SKY);
 
   // switch panel: tap cycles HOUR -> TOTAL -> REMAIN -> CELL (all real values)
-  lv_obj_t *sw = panel(scr, mx, 418, 3 * tw + 2 * gx, 72, C_PANEL, C_PANEL_BD);
-  clk(sw, onPanelTap, LV_EVENT_CLICKED, nullptr);
+  const int swH = 110;  // taller mode panel, text at 48 pt
+  lv_obj_t *sw = panel(scr, mx, 380, 3 * tw + 2 * gx, swH, C_PANEL, C_PANEL_BD);
+  clk(sw, onPanelTap, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: next mode
+  lv_obj_add_event_cb(sw, onCellOpen, LV_EVENT_LONG_PRESSED, nullptr);  // hold: CELL screen (also a button in CELL mode)
   const char *modeName = panelMode == 0 ? "HOUR" : panelMode == 1 ? "TOTAL" : panelMode == 2 ? "REMAIN" : "CELL";
-  lbl(sw, modeName, C_CYAN, &lv_font_montserrat_28, 18, 20);
+  const int swY = 28;  // vertical offset to center the 48 pt text in the panel
+  lbl(sw, modeName, C_CYAN, &lv_font_montserrat_48, 18, swY);
   char a[28], b[28];
   if (panelMode == 2) {
     // remaining energy + a finer % derived from the energy estimate
@@ -959,7 +1030,7 @@ static void showDashboard() {
     int cellW = (int)(v * amp + 0.5f);
     if (cellW < 0) cellW = -cellW;
     snprintf(a, sizeof(a), "%.2f V", v);
-    snprintf(b, sizeof(b), "%s %d W", u.charging ? "CELL IN" : "CELL OUT", cellW);
+    snprintf(b, sizeof(b), "%s %d W", u.charging ? "IN" : "OUT", cellW);  // panel already says CELL
   } else {
     char in[16], out[16];
     if (panelMode == 0) {
@@ -972,11 +1043,21 @@ static void showDashboard() {
     snprintf(a, sizeof(a), "IN %s", in);
     snprintf(b, sizeof(b), "OUT %s", out);
   }
-  lbl(sw, a, C_GREEN, &lv_font_montserrat_28, 180, 20);
-  lbl(sw, b, C_LIGHT, &lv_font_montserrat_28, 520, 20);
+  lbl(sw, a, C_GREEN, &lv_font_montserrat_48, 300, swY);
+  lbl(sw, b, C_LIGHT, &lv_font_montserrat_48, 600, swY);
+  if (panelMode == 3) {  // CELL mode: a tap button opens the per-cell screen
+    // (a child object takes the tap itself, so it does not also cycle the mode)
+    lv_obj_t *cb = panel(sw, 0, 0, 170, 52, 0x0A1A14, C_CYAN);
+    lv_obj_set_style_border_width(cb, 2, 0);
+    lv_obj_set_style_radius(cb, 26, 0);
+    lv_obj_align(cb, LV_ALIGN_RIGHT_MID, -10, 0);
+    lv_obj_t *cl = lbl(cb, "CELL >", C_CYAN, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(cl);
+    clk(cb, onCellOpen, LV_EVENT_CLICKED, nullptr);
+  }
 
   // big buttons
-  int by = 506, bh = 184;
+  int by = 504, bh = 202;  // fills the space down to the bottom margin
   struct {
     const char *name, *on, *off;
     bool state;
@@ -994,11 +1075,11 @@ static void showDashboard() {
     lv_obj_t *bt = panel(scr, mx + i * (bw + gx), by, bw, bh, bg, bd);
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_t *n = lbl(bt, btns[i].name, tx, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 52);
+    lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 58);
     static const char *ledNm[4] = {"OFF", "COOL", "WARM", "SOS"};
     const char *sub = (i == 2) ? ledNm[u.ledMode & 3] : (btns[i].state ? btns[i].on : btns[i].off);
     lv_obj_t *s = lbl(bt, sub, tx, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 104);
+    lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 118);
     clkq(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);  // AC/DC/LED play their own sound
   }
 }
@@ -1023,14 +1104,203 @@ static void onOvNext(lv_event_t *) { int pages = (numUnits + 3) / 4; if (pages <
 static void onOvGesture(lv_event_t *) {
   lv_indev_t *in = lv_indev_active();
   if (!in) return;
+  // One swipe reaches this handler twice: from the card under the finger and
+  // again from the screen (gestures bubble to the parent). With 2 pages the
+  // second call flipped straight back to page 1. Handle one per swipe.
+  static uint32_t last = 0;
+  if (lv_tick_elaps(last) < 500) return;
+  last = lv_tick_get();
   lv_dir_t d = lv_indev_get_gesture_dir(in);
   int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1;
   if (pages < 2) return;
   if (d == LV_DIR_LEFT) g_ovPage = (g_ovPage + 1) % pages;
   else if (d == LV_DIR_RIGHT) g_ovPage = (g_ovPage + pages - 1) % pages;
   else return;
+  lv_indev_wait_release(in);  // no further gesture events until the finger lifts
   showOverview();
 }
+// ---- CELL: per-cell voltages + battery figures of the current unit ----
+// Opened from the "CELL >" button on the dashboard panel (CELL mode), or by
+// holding that panel.
+// Rebuilt from the loop whenever live data moves (g_screen == 3).
+#define C_RED 0xFF6B6B
+// bar labels: Montserrat 20 when it is enabled in the LVGL config (sdkconfig),
+// otherwise fall back to 14 so the build never breaks.
+#if LV_FONT_MONTSERRAT_20
+#define CELL_FONT (&lv_font_montserrat_20)
+#define CELL_FONT_H 24
+#else
+#define CELL_FONT (&lv_font_montserrat_14)
+#define CELL_FONT_H 18
+#endif
+static void onCellBack(lv_event_t *) { showDashboard(); }
+static void showCell() {
+  g_screen = 3;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  char b[64];
+
+  // title row
+  lv_obj_t *back = panel(scr, 24, 70, 170, 56, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onCellBack, LV_EVENT_CLICKED, nullptr);
+  lbl(scr, "CELL", C_CYAN, &lv_font_montserrat_28, 214, 82);
+  snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
+  lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 310, 82);
+  if (L.cellSeries > 0) {
+    snprintf(b, sizeof(b), "%dS%s", L.cellSeries, L.connected ? "" : "  (offline)");
+    lv_obj_t *sr = lbl(scr, b, C_DIM, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(sr, LV_ALIGN_TOP_RIGHT, -24, 82);
+  } else if (!L.connected) {
+    lv_obj_t *sr = lbl(scr, "offline", C_DIM, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(sr, LV_ALIGN_TOP_RIGHT, -24, 82);
+  }
+
+  // ---- left: bar chart ----
+  const int px = 24, py = 140, pw = 816, ph = 560;
+  lv_obj_t *lp = panel(scr, px, py, pw, ph, C_PANEL, C_PANEL_BD);
+  lbl(lp, "CELL VOLTAGE (V)", C_LABEL, &lv_font_montserrat_14, 20, 16);
+  int n = L.cellCount;
+  if (n > 0) {
+    long sum = 0;
+    for (int i = 0; i < n; i++) sum += L.cellMv[i];
+    int avg = (int)(sum / n);
+    // auto-zoom: min - 10 mV .. max + 10 mV, rounded out to 5 mV
+    int lo = (L.cellMinMv - 10) / 5 * 5, hi = (L.cellMaxMv + 14) / 5 * 5;
+    if (hi - lo < 20) hi = lo + 20;
+    snprintf(b, sizeof(b), "AVG %d.%03d V  -  auto-zoom", avg / 1000, avg % 1000);
+    lv_obj_t *ah = lbl(lp, b, C_GRAYTX, &lv_font_montserrat_14, 0, 0);
+    lv_obj_align(ah, LV_ALIGN_TOP_RIGHT, -20, 16);
+    const int gx0 = 92, gx1 = pw - 20, gy0 = 470, gy1 = 130;  // inside the panel (2 label rows above)
+    auto ymap = [&](int mv) { return gy0 - (mv - lo) * (gy0 - gy1) / (hi - lo); };
+    // grid: 4 lines
+    for (int k = 0; k <= 3; k++) {
+      int mv = lo + (hi - lo) * k / 3;
+      int y = ymap(mv);
+      lv_obj_t *ln = panel(lp, gx0, y, gx1 - gx0, 1, C_TILE_BD, C_TILE_BD);
+      lv_obj_set_style_border_width(ln, 0, 0);
+      lv_obj_set_style_radius(ln, 0, 0);
+      snprintf(b, sizeof(b), "%d.%03d", mv / 1000, mv % 1000);
+      lbl(lp, b, C_DIM, &lv_font_montserrat_14, 30, y - 8);
+    }
+    // average line
+    {
+      int y = ymap(avg);
+      lv_obj_t *ln = panel(lp, gx0, y, gx1 - gx0, 2, C_SKY, C_SKY);
+      lv_obj_set_style_border_width(ln, 0, 0);
+      lv_obj_set_style_radius(ln, 0, 0);
+      lv_obj_set_style_bg_opa(ln, LV_OPA_50, 0);
+    }
+    int slot = (gx1 - gx0) / n, bw = slot * 62 / 100;
+    // value labels sit on two fixed rows at the top of the chart (even / odd
+    // cells), joined to their bar by a thin line, so neighbours never overlap
+    // whatever the bar heights are.
+    for (int i = 0; i < n; i++) {
+      int mv = L.cellMv[i];
+      bool isMax = (i + 1 == L.cellMaxNo), isMin = (i + 1 == L.cellMinNo);
+      uint32_t col = isMax ? C_GREEN : isMin ? C_AMBER : C_CYAN;
+      int cx = gx0 + slot * i + slot / 2;
+      int top = ymap(mv);
+      if (top > gy0 - 4) top = gy0 - 4;
+      if (top < gy1) top = gy1;
+      lv_obj_t *bar = panel(lp, cx - bw / 2, top, bw, gy0 - top, col, col);
+      lv_obj_set_style_radius(bar, 4, 0);
+      snprintf(b, sizeof(b), "%d.%03d", mv / 1000, mv % 1000);
+      int ly = 52 + ((i & 1) ? CELL_FONT_H + 2 : 0);
+      {  // thin line from the label down to its bar
+        int ty = ly + CELL_FONT_H + 2, th = top - 3 - ty;
+        if (th > 0) {
+          lv_obj_t *tk = panel(lp, cx, ty, 1, th, C_GRAYTX, C_GRAYTX);
+          lv_obj_set_style_border_width(tk, 0, 0);
+          lv_obj_set_style_radius(tk, 0, 0);
+          lv_obj_set_style_bg_opa(tk, LV_OPA_60, 0);
+        }
+      }
+      lv_obj_t *vl = lbl(lp, b, isMax || isMin ? col : C_LIGHT, CELL_FONT, 0, 0);
+      lv_obj_set_width(vl, 80);
+      lv_obj_set_style_text_align(vl, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_align(vl, LV_ALIGN_TOP_LEFT, cx - 40, ly);
+      snprintf(b, sizeof(b), "%d", i + 1);
+      lv_obj_t *nl = lbl(lp, b, isMax || isMin ? col : C_DIM, CELL_FONT, 0, 0);
+      lv_obj_set_width(nl, 40);
+      lv_obj_set_style_text_align(nl, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_align(nl, LV_ALIGN_TOP_LEFT, cx - 20, gy0 + 10);
+    }
+    lbl(lp, "MAX = green   MIN = amber   AVG = line", C_GRAYTX, &lv_font_montserrat_14, 20, ph - 34);
+  } else if (L.cellMaxMv > 0) {
+    lbl(lp, "This model reports only the highest and lowest cell.", C_DIM, &lv_font_montserrat_28, 30, 120);
+    snprintf(b, sizeof(b), "HIGHEST  %d.%03d V", L.cellMaxMv / 1000, L.cellMaxMv % 1000);
+    lbl(lp, b, C_GREEN, &lv_font_montserrat_48, 30, 220);
+    snprintf(b, sizeof(b), "LOWEST   %d.%03d V", L.cellMinMv / 1000, L.cellMinMv % 1000);
+    lbl(lp, b, C_AMBER, &lv_font_montserrat_48, 30, 310);
+  } else {
+    lbl(lp, "No cell data for this model yet.", C_DIM, &lv_font_montserrat_28, 30, 120);
+    lbl(lp, "Pack figures are shown on the right.", C_GRAYTX, &lv_font_montserrat_28, 30, 170);
+  }
+
+  // ---- right: spread + battery figures ----
+  const int rx = 860, rw = 396, hw = (rw - 12) / 2;
+  lv_obj_t *st = panel(scr, rx, 140, rw, 130, C_TILE, C_TILE_BD);
+  lbl(st, "SPREAD  (MAX - MIN)", C_LABEL, &lv_font_montserrat_14, 16, 14);
+  if (L.cellMaxMv > 0 && L.cellMinMv > 0) {
+    int sp = L.cellMaxMv - L.cellMinMv;
+    // under 30 mV fine, 30-50 worth watching, over 50 high
+    uint32_t sc = sp < 30 ? C_GREEN : sp <= 50 ? C_AMBER : C_RED;
+    const char *tag = sp < 30 ? "OK" : sp <= 50 ? "CHECK" : "HIGH";
+    snprintf(b, sizeof(b), "%d mV", sp);
+    lbl(st, b, sc, &lv_font_montserrat_48, 16, 50);
+    lv_obj_t *bd = panel(st, rw - 140, 56, 120, 48, 0x0A1A14, sc);
+    lv_obj_set_style_radius(bd, 24, 0);
+    lv_obj_set_style_border_width(bd, 2, 0);
+    lv_obj_t *tl = lbl(bd, tag, sc, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(tl);
+  } else {
+    lbl(st, "---", C_DIM, &lv_font_montserrat_48, 16, 50);
+  }
+  auto small = [&](int x, int y, int h, const char *label, const char *value, uint32_t col, const char *sub) {
+    lv_obj_t *t = panel(scr, x, y, hw, h, C_TILE, C_TILE_BD);
+    lbl(t, label, C_LABEL, &lv_font_montserrat_14, 16, 12);
+    lbl(t, value, col, &lv_font_montserrat_28, 16, sub ? 36 : h - 44);
+    if (sub) lbl(t, sub, C_DIM, &lv_font_montserrat_14, 16, h - 26);
+  };
+  char v1[24], v2[24], s1[16], s2[16];
+  if (L.cellMaxMv > 0) snprintf(v1, sizeof(v1), "%d.%03d V", L.cellMaxMv / 1000, L.cellMaxMv % 1000);
+  else snprintf(v1, sizeof(v1), "---");
+  if (L.cellMinMv > 0) snprintf(v2, sizeof(v2), "%d.%03d V", L.cellMinMv / 1000, L.cellMinMv % 1000);
+  else snprintf(v2, sizeof(v2), "---");
+  snprintf(s1, sizeof(s1), "cell %d", L.cellMaxNo);
+  snprintf(s2, sizeof(s2), "cell %d", L.cellMinNo);
+  small(rx, 282, 100, "MAX", v1, C_GREEN, L.cellMaxNo ? s1 : nullptr);
+  small(rx + hw + 12, 282, 100, "MIN", v2, C_AMBER, L.cellMinNo ? s2 : nullptr);
+  // Pack voltage: prefer the sum of the cells when they are known. R100's scale
+  // differs between models (0.01 V multi-cell vs 0.001 V on a 1S pack), so the
+  // cell sum is the reliable figure; fall back to R100 (0.01 V) otherwise.
+  long packMv = 0;
+  for (int i = 0; i < L.cellCount; i++) packMv += L.cellMv[i];
+  if (packMv == 0 && L.packV > 0) packMv = (long)L.packV * 10;
+  if (packMv > 0) snprintf(v1, sizeof(v1), "%.2f V", packMv / 1000.0f);
+  else snprintf(v1, sizeof(v1), "---");
+  if (L.packV > 0) snprintf(v2, sizeof(v2), "%.1f A", (L.packI < 0 ? -L.packI : L.packI) / 10.0f);
+  else snprintf(v2, sizeof(v2), "---");
+  small(rx, 394, 100, "PACK", v1, C_LIGHT, nullptr);
+  small(rx + hw + 12, 394, 100, "CURRENT", v2, C_LIGHT, nullptr);
+  int cw = (int)(packMv / 1000.0f * (L.packI < 0 ? -L.packI : L.packI) / 10.0f + 0.5f);
+  if (L.packV > 0) snprintf(v1, sizeof(v1), "%d W", cw);
+  else snprintf(v1, sizeof(v1), "---");
+  if (L.tempC > -100) snprintf(v2, sizeof(v2), "%d C", L.tempC);
+  else snprintf(v2, sizeof(v2), "---");
+  small(rx, 506, 100, L.chgState == 1 ? "CELL IN" : "CELL OUT", v1, C_SKY, nullptr);
+  small(rx + hw + 12, 506, 100, "TEMP", v2, C_LIGHT, nullptr);
+  snprintf(v1, sizeof(v1), "%d %%", L.soc);
+  fmtW(v2, sizeof(v2), L.acOut);
+  small(rx, 618, 82, "SOC", v1, C_GREEN, nullptr);
+  small(rx + hw + 12, 618, 82, "AC OUT", v2, C_SKY, nullptr);
+}
+static void onCellOpen(lv_event_t *) { showCell(); }
+
 static void showOverview() {
   g_screen = 1;
   lv_obj_t *scr = resetScreen();
@@ -1762,12 +2032,91 @@ static void onRestoreNow(lv_event_t *) {
   }
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
+static void showUpdate();
+static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
+static void onUpdApply(lv_event_t *) { bluetti_ota_apply(); showUpdate(); }
+static void onUpdBack(lv_event_t *) { showSettings(); }
+static void onUpdOpen(lv_event_t *) { showUpdate(); }
+// ---- FIRMWARE UPDATE (OTA) ----
+static void showUpdate() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_liveSub = showUpdate;  // refresh while a check/download runs
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "FIRMWARE UPDATE", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  char cv[64];
+  snprintf(cv, sizeof(cv), "Current: %s   (%s channel)", bluetti_ota_version(), bluetti_ota_channel());
+  lbl(scr, cv, C_LIGHT, &lv_font_montserrat_28, 250, 140);
+
+  bool wconn = bluetti_wifi_state() == BW_CONNECTED;
+  ota_state_t st = bluetti_ota_state();
+
+  // status line
+  char line[80];
+  uint32_t lc = C_DIM;
+  if (!wconn) { snprintf(line, sizeof(line), "Wi-Fi not connected - connect first (SETTINGS -> WI-FI)"); lc = C_AMBER; }
+  else if (st == OTA_CHECKING) { snprintf(line, sizeof(line), "Checking GitHub..."); lc = C_SKY; }
+  else if (st == OTA_UPTODATE) { snprintf(line, sizeof(line), "Up to date."); lc = C_GREEN; }
+  else if (st == OTA_AVAILABLE) { snprintf(line, sizeof(line), "Update available: %s", bluetti_ota_latest()); lc = C_GREEN; }
+  else if (st == OTA_UPDATING) { snprintf(line, sizeof(line), "Updating... %d%%  (do not power off)", bluetti_ota_progress()); lc = C_SKY; }
+  else if (st == OTA_DONE) { snprintf(line, sizeof(line), "Done - restarting..."); lc = C_GREEN; }
+  else if (st == OTA_ERROR) { snprintf(line, sizeof(line), "Error: %s", bluetti_ota_error()); lc = C_AMBER; }
+  else { snprintf(line, sizeof(line), "Press CHECK to look for a new version."); }
+  lbl(scr, line, lc, &lv_font_montserrat_28, 250, 210);
+
+  // progress bar while updating
+  if (st == OTA_UPDATING || st == OTA_DONE) {
+    lv_obj_t *track = panel(scr, 250, 270, 760, 40, C_TILE, C_TILE_BD);
+    int w = 760 * (st == OTA_DONE ? 100 : bluetti_ota_progress()) / 100;
+    if (w < 4) w = 4;
+    lv_obj_t *fill = panel(track, 0, 0, w, 40, C_GREEN, C_GREEN);
+    lv_obj_set_style_radius(fill, 8, 0);
+  }
+
+  // CHECK button (disabled look while busy or offline)
+  bool busy = (st == OTA_CHECKING || st == OTA_UPDATING);
+  if (!busy && st != OTA_DONE) {
+    lv_obj_t *cb = panel(scr, 250, 340, 300, 90, 0x0C141B, wconn ? C_CYAN : C_GRAY);
+    lv_obj_set_style_border_width(cb, 2, 0);
+    lv_obj_t *cl = lbl(cb, "CHECK", wconn ? C_CYAN : C_DIM, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(cl);
+    if (wconn) clk(cb, onUpdCheck, LV_EVENT_CLICKED, nullptr);
+  }
+  // UPDATE NOW button, only when an update is available
+  if (st == OTA_AVAILABLE && wconn) {
+    lv_obj_t *ub = panel(scr, 580, 340, 360, 90, 0x06261B, C_GREEN);
+    lv_obj_set_style_border_width(ub, 2, 0);
+    lv_obj_t *ul = lbl(ub, "UPDATE NOW", C_GREEN, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(ul);
+    clk(ub, onUpdApply, LV_EVENT_CLICKED, nullptr);
+  }
+
+  lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_14, 250, 470);
+  lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_14, 250, 496);
+
+  lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onUpdBack, LV_EVENT_CLICKED, nullptr);
+}
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
+  g_settingsActive = true;  // a second SETUP press now opens FIRMWARE
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  {  // firmware-update entry (top-right)
+    lv_obj_t *fw = panel(scr, 904, 52, 346, 60, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(fw, 2, 0);
+    char fwt[48];
+    snprintf(fwt, sizeof(fwt), "FIRMWARE  %s  >", bluetti_ota_version());  // or press SETUP again
+    lv_obj_t *fwl = lbl(fw, fwt, C_CYAN, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(fwl);
+    clk(fw, onUpdOpen, LV_EVENT_CLICKED, nullptr);
+  }
 
   // brightness (left) + beep volume (right), side by side
   lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 112);
@@ -2251,6 +2600,8 @@ static int g_capEntry = 0;  // Wh value being typed on the capacity keypad
 static int g_capEditExp = 0;  // 0 = editing main rated capacity, 1 = editing expansion battery
 static void showSlot();
 static void showCapPad();
+static void showConfig();
+static void showEco();
 static void onSlotOpen(lv_event_t *e) {
   g_slotEdit = (int)(intptr_t)lv_event_get_user_data(e);
   showSlot();
@@ -2456,6 +2807,188 @@ static void onDumpBtn(lv_event_t *) {
   }
   showSlot();
 }
+// ---- ECO: auto turn-off of AC / DC output when idle (V2 units) ----
+static int g_ecoAcOn, g_ecoAcW, g_ecoAcHrs, g_ecoDcOn, g_ecoDcW, g_ecoDcHrs;
+static void onEcoAcOn(lv_event_t *) { g_ecoAcOn = g_ecoAcOn ? 0 : 1; bluetti_ble_set_reg(g_slotEdit, 2017, (uint16_t)g_ecoAcOn); showEco(); }
+static void onEcoDcOn(lv_event_t *) { g_ecoDcOn = g_ecoDcOn ? 0 : 1; bluetti_ble_set_reg(g_slotEdit, 2014, (uint16_t)g_ecoDcOn); showEco(); }
+static void onEcoAcW(lv_event_t *e) {
+  g_ecoAcW += (int)(intptr_t)lv_event_get_user_data(e);
+  if (g_ecoAcW < 0) g_ecoAcW = 0;
+  if (g_ecoAcW > 300) g_ecoAcW = 300;
+  bluetti_ble_set_reg(g_slotEdit, 2019, (uint16_t)g_ecoAcW); showEco();
+}
+static void onEcoDcW(lv_event_t *e) {
+  g_ecoDcW += (int)(intptr_t)lv_event_get_user_data(e);
+  if (g_ecoDcW < 0) g_ecoDcW = 0;
+  if (g_ecoDcW > 300) g_ecoDcW = 300;
+  bluetti_ble_set_reg(g_slotEdit, 2016, (uint16_t)g_ecoDcW); showEco();
+}
+static void onEcoAcHrs(lv_event_t *) { g_ecoAcHrs = g_ecoAcHrs >= 4 ? 1 : g_ecoAcHrs + 1; bluetti_ble_set_reg(g_slotEdit, 2018, (uint16_t)g_ecoAcHrs); showEco(); }
+static void onEcoDcHrs(lv_event_t *) { g_ecoDcHrs = g_ecoDcHrs >= 4 ? 1 : g_ecoDcHrs + 1; bluetti_ble_set_reg(g_slotEdit, 2015, (uint16_t)g_ecoDcHrs); showEco(); }
+static void onEcoBack(lv_event_t *) { showConfig(); }
+static void onEcoOpen(lv_event_t *) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(g_slotEdit, &L);
+  g_ecoAcOn = L.ecoAcOn ? 1 : 0; g_ecoAcW = L.ecoAcW; g_ecoAcHrs = (L.ecoAcHrs >= 1 && L.ecoAcHrs <= 4) ? L.ecoAcHrs : 2;
+  g_ecoDcOn = L.ecoDcOn ? 1 : 0; g_ecoDcW = L.ecoDcW; g_ecoDcHrs = (L.ecoDcHrs >= 1 && L.ecoDcHrs <= 4) ? L.ecoDcHrs : 2;
+  showEco();
+}
+// one ECO output row: ON/OFF, below N W (-/+), for H h (tap)
+static void ecoRow(lv_obj_t *scr, int y, const char *label, int on, int w, int hrs,
+                   lv_event_cb_t onCb, lv_event_cb_t wCb, lv_event_cb_t hCb) {
+  lbl(scr, label, C_DIM, &lv_font_montserrat_28, 250, y - 2);
+  lv_obj_t *tb = panel(scr, 250, y + 30, 150, 80, on ? 0x06261B : C_TILE, on ? C_GREEN : C_GRAY);
+  lv_obj_set_style_border_width(tb, 2, 0);
+  lv_obj_t *tl = lbl(tb, on ? "ON" : "OFF", on ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(tl);
+  clk(tb, onCb, LV_EVENT_CLICKED, nullptr);
+  // threshold: below N W
+  lbl(scr, "below", C_DIM, &lv_font_montserrat_14, 420, y + 6);
+  lv_obj_t *wm = panel(scr, 420, y + 30, 70, 80, 0x0C141B, C_GRAY);
+  lv_obj_set_style_border_width(wm, 2, 0);
+  lv_obj_t *wml = lbl(wm, "-", C_SKY, &lv_font_montserrat_48, 0, 0); lv_obj_center(wml);
+  clk(wm, wCb, LV_EVENT_CLICKED, (void *)(intptr_t)(-5));
+  lv_obj_t *wv = panel(scr, 494, y + 30, 150, 80, C_TILE, C_TILE_BD);
+  char wt[16]; snprintf(wt, sizeof(wt), "%d W", w);
+  lv_obj_t *wvl = lbl(wv, wt, C_LIGHT, &lv_font_montserrat_28, 0, 0); lv_obj_center(wvl);
+  lv_obj_t *wp = panel(scr, 648, y + 30, 70, 80, 0x0C141B, C_GRAY);
+  lv_obj_set_style_border_width(wp, 2, 0);
+  lv_obj_t *wpl = lbl(wp, "+", C_SKY, &lv_font_montserrat_48, 0, 0); lv_obj_center(wpl);
+  clk(wp, wCb, LV_EVENT_CLICKED, (void *)(intptr_t)5);
+  // time: for H h
+  lbl(scr, "for", C_DIM, &lv_font_montserrat_14, 740, y + 6);
+  lv_obj_t *hb = panel(scr, 740, y + 30, 150, 80, C_TILE, C_CYAN);
+  lv_obj_set_style_border_width(hb, 2, 0);
+  char ht[16]; snprintf(ht, sizeof(ht), "%d h  >", hrs);
+  lv_obj_t *hl = lbl(hb, ht, C_LIGHT, &lv_font_montserrat_28, 0, 0); lv_obj_center(hl);
+  clk(hb, hCb, LV_EVENT_CLICKED, nullptr);
+}
+static void showEco() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  char nm[24];
+  bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
+  char title[56];
+  snprintf(title, sizeof(title), "ECO  -  Unit %d  %.16s", g_slotEdit + 1, nm[0] ? nm : "BLUETTI");
+  lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "turn the output off when it stays below the power for the time", C_DIM, &lv_font_montserrat_14, 250, 116);
+  ecoRow(scr, 170, "AC OUTPUT", g_ecoAcOn, g_ecoAcW, g_ecoAcHrs, onEcoAcOn, onEcoAcW, onEcoAcHrs);
+  ecoRow(scr, 330, "DC OUTPUT", g_ecoDcOn, g_ecoDcW, g_ecoDcHrs, onEcoDcOn, onEcoDcW, onEcoDcHrs);
+  lbl(scr, "changes apply on the next sync", C_DIM, &lv_font_montserrat_14, 250, 500);
+  lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onEcoBack, LV_EVENT_CLICKED, nullptr);
+}
+// ---- CONFIG: V2 (AORA/Elite) charge settings for the edited slot ----
+// ---- CONFIG: V2 (AORA/Elite) charge settings for the edited slot ----
+// Values are read back from the unit; each change is queued and takes effect on
+// the next sync. Offered only for connected V2 units (live.cfgValid).
+static int g_cfgMax, g_cfgMin, g_cfgMode, g_cfgLift, g_cfgDisp;  // optimistic copy while editing
+static const char *DISP_TO[] = {"?", "?", "30 sec", "1 min", "5 min", "never"};  // index = R2067 value
+static const char *CHG_MODE[] = {"STANDARD", "SILENT", "TURBO", "?", "CUSTOM"};
+static void onCfgMaxDelta(lv_event_t *e) {
+  int d = (int)(intptr_t)lv_event_get_user_data(e);
+  g_cfgMax += d;
+  if (g_cfgMax > 100) g_cfgMax = 100;
+  if (g_cfgMax < g_cfgMin + 5) g_cfgMax = g_cfgMin + 5;  // keep limit above floor
+  bluetti_ble_set_reg(g_slotEdit, 2023, (uint16_t)g_cfgMax);
+  showConfig();
+}
+static void onCfgMinDelta(lv_event_t *e) {
+  int d = (int)(intptr_t)lv_event_get_user_data(e);
+  g_cfgMin += d;
+  if (g_cfgMin < 0) g_cfgMin = 0;
+  if (g_cfgMin > g_cfgMax - 5) g_cfgMin = g_cfgMax - 5;
+  bluetti_ble_set_reg(g_slotEdit, 2022, (uint16_t)g_cfgMin);
+  showConfig();
+}
+static void onCfgMode(lv_event_t *) {
+  g_cfgMode = g_cfgMode == 0 ? 1 : g_cfgMode == 1 ? 2 : 0;  // STANDARD -> SILENT -> TURBO
+  bluetti_ble_set_reg(g_slotEdit, 2020, (uint16_t)g_cfgMode);
+  showConfig();
+}
+static void onCfgLift(lv_event_t *) {
+  g_cfgLift = g_cfgLift ? 0 : 1;
+  bluetti_ble_set_reg(g_slotEdit, 2021, (uint16_t)g_cfgLift);
+  showConfig();
+}
+static void onCfgDisp(lv_event_t *) {
+  g_cfgDisp = (g_cfgDisp >= 5 || g_cfgDisp < 2) ? 2 : g_cfgDisp + 1;
+  bluetti_ble_set_reg(g_slotEdit, 2067, (uint16_t)g_cfgDisp);
+  showConfig();
+}
+static void onCfgBack(lv_event_t *) { showSlot(); }
+static void onConfigOpen(lv_event_t *) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(g_slotEdit, &L);
+  g_cfgMax = (L.socMax >= 1 && L.socMax <= 100) ? L.socMax : 100;
+  g_cfgMin = (L.socMin >= 0 && L.socMin <= 100) ? L.socMin : 0;
+  g_cfgMode = (L.chargeMode >= 0 && L.chargeMode <= 4) ? L.chargeMode : 0;
+  g_cfgLift = L.powerLift ? 1 : 0;
+  g_cfgDisp = (L.dispTimeout >= 2 && L.dispTimeout <= 5) ? L.dispTimeout : 3;
+  showConfig();
+}
+static void showConfig() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  char nm[24];
+  bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
+  char title[56];
+  snprintf(title, sizeof(title), "CONFIG  -  Unit %d  %.16s", g_slotEdit + 1, nm[0] ? nm : "BLUETTI");
+  lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "changes apply on the next sync", C_DIM, &lv_font_montserrat_14, 250, 116);
+
+  // charge limit (upper SOC) and discharge floor (lower SOC)
+  stepperRow(scr, 250, 150, "CHARGE LIMIT (stop charging at)", g_cfgMax, "%", 5, onCfgMaxDelta);
+  stepperRow(scr, 250, 290, "DISCHARGE FLOOR (stop output at)", g_cfgMin, "%", 5, onCfgMinDelta);
+
+  // charging mode (tap to cycle)
+  lbl(scr, "CHARGING MODE", C_DIM, &lv_font_montserrat_28, 250, 426);
+  lv_obj_t *mp = panel(scr, 250, 458, 504, 80, C_TILE, C_CYAN);
+  lv_obj_set_style_border_width(mp, 2, 0);
+  char mv[32];
+  snprintf(mv, sizeof(mv), "%s  >", CHG_MODE[g_cfgMode & 7]);
+  lv_obj_t *ml = lbl(mp, mv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(ml);
+  clk(mp, onCfgMode, LV_EVENT_CLICKED, nullptr);
+  lbl(scr, "STANDARD / SILENT (quiet, slower) / TURBO (fastest)", C_DIM, &lv_font_montserrat_14, 250, 548);
+
+  // power lifting (tap to toggle)
+  lbl(scr, "POWER LIFTING", C_DIM, &lv_font_montserrat_28, 820, 150);
+  lv_obj_t *pl = panel(scr, 820, 182, 300, 80, g_cfgLift ? 0x06261B : C_TILE, g_cfgLift ? C_GREEN : C_GRAY);
+  lv_obj_set_style_border_width(pl, 2, 0);
+  lv_obj_t *pll = lbl(pl, g_cfgLift ? "ON" : "OFF", g_cfgLift ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(pll);
+  clk(pl, onCfgLift, LV_EVENT_CLICKED, nullptr);
+
+  // ECO settings (own sub-screen)
+  lv_obj_t *eb = panel(scr, 820, 320, 300, 80, 0x0C141B, C_CYAN);
+  lv_obj_set_style_border_width(eb, 2, 0);
+  lv_obj_t *el = lbl(eb, "ECO SETTINGS >", C_CYAN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(el);
+  clk(eb, onEcoOpen, LV_EVENT_CLICKED, nullptr);
+
+  // screen timeout (tap to cycle)
+  lbl(scr, "SCREEN TIMEOUT", C_DIM, &lv_font_montserrat_28, 820, 426);
+  lv_obj_t *dp = panel(scr, 820, 458, 300, 80, C_TILE, C_CYAN);
+  lv_obj_set_style_border_width(dp, 2, 0);
+  char dv[24];
+  snprintf(dv, sizeof(dv), "%s  >", DISP_TO[(g_cfgDisp >= 2 && g_cfgDisp <= 5) ? g_cfgDisp : 0]);
+  lv_obj_t *dl = lbl(dp, dv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(dl);
+  clk(dp, onCfgDisp, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(back, onCfgBack, LV_EVENT_CLICKED, nullptr);
+}
+
 static void showSlot() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -2527,6 +3060,17 @@ static void showSlot() {
     lv_obj_center(g_dumpLbl);
     clk(db, onDumpBtn, LV_EVENT_CLICKED, nullptr);
     lbl(scr, "read-only survey -> SD: REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
+  }
+  {
+    bluetti_live_t L;
+    bluetti_ble_get_live(g_slotEdit, &L);
+    if (L.connected && L.cfgValid) {  // V2 charge settings
+      lv_obj_t *cb = panel(scr, 510, 610, 300, 64, 0x0C141B, C_CYAN);
+      lv_obj_set_style_border_width(cb, 2, 0);
+      lv_obj_t *cl = lbl(cb, "CHARGE SETTINGS >", C_CYAN, &lv_font_montserrat_28, 0, 0);
+      lv_obj_center(cl);
+      clk(cb, onConfigOpen, LV_EVENT_CLICKED, nullptr);
+    }
   }
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
@@ -2780,6 +3324,7 @@ extern "C" void app_main(void) {
   // radio path is already settled; run in its own task so a slow co-processor
   // RPC can never stall the UI loop. If the C6 can't do Wi-Fi this just logs
   // and BLE is unaffected.
+  bluetti_ota_begin();  // confirm this image so rollback keeps it
   xTaskCreate([](void *) { bluetti_wifi_begin(); vTaskDelete(nullptr); }, "wifi_init", 6144, nullptr, 1, nullptr);
 
   // Run the UI above the BLE poll task (priority 1) so touch and screen
@@ -2828,6 +3373,7 @@ extern "C" void app_main(void) {
     bool moved = applyLive();
     if ((moved || g_uiDirty) && g_screen == 0 && dashChanged()) showDashboard();
     if (moved && g_screen == 1) showOverview();  // refresh the 4-up overview live
+    if (moved && g_screen == 3) showCell();      // refresh the CELL screen live
     g_uiDirty = false;
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
     if (g_liveSub) {

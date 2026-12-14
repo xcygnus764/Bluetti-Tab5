@@ -1,4 +1,10 @@
 # Name,   Type, SubType, Offset,   Size
+# Two app slots for OTA. The running app stays untouched while the other slot is
+# written, so a failed update just reboots into the current firmware.
+# nvs keeps its offset/size, so registered units, capacities and stats survive
+# the one-time switch from the old single-partition (factory) layout.
 nvs,      data, nvs,     0x9000,   0x6000
-phy_init, data, phy,     0xf000,   0x1000
-factory,  app,  factory, 0x10000,  0x600000
+otadata,  data, ota,     0xf000,   0x2000
+phy_init, data, phy,     0x11000,  0x1000
+ota_0,    app,  ota_0,   0x20000,  0x5E0000
+ota_1,    app,  ota_1,   0x600000, 0x5E0000

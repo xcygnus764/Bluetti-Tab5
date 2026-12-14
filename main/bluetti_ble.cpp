@@ -14,6 +14,7 @@
 #include <cstdarg>
 #include "esp_timer.h"
 #include <string>
+#include <ctime>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -107,6 +108,7 @@ struct Link {
   bool handshake_done, session_has_data;
   bool encrypted;       // true = V2 crypto session; false = V1 plaintext Modbus
   bool plain_tried;     // V1 plaintext probe already attempted this connection
+  bool layout_v1;       // old register layout (AC200L/AC300/EB3A...): SOC R43, powers R36-39
   int64_t sub_us;       // esp_timer time at subscribe, 0 = not subscribed yet
   uint16_t rawlen;      // bytes buffered in rawbuf (V1 plaintext reassembly)
   uint8_t rawbuf[320];
@@ -256,6 +258,16 @@ void bluetti_ble_set_output(int idx, int which, bool on) {
   xQueueSend(L[idx].cmd_q, &c, 0);
   if (s_wake) xSemaphoreGive(s_wake);  // act now, don't wait for the next poll
 }
+void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
+  // V2 only: do not write these registers to a V1-layout unit.
+  if (L[idx].layout_v1 || !L[idx].encrypted) return;
+  Cmd c;
+  c.reg = reg;
+  c.val = val;
+  xQueueSend(L[idx].cmd_q, &c, 0);
+  if (s_wake) xSemaphoreGive(s_wake);
+}
 void bluetti_ble_set_led_mode(int idx, int mode) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
   if (mode < 0) mode = 0;
@@ -307,6 +319,25 @@ static void free_link(Link &lk) {
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
 }
+// Models that use the old (V1) register layout, per bluetti-bt-lib's
+// BaseDeviceV1 list: model name at R10, SOC R43, powers R36-39, AC/DC R3007/3008.
+// The name is normalised (spaces dropped, upper-case) before comparing.
+static bool is_v1_layout(const char *name) {
+  static const char *const V1[] = {"AC200L", "AC200M", "AC200MAX", "AC200PL", "AC300",
+                                   "AC500", "EB3A", "EP500", "EP500P"};
+  char k[24];
+  size_t o = 0;
+  for (size_t i = 0; name && name[i] && o + 1 < sizeof(k); i++) {
+    unsigned char c = (unsigned char)name[i];
+    if (c == ' ' || c == '_' || c == '-') continue;
+    k[o++] = (char)toupper(c);
+  }
+  k[o] = 0;
+  for (const char *m : V1)
+    if (strcmp(k, m) == 0) return true;
+  return false;
+}
+
 // Connect registered slot i to the advertising address (L[i] serves slot i).
 static int conn_gap_event(struct ble_gap_event *event, void *arg);
 static void maybe_scan(void);
@@ -320,6 +351,7 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   lk.session_has_data = false;
   lk.encrypted = true;
   lk.plain_tried = false;
+  lk.layout_v1 = is_v1_layout(slots[i].name);
   lk.sub_us = 0;
   lk.rawlen = 0;
   xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
@@ -485,23 +517,37 @@ static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu,
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
   if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
-    if ((size_t)lk.rawlen + len > sizeof(lk.rawbuf)) lk.rawlen = 0;  // overflow: resync
-    memcpy(lk.rawbuf + lk.rawlen, data, len);
-    lk.rawlen += len;
-    while (lk.rawlen >= 1 && lk.rawbuf[0] != 0x01)  // drop stray bytes before a frame start
-      memmove(lk.rawbuf, lk.rawbuf + 1, --lk.rawlen);
+    // rawbuf/rawlen are shared with transact() (poll task); this runs in the
+    // NimBLE host task. Without the lock a reset in transact() between the
+    // length check and memmove() underflowed rawlen and crashed the Tab5
+    // (seen as a reboot during the AC200L register survey).
+    xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
+    size_t have = lk.rawlen;
+    if (len > sizeof(lk.rawbuf)) len = sizeof(lk.rawbuf);
+    if (have + len > sizeof(lk.rawbuf)) have = 0;  // overflow: resync
+    memcpy(lk.rawbuf + have, data, len);
+    have += len;
+    size_t skip = 0;
+    while (skip < have && lk.rawbuf[skip] != 0x01) skip++;  // drop stray bytes before a frame start
+    if (skip) { memmove(lk.rawbuf, lk.rawbuf + skip, have - skip); have -= skip; }
     for (;;) {
-      if (lk.rawlen < 3) break;
-      size_t expected = (lk.rawbuf[1] & 0x80) ? 5 : (size_t)3 + lk.rawbuf[2] + 2;
-      if (lk.rawlen < expected) break;
+      if (have < 3) break;
+      uint8_t fn = lk.rawbuf[1];
+      size_t expected;
+      if (fn & 0x80) expected = 5;                      // exception: addr fn code crc crc
+      else if (fn == 0x06 || fn == 0x10) expected = 8;  // write echo: addr fn reg reg val val crc crc
+      else expected = (size_t)3 + lk.rawbuf[2] + 2;     // read: addr fn count data... crc crc
+      if (have < expected) break;
       Frame f;
       f.len = expected < sizeof(f.data) ? expected : sizeof(f.data);
       memcpy(f.data, lk.rawbuf, f.len);
       lk.session_has_data = true;
       xQueueSend(lk.resp_q, &f, 0);
-      memmove(lk.rawbuf, lk.rawbuf + expected, lk.rawlen - expected);
-      lk.rawlen -= expected;
+      memmove(lk.rawbuf, lk.rawbuf + expected, have - expected);
+      have -= expected;
     }
+    lk.rawlen = (uint16_t)have;
+    xSemaphoreGive(lk.crypto_lock);
     return;
   }
   Bytes out;
@@ -547,7 +593,9 @@ static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
     tx = lk.crypto->encrypt(req);
     xSemaphoreGive(lk.crypto_lock);
   } else {
+    xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
     lk.rawlen = 0;  // drop any stale partial frame before a new request
+    xSemaphoreGive(lk.crypto_lock);
     tx = req;
   }
   if (write_chr(lk, tx.data(), tx.size()) != 0) return false;
@@ -573,7 +621,175 @@ static bool write_reg(Link &lk, uint16_t addr, uint16_t value) {
   return bluetti::parseWrite(frame, value);
 }
 
+// ---- temperature sampling log (old V1 layout units, e.g. AC200L) ----
+// Appends candidate temperature registers to /sdcard/TEMPLOGn.CSV on every
+// poll (~5 s) so the pack temperature can be told apart from the inverter
+// temperature while the fan starts and stops. Opened/closed in the poll task.
+static volatile int s_tlog_req = -1;     // slot to start logging, -1 = none
+static volatile bool s_tlog_stop = false;
+static volatile int s_tlog_slot = -1;    // slot being logged, -1 = off
+static volatile int s_tlog_lines = 0;
+static FILE *s_tlog_f = nullptr;
+static const long TLOG_MAX_BYTES = 4L * 1024 * 1024;
+
+static void tlog_service(void) {
+  if (s_tlog_stop) {
+    s_tlog_stop = false;
+    s_tlog_req = -1;
+    if (s_tlog_f) { fclose(s_tlog_f); s_tlog_f = nullptr; }
+    s_tlog_slot = -1;
+  }
+  int r = s_tlog_req;
+  if (r >= 0) {
+    s_tlog_req = -1;
+    if (s_tlog_f) { fclose(s_tlog_f); s_tlog_f = nullptr; }
+    char fn[40];
+    snprintf(fn, sizeof(fn), "/sdcard/TEMPLOG%d.CSV", r + 1);
+    s_tlog_f = fopen(fn, "a");
+    if (s_tlog_f) {
+      if (ftell(s_tlog_f) == 0) {
+        if (L[r].layout_v1)
+          fprintf(s_tlog_f, "time,uptime_s,soc,ac_out_w,ac_in_w,dc_in_w,pack_v,pack_a,"
+                            "R41,R89,R91,R95,R97,R121,R122,R123\n");
+        else
+          fprintf(s_tlog_f, "time,uptime_s,soc,ac_out_w,ac_in_w,dc_in_w,pack_v,pack_a,"
+                            "R6007,R6115,R6116,R6117,R6120,R6121,R6305\n");
+      }
+      s_tlog_slot = r;
+      s_tlog_lines = 0;
+    } else {
+      ESP_LOGW(T, "[templog] cannot open %s (no SD card?)", fn);
+      s_tlog_slot = -1;
+    }
+  }
+}
+bool bluetti_ble_templog_start(int idx) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return false;
+  const Link &lk = L[idx];
+  // old V1 layout (AC200L ...) or a plaintext AORA-layout unit (AC60 / AC60P)
+  if (!lk.in_use || !lk.handshake_done || (!lk.layout_v1 && lk.encrypted)) return false;
+  s_tlog_stop = false;
+  s_tlog_req = idx;
+  if (s_wake) xSemaphoreGive(s_wake);
+  return true;
+}
+void bluetti_ble_templog_stop(void) {
+  s_tlog_stop = true;
+  if (s_wake) xSemaphoreGive(s_wake);
+}
+int bluetti_ble_templog_state(int *lines) {
+  if (lines) *lines = s_tlog_lines;
+  return s_tlog_slot;
+}
+
+// Old (V1) register layout, e.g. AC200L. Only what bluetti-bt-lib documents is
+// read; pack voltage/current, remaining time and temperature are not known yet
+// for this layout and are left as "unknown".
+static void poll_one_v1(Link &lk) {
+  Cmd c;
+  while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) {
+    if (c.reg == REG_AC) write_reg(lk, 3007, c.val);
+    else if (c.reg == REG_DC) write_reg(lk, 3008, c.val);
+    // no light register known for this layout: ignore LED commands
+  }
+  Bytes a, e;
+  bool okA = read_regs(lk, 10, 34, a);           // R10-43: model, serial, powers, SOC
+  bool okE = okA && read_regs(lk, 3007, 2, e);   // R3007 AC, R3008 DC
+  Bytes b, cv;
+  bool okB = okA && read_regs(lk, 89, 11, b);    // R89-99: R92 pack V, R93 pack I, R95 temp (AC200L dump)
+  bool okC = okA && read_regs(lk, 105, 16, cv);  // R105-120: cell voltages, mV (AC200L / AC300)
+  if (!okA) { ESP_LOGW(T, "[conn %u] poll (V1) failed", lk.conn); return; }
+
+  xSemaphoreTake(lk.live_lock, portMAX_DELAY);
+  char m[13];
+  size_t mn = 0;
+  for (size_t i = 0; i < 12 && i < a.size(); i++) {  // plain ASCII, not byte-swapped
+    unsigned char ch = a[i];
+    if (ch == 0) break;
+    if (ch >= 0x20 && ch < 0x7f) m[mn++] = (char)ch;
+  }
+  m[mn] = 0;
+  while (mn > 0 && m[mn - 1] == ' ') m[--mn] = 0;
+  if (mn > 0) snprintf(lk.live.model, sizeof(lk.live.model), "%s", m);
+  int soc = bluetti::u16(a, 10, 43);
+  lk.live.soc = (soc >= 0 && soc <= 100) ? soc : lk.live.soc;
+  lk.live.dcIn = bluetti::u16(a, 10, 36);
+  lk.live.acIn = bluetti::u16(a, 10, 37);
+  lk.live.acOut = bluetti::u16(a, 10, 38);
+  lk.live.dcOut = bluetti::u16(a, 10, 39);
+  int in = lk.live.acIn + lk.live.dcIn, out = lk.live.acOut + lk.live.dcOut;
+  lk.live.chgState = in > out ? 1 : out > 0 ? 2 : 0;
+  // From one AC200L dump (790 W load, SOC 68%): R92 = 5122 (51.22 V),
+  // R93 = 169 (16.9 A, ~865 W at the pack), R95 = 21 (deg C, = R121 - 41).
+  // Sign of R93 while charging is not confirmed yet, so keep the magnitude and
+  // let chgState give the direction.
+  if (okB) {
+    int v = bluetti::u16(b, 89, 92), cur = (int16_t)bluetti::u16(b, 89, 93), t = bluetti::u16(b, 89, 95);
+    lk.live.packV = (v > 1000 && v < 7000) ? v : 0;  // 10-70 V plausible
+    lk.live.packI = cur < 0 ? -cur : cur;
+    lk.live.tempC = (t >= 1 && t <= 80) ? t : -100;
+  } else {
+    lk.live.packV = 0;
+    lk.live.packI = 0;
+    lk.live.tempC = -100;
+  }
+  lk.live.minFull = 0;   // not found yet for this layout
+  lk.live.minEmpty = 0;
+  if (okC) {
+    int n = 0;
+    for (int i = 0; i < 16; i++) {
+      int mv = bluetti::u16(cv, 105, (uint16_t)(105 + i));
+      if (mv < 2000 || mv > 4500) break;  // first implausible value ends the list
+      lk.live.cellMv[n++] = mv;
+    }
+    lk.live.cellCount = n;
+    lk.live.cellSeries = n;
+    lk.live.cellMaxMv = lk.live.cellMinMv = 0;
+    lk.live.cellMaxNo = lk.live.cellMinNo = 0;
+    for (int i = 0; i < n; i++) {
+      if (lk.live.cellMaxNo == 0 || lk.live.cellMv[i] > lk.live.cellMaxMv) { lk.live.cellMaxMv = lk.live.cellMv[i]; lk.live.cellMaxNo = i + 1; }
+      if (lk.live.cellMinNo == 0 || lk.live.cellMv[i] < lk.live.cellMinMv) { lk.live.cellMinMv = lk.live.cellMv[i]; lk.live.cellMinNo = i + 1; }
+    }
+  }
+  lk.live.ledMode = 0;
+  lk.live.ledOn = false;
+  if (okE) {
+    lk.live.acOn = bluetti::u16(e, 3007, 3007) != 0;
+    lk.live.dcOn = bluetti::u16(e, 3007, 3008) != 0;
+  }
+  int ai = lk.live.acIn, ao = lk.live.acOut, di = lk.live.dcIn, pv = lk.live.packV, pi = lk.live.packI;
+  xSemaphoreGive(lk.live_lock);
+  lk.dirty = true;
+  ESP_LOGI(T, "[conn %u] poll ok (V1): SOC=%d%% AC in/out=%d/%d", lk.conn, soc, ai, ao);
+
+  if (s_tlog_f && s_tlog_slot == (int)(&lk - L) && okB) {
+    Bytes t3;
+    bool okT = read_regs(lk, 121, 3, t3);
+    char ts[24] = "";
+    time_t now = time(nullptr);
+    struct tm tmv;
+    if (localtime_r(&now, &tmv) && tmv.tm_year + 1900 >= 2024) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
+    fprintf(s_tlog_f, "%s,%lld,%d,%d,%d,%d,%.2f,%.1f,%u,%u,%u,%u,%u,",
+            ts, (long long)(esp_timer_get_time() / 1000000), soc, ao, ai, di, pv / 100.0, pi / 10.0,
+            (unsigned)bluetti::u16(a, 10, 41), (unsigned)bluetti::u16(b, 89, 89), (unsigned)bluetti::u16(b, 89, 91),
+            (unsigned)bluetti::u16(b, 89, 95), (unsigned)bluetti::u16(b, 89, 97));
+    if (okT)
+      fprintf(s_tlog_f, "%u,%u,%u\n", (unsigned)bluetti::u16(t3, 121, 121), (unsigned)bluetti::u16(t3, 121, 122),
+              (unsigned)bluetti::u16(t3, 121, 123));
+    else
+      fprintf(s_tlog_f, ",,\n");
+    fflush(s_tlog_f);
+    s_tlog_lines = s_tlog_lines + 1;
+    if (ftell(s_tlog_f) > TLOG_MAX_BYTES) {  // keep the SD card from filling up
+      fclose(s_tlog_f);
+      s_tlog_f = nullptr;
+      s_tlog_slot = -1;
+    }
+  }
+}
+
 static void poll_one(Link &lk, TickType_t &pack_at) {
+  if (lk.layout_v1) { poll_one_v1(lk); return; }
   Cmd c;
   while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) write_reg(lk, c.reg, c.val);
 
@@ -581,6 +797,23 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   bool okA = read_regs(lk, 100, 20, a);
   bool okB = okA && read_regs(lk, 140, 8, b);
   bool okC = okA && read_regs(lk, REG_LED, 6, e);
+  // V2 (AORA/Elite, encrypted) charge settings: R2020 mode, R2021 power lifting,
+  // R2022 discharge floor %, R2023 charge limit %. Not read on AC60 (plaintext)
+  // or V1 units, so the CONFIG screen stays hidden for those.
+  Bytes cf;
+  bool okCf = okA && !lk.layout_v1 && lk.encrypted && read_regs(lk, 2014, 10, cf);  // R2014-2023
+  // AC60 / AC60P (plaintext, AORA-style layout): R6115 temp, R6116 / R6117
+  // lowest / highest cell (mV), R6120 / R6121 further temperatures.
+  Bytes g;
+  bool okG = okA && !lk.encrypted && read_regs(lk, 6115, 7, g);
+  // Per-cell voltages (AORA family) from R6302 on, mV. R6300 is NOT the count
+  // (AORA300: 3, AORA10: 0), so the cells are the run of plausible values from
+  // R6302, accepted only when their sum matches the pack voltage R100:
+  //   AORA300 R6302-6304 = 3248 3249 3250, sum 9.747 V = R100 9.75 V (3S)
+  //   AORA10  R6302-6303 = 3320 3317,      sum 6.637 V = R100 6.63 V (2S)
+  // AC60P has zeros there and falls back to R6116 / R6117 (lowest / highest).
+  Bytes hc;
+  bool okH = okA && read_regs(lk, 6300, 18, hc);
   bool okD = false;
   if (okA && (pack_at == 0 || xTaskGetTickCount() - pack_at > pdMS_TO_TICKS(60000))) {
     pack_at = xTaskGetTickCount();
@@ -610,18 +843,112 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     lk.live.acOn = bluetti::u16(e, REG_LED, REG_AC) != 0;
     lk.live.dcOn = bluetti::u16(e, REG_LED, REG_DC) != 0;
   }
+  if (okCf) {
+    int mo = bluetti::u16(cf, 2014, 2020), lo = bluetti::u16(cf, 2014, 2022), hi = bluetti::u16(cf, 2014, 2023);
+    lk.live.chargeMode = mo;
+    lk.live.powerLift = bluetti::u16(cf, 2014, 2021) ? 1 : 0;
+    if (lo <= 100) lk.live.socMin = lo;
+    if (hi >= 1 && hi <= 100) lk.live.socMax = hi;
+    lk.live.ecoDcOn = bluetti::u16(cf, 2014, 2014) ? 1 : 0;
+    int dh = bluetti::u16(cf, 2014, 2015);
+    lk.live.ecoDcHrs = (dh >= 1 && dh <= 4) ? dh : lk.live.ecoDcHrs;
+    lk.live.ecoDcW = bluetti::u16(cf, 2014, 2016);
+    lk.live.ecoAcOn = bluetti::u16(cf, 2014, 2017) ? 1 : 0;
+    int ah = bluetti::u16(cf, 2014, 2018);
+    lk.live.ecoAcHrs = (ah >= 1 && ah <= 4) ? ah : lk.live.ecoAcHrs;
+    lk.live.ecoAcW = bluetti::u16(cf, 2014, 2019);
+    Bytes dt;
+    if (read_regs(lk, 2067, 1, dt)) {  // screen timeout (R2067)
+      int v = bluetti::u16(dt, 2067, 2067);
+      if (v >= 2 && v <= 5) lk.live.dispTimeout = v;
+    }
+    lk.live.cfgValid = 1;
+  }
   if (okD) {
     int traw = bluetti::u16(d, 6005, 6007);
     if (traw < 1 || traw > 120) {  // AORA30mini (and others) report temp at 6305, not 6007
       Bytes t;
       if (read_regs(lk, 6300, 6, t)) traw = bluetti::u16(t, 6300, 6305);
     }
+    if (traw < 1 || traw > 120) {  // AC60/AC60P: pack temp at 6115; AORA10: 6115 is 0, temp at 6120
+      Bytes t;
+      if (read_regs(lk, 6115, 6, t)) {
+        traw = bluetti::u16(t, 6115, 6115);
+        if (traw < 1 || traw > 120) traw = bluetti::u16(t, 6115, 6120);
+      }
+    }
     lk.live.tempC = (traw >= 1 && traw <= 120) ? traw - 41 : -100;
   }
-  int soc = lk.live.soc, ai = lk.live.acIn, ao = lk.live.acOut;
+  if (okG) {
+    int lo = bluetti::u16(g, 6115, 6116), hi = bluetti::u16(g, 6115, 6117);
+    bool ok = lo >= 2000 && lo <= 4500 && hi >= lo && hi <= 4500;
+    lk.live.cellCount = 0;  // only the extremes are known on this model
+    lk.live.cellMinMv = ok ? lo : 0;
+    lk.live.cellMaxMv = ok ? hi : 0;
+    lk.live.cellMinNo = lk.live.cellMaxNo = 0;
+    int avg = (lo + hi) / 2;
+    lk.live.cellSeries = (ok && lk.live.packV > 0) ? (lk.live.packV * 10 + avg / 2) / avg : 0;
+  }
+  if (okH) {
+    int n = 0;
+    long sum = 0;
+    for (int i = 0; i < 16; i++) {
+      int mv = bluetti::u16(hc, 6300, (uint16_t)(6302 + i));
+      if (mv < 2000 || mv > 4500) break;
+      lk.live.cellMv[n++] = mv;
+      sum += mv;
+    }
+    // Cross-check the sum against the pack voltage, but R100's scale varies:
+    // multi-cell packs report 0.01 V (AORA10 663 = 6.63 V), while a 1S pack
+    // reports 0.001 V (AORA100mini 3304 = 3.304 V). Accept either reading.
+    long pcv = (long)lk.live.packV * 10;  // mV if R100 is in 0.01 V
+    long pmv = (long)lk.live.packV;       // mV if R100 is in 0.001 V (1S)
+    long lo = sum * 8 / 10, hi = sum * 12 / 10;  // within 20 %
+    bool ok = n >= 1 && (lk.live.packV <= 0 || (pcv >= lo && pcv <= hi) || (pmv >= lo && pmv <= hi));
+    if (ok) {
+      lk.live.cellCount = n;
+      lk.live.cellSeries = n;
+      lk.live.cellMaxNo = lk.live.cellMinNo = 0;
+      for (int i = 0; i < n; i++) {
+        if (!lk.live.cellMaxNo || lk.live.cellMv[i] > lk.live.cellMaxMv) { lk.live.cellMaxMv = lk.live.cellMv[i]; lk.live.cellMaxNo = i + 1; }
+        if (!lk.live.cellMinNo || lk.live.cellMv[i] < lk.live.cellMinMv) { lk.live.cellMinMv = lk.live.cellMv[i]; lk.live.cellMinNo = i + 1; }
+      }
+    } else if (!okG) {
+      lk.live.cellCount = 0;
+      lk.live.cellMaxMv = lk.live.cellMinMv = 0;
+      lk.live.cellMaxNo = lk.live.cellMinNo = 0;
+    }
+  }
+  int soc = lk.live.soc, ai = lk.live.acIn, ao = lk.live.acOut, di = lk.live.dcIn;
+  int pv = lk.live.packV, pi = lk.live.packI;
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
   ESP_LOGI(T, "[conn %u] poll ok: SOC=%d%% AC in/out=%d/%d", lk.conn, soc, ai, ao);
+
+  // temperature sampling log for AC60-family units
+  if (s_tlog_f && s_tlog_slot == (int)(&lk - L) && okG) {
+    Bytes t1, t2;
+    bool ok1 = read_regs(lk, 6007, 1, t1), ok2 = read_regs(lk, 6305, 1, t2);
+    char ts[24] = "";
+    time_t now = time(nullptr);
+    struct tm tmv;
+    if (localtime_r(&now, &tmv) && tmv.tm_year + 1900 >= 2024) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
+    fprintf(s_tlog_f, "%s,%lld,%d,%d,%d,%d,%.2f,%.1f,", ts, (long long)(esp_timer_get_time() / 1000000), soc, ao, ai,
+            di, pv / 100.0, pi / 10.0);
+    if (ok1) fprintf(s_tlog_f, "%u", (unsigned)bluetti::u16(t1, 6007, 6007));
+    fprintf(s_tlog_f, ",%u,%u,%u,%u,%u,", (unsigned)bluetti::u16(g, 6115, 6115), (unsigned)bluetti::u16(g, 6115, 6116),
+            (unsigned)bluetti::u16(g, 6115, 6117), (unsigned)bluetti::u16(g, 6115, 6120),
+            (unsigned)bluetti::u16(g, 6115, 6121));
+    if (ok2) fprintf(s_tlog_f, "%u", (unsigned)bluetti::u16(t2, 6305, 6305));
+    fprintf(s_tlog_f, "\n");
+    fflush(s_tlog_f);
+    s_tlog_lines = s_tlog_lines + 1;
+    if (ftell(s_tlog_f) > TLOG_MAX_BYTES) {
+      fclose(s_tlog_f);
+      s_tlog_f = nullptr;
+      s_tlog_slot = -1;
+    }
+  }
 }
 
 // ---- register survey (read-only) ----
@@ -660,14 +987,31 @@ static void do_dump(int idx) {
   xSemaphoreGive(lk.live_lock);
   fprintf(f, "==== DUMP No.%d %s ====\n", idx + 1, model);
   fprintf(f, "format: R<first register>: values (decimal) ...\n");
+  // Old (V1) layout units keep their data in two small areas, so survey only
+  // those (about 1/20 of the full range); everything else gets the full sweep.
+  struct Range { uint32_t from, to; };
+  static const Range FULL[] = {{0, DUMP_END}};
+  static const Range V1R[] = {{0, 300}, {3000, 3100}};
+  const Range *rg = lk.layout_v1 ? V1R : FULL;
+  const int nrg = lk.layout_v1 ? (int)(sizeof(V1R) / sizeof(V1R[0])) : 1;
+  uint32_t total = 0;
+  for (int r = 0; r < nrg; r++) total += rg[r].to - rg[r].from;
+  fprintf(f, "ranges:");
+  for (int r = 0; r < nrg; r++) fprintf(f, " R%u-R%u", (unsigned)rg[r].from, (unsigned)(rg[r].to - 1));
+  fprintf(f, "%s\n", lk.layout_v1 ? " (old V1 layout, short survey)" : "");
   ESP_LOGI(T, "[dump] No.%d %s -> %s", idx + 1, model, fn);
 
-  s_resp_ms = 800;
+  // Old V1-layout units answer some blocks slowly; with 800 ms a late reply
+  // was taken as the NEXT block's answer (AC200L charging dump: R120.. shifted
+  // by 20). Their short survey is only 16 blocks, so wait the full 3 s there.
+  s_resp_ms = lk.layout_v1 ? 3000 : 800;
   int okBlocks = 0;
   bool stopped = false;
   TickType_t t0 = xTaskGetTickCount();
-  for (uint32_t a = 0; a < DUMP_END; a += DUMP_BLOCK) {
-    s_dump_pct = (int)(a * 100 / DUMP_END);
+  uint32_t done = 0;
+  for (int r = 0; r < nrg && !stopped; r++)
+  for (uint32_t a = rg[r].from; a < rg[r].to; a += DUMP_BLOCK, done += DUMP_BLOCK) {
+    s_dump_pct = (int)(done * 100 / total);
     if (s_dump_stop || !link_live(lk)) { stopped = true; break; }
     Bytes p;
     TickType_t t = xTaskGetTickCount();
@@ -721,14 +1065,16 @@ static bool try_plain_v1(Link &lk) {
   lk.rawlen = 0;
   conn_log("no crypto challenge in 3s — trying V1 plaintext Modbus read");
   Bytes frame;
-  if (transact(lk, bluetti::buildRead(100, 1), frame)) {
+  if (transact(lk, bluetti::buildRead(lk.layout_v1 ? 10 : 100, 1), frame)) {
     lk.handshake_done = true;
     set_live(lk, true, false);
     conn_log("V1 plaintext reply (%u bytes) — unencrypted session open, polling", (unsigned)frame.size());
     return true;
   }
   lk.encrypted = true;  // no answer: revert so a late V2 challenge can still land
+  xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
   lk.rawlen = 0;
+  xSemaphoreGive(lk.crypto_lock);
   conn_log("no V1 plaintext reply — reverting to V2 handshake wait");
   return false;
 }
@@ -742,6 +1088,7 @@ static void poll_task(void *arg) {
       s_dump_req = -1;
       do_dump(dq);
     }
+    tlog_service();
     bool any = false;
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
       Link &lk = L[i];

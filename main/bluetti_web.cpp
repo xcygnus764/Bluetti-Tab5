@@ -490,11 +490,41 @@ static esp_err_t h_sd(httpd_req_t *req) {
     if (ds == 2) h += "<p>調査が終わりました。上の一覧の REGDUMP のファイルを保存して送ってください。</p>";
     if (ds == 3) h += "<p>SD カードに書き込めませんでした。SD カードを確認してください。</p>";
     if (ds == 4) h += "<p>調査が途中で止まりました（中止または接続切れ）。途中までのファイルは残っています。</p>";
-    h += "<p>表示中の号機のレジスタ 0〜7999 を読み取り専用で読み、SD カードに保存します。"
-         "数分かかり、その間ほかの号機の表示は更新されません。</p>";
+    h += "<p>表示中の号機のレジスタ 0〜7999（AC200L など旧世代機は 0〜299 と 3000〜3099）を読み取り専用で読み、"
+         "SD カードに保存します。数分かかり（旧世代機は十数秒）、その間ほかの号機の表示は更新されません。</p>";
     h += "<p><a href='/api/dump'>表示中の号機で調査を始める</a></p>";
   }
+  // temperature sampling log (AC200L etc.)
+  h += "<h2>温度サンプリングログ（AC200L・AC60 など旧世代機）</h2>";
+  int tl = 0;
+  int ts = bluetti_ble_templog_state(&tl);
+  if (ts >= 0) {
+    h += "<p>記録中：" + std::to_string(ts + 1) + "号機 → TEMPLOG" + std::to_string(ts + 1) + ".CSV（" +
+         std::to_string(tl) + " 行、約5秒ごと）</p>";
+    h += "<p><a href='/api/templog?stop=1'>記録を止める</a></p>";
+  } else {
+    h += "<p>表示中の号機の温度候補レジスタと、SOC・出力・パック電圧/電流を約5秒ごとに SD カードの TEMPLOGn.CSV に"
+         "追記します（AC200L 系：R41・R89・R91・R95・R97・R121〜R123、AC60 系：R6007・R6115〜R6117・R6120・R6121・R6305）。"
+         "ファンが回ったり止まったりする間の変化を見て、インバーター温度とパック温度を見分けるためのものです。</p>";
+    h += "<p><a href='/api/templog'>表示中の号機で記録を始める</a></p>";
+  }
   h += "<p><a href='/stats'>統計</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
+// /api/templog — start (or ?stop=1) the temperature sampling log of one unit
+static esp_err_t h_templog(httpd_req_t *req) {
+  char v[8];
+  std::string h = PAGE_HEAD;
+  if (qarg(req, "stop", v, sizeof v)) {
+    bluetti_ble_templog_stop();
+    h += "<p>温度ログの記録を止めました。</p>";
+  } else if (bluetti_ble_templog_start(webSlot(req))) {
+    h += "<p>温度ログの記録を始めました。止めるまで約5秒ごとに追記します。</p>";
+  } else {
+    h += "<p>始められませんでした。表示中の号機が接続済みの旧世代機（AC200L・AC60 など）か確認してください。</p>";
+  }
+  h += "<p><a href='/sd'>SD / ログ に戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 
@@ -574,7 +604,7 @@ static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t 
 void bluetti_web_begin(void) {
   if (s_httpd) return;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 20;
+  cfg.max_uri_handlers = 24;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
@@ -600,6 +630,7 @@ void bluetti_web_begin(void) {
   reg("/sd/file", HTTP_GET, h_sdfile);
   reg("/connlog", HTTP_GET, h_connlog);
   reg("/api/dump", HTTP_GET, h_dump);
+  reg("/api/templog", HTTP_GET, h_templog);
 
   if (!s_mdns && mdns_init() == ESP_OK) {
     mdns_hostname_set("bluetti");

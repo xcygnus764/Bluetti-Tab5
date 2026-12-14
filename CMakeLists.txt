@@ -6,7 +6,8 @@ project(bluetti-tab5)
 
 # Auto-generate a single merged binary for EasyLoader Packer / M5Burner on every
 # build. Flash the result at offset 0x0 (chip esp32p4). Offsets match this
-# project's flash args: bootloader @0x2000, partition table @0x8000, app @0x10000.
+# project's flash args: bootloader @0x2000, partition table @0x8000, app @0x20000
+# (ota_0; the OTA layout moved the app up from 0x10000).
 idf_build_get_property(python PYTHON)
 add_custom_command(
     OUTPUT "${CMAKE_BINARY_DIR}/bluetti-tab5-merged.bin"
@@ -15,7 +16,7 @@ add_custom_command(
             --flash_mode qio --flash_freq 80m --flash_size 16MB
             0x2000  "${CMAKE_BINARY_DIR}/bootloader/bootloader.bin"
             0x8000  "${CMAKE_BINARY_DIR}/partition_table/partition-table.bin"
-            0x10000 "${CMAKE_BINARY_DIR}/bluetti-tab5.bin"
+            0x20000 "${CMAKE_BINARY_DIR}/bluetti-tab5.bin"
     DEPENDS gen_project_binary
     VERBATIM
     COMMENT "Merging bootloader + partitions + app -> bluetti-tab5-merged.bin (for EasyLoader Packer)")

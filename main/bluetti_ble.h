@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,24 @@ typedef struct {
   int packV;           // battery pack voltage, 0.01 V units (reg 100)
   int packI;           // battery pack current, 0.1 A units, signed (reg 101)
   char model[24];      // e.g. "AORA300"
+  // cell voltages (CELL screen). cellCount = per-cell values in cellMv[]
+  // (0 = this model gives only max/min); cellMaxMv/cellMinMv 0 = unknown.
+  int cellCount;
+  int cellMv[16];      // mV, cell 1..cellCount
+  int cellMaxMv, cellMinMv;
+  int cellMaxNo, cellMinNo;  // 1-based cell number, 0 = unknown
+  int cellSeries;      // cells in series (from the values or pack V / cell V), 0 = unknown
+  // V2 (AORA/Elite, encrypted) charge settings. cfgValid 0 = not a V2 unit or
+  // not read yet, so the CONFIG screen is offered only when cfgValid is set.
+  int cfgValid;
+  int chargeMode;      // R2020: 0 standard, 1 silent, 2 turbo, 4 custom
+  int socMin;          // R2022: discharge floor %, 0-100
+  int socMax;          // R2023: charge limit %, 0-100
+  int powerLift;       // R2021: 0/1
+  // ECO: auto turn-off when the output stays below a threshold for a time.
+  int ecoAcOn, ecoAcW, ecoAcHrs;  // R2017 on, R2019 min W, R2018 hours 1-4
+  int ecoDcOn, ecoDcW, ecoDcHrs;  // R2014 on, R2016 min W, R2015 hours 1-4
+  int dispTimeout;                // R2067: 2=30s 3=1min 4=5min 5=never
 } bluetti_live_t;
 
 // Start the NimBLE host, scan, connect to every BLUETTI found (up to the max),
@@ -46,6 +65,10 @@ void bluetti_ble_set_output(int idx, int which, bool on);
 
 // Queue a built-in-light mode on slot idx: 0 off, 1 cool, 2 warm, 3 SOS.
 void bluetti_ble_set_led_mode(int idx, int mode);
+// Write one holding register on a V2 unit (charge limit, charging mode, ...).
+// Queued like the AC/DC/LED commands and applied on the next poll. No effect on
+// V1-layout units (the CONFIG screen is offered for V2 units only).
+void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val);
 
 // Fill buf with slot idx's peer MAC ("AA:BB:..."). False if the slot is free.
 bool bluetti_ble_get_mac(int idx, char *buf, int n);
@@ -73,11 +96,20 @@ int bluetti_ble_slot_sb_dc(int slot);             // DC standby watts
 void bluetti_ble_slot_set_standby(int slot, int ac, int dc);
 
 // ---- register survey (read-only, for collecting an unknown model's map) ----
-// Reads holding registers 0-7999 of slot idx and writes the ones that answer
+// Reads holding registers 0-7999 (old V1-layout units: 0-299 and 3000-3099)
+// of slot idx and writes the ones that answer
 // to /sdcard/REGDUMPn.TXT (n = idx + 1). Takes a few minutes; the other units
 // are not polled meanwhile. start() is false if the slot is not connected or
 // a survey is already running.
 bool bluetti_ble_dump_start(int idx);
+
+// ---- temperature sampling log (old V1-layout units such as AC200L) ----
+// Appends candidate temperature registers to /sdcard/TEMPLOGn.CSV on every
+// poll (~5 s) until stopped (or 4 MB). start() is false if the slot is not a
+// connected V1-layout unit. state() = slot being logged, or -1.
+bool bluetti_ble_templog_start(int idx);
+void bluetti_ble_templog_stop(void);
+int bluetti_ble_templog_state(int *lines);
 void bluetti_ble_dump_stop(void);
 // 0 idle, 1 running, 2 done, 3 cannot write the SD card, 4 stopped / link lost.
 int bluetti_ble_dump_state(int *pct);

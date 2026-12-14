@@ -2,22 +2,31 @@
 
 BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
 AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のプログラムです。
-最大4号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
-microSD カードを挿すと設定を自動でバックアップし、書き込みソフトで新しい版にしても設定が自動で戻ります。1分ごとの記録（CSV）も残します。
+最大8号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
+一度書き込めば、以降は Wi-Fi 経由の OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で本体だけで更新できます。初回書き込みも、PC の Chrome / Edge からブラウザだけで行えます（ESP Web Tools）。
+microSD カードを挿すと設定を自動でバックアップし、新しい版にしても設定が自動で戻ります。1分ごとの記録（CSV）も残します。
 
 CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）の Tab5 移植版です。画面は横向き 1280×720、電力量の計算方式は CoreS3 版と同じです。
+
+## はじめての書き込み（ブラウザだけ）
+
+パソコンの **Chrome / Edge**（Windows / Mac）で次のページを開き、Tab5 を USB でつないで「書き込む」を押すだけです。ソフトのインストールは不要です。
+
+**▶ https://xcygnus764.github.io/Bluetti-Tab5/flash.html**
+
+スマホ・Safari・Firefox は非対応です。書き込んでも登録済みの号機や設定は残ります。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で更新できます。Windows 用の EasyLoader（`firmware/bluetti-tab5-firmware.zip`）での書き込みもできます（かんたんガイド参照）。
 
 ## どのガイドを読めばいい？
 
 | あなた | 読むもの | 書き込み方法 |
 |---|---|---|
-| とにかく使いたい（プログラムの知識なし） | **`BLUETTI-Tab5-easy-guide.pdf`**（かんたんガイド） | `firmware/bluetti-tab5-firmware.zip` を展開して EasyLoader で Burn |
-| プログラムを変更したい・開発環境がある | **`BLUETTI-Tab5-advanced-guide.pdf`**（上級者向けガイド） | ESP-IDF v5.4.5 でビルドして書き込み |
+| とにかく使いたい（プログラムの知識なし） | **`BLUETTI-Tab5-easy-guide.pdf`**（かんたんガイド） | PC の Chrome / Edge で書き込みページを開くだけ（下記）。以降は Wi-Fi の OTA |
+| プログラムを変更したい・開発環境がある | **`BLUETTI-Tab5-advanced-guide.pdf`**（上級者向けガイド） | ESP-IDF v5.4.5 でビルドして書き込み。OTA 配信・ブラウザ書き込みの作り方も記載 |
 | 不具合や未対応機種の調査に協力する | **`BLUETTI-Tab5-log-guide.pdf`**（ログの取り方ガイド） | — |
 
 ファイル名をクリックし、右上のダウンロードボタン（↓）でダウンロードできます。
 
-> `firmware/bluetti-tab5-firmware.zip` で書き込むと、Tab5 に保存された登録号機や設定は初期化されます。SD カードがあれば起動時に自動で復元されます。
+> `firmware/bluetti-tab5-firmware.zip` で書き込むと、Tab5 に保存された登録号機や設定は初期化されます。SD カードがあれば起動時に自動で復元されます。Wi-Fi 経由の OTA 更新では設定は消えません。
 
 ## 動作確認済み
 
@@ -26,11 +35,15 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 - PC：Windows 11
 - 無線：ESP32-C6（esp-hosted / SDIO）経由の BLE 接続と Wi-Fi STA
 - Wi-Fi / Siri：iPhone のテザリング経由で、ショートカット（Siri）からの AC / DC 操作と状態の読み上げ、`bluetti.local` の操作ページ・`/stats`・`/settings`・`/sd`、Siri ショートカット追加用 QR コード（画面と Web）
-- EasyLoader（`firmware/bluetti-tab5-firmware.zip`）での書き込み、ビルドごとのマージ bin 自動生成
+- 書き込み：EasyLoader（`firmware/bluetti-tab5-firmware.zip`）、ビルドごとのマージ bin 自動生成、ブラウザ書き込み（ESP Web Tools、GitHub Pages の `flash.html` / `flash-beta.html`、検証版は合言葉で保護）
+- OTA（Wi-Fi 経由のファームウェア更新）：GitHub の版情報を確認し、本体の FIRMWARE 画面から更新。2スロット＋ロールバックで文鎮化を回避、新しい版のときだけ提案、設定は保持。release / beta の2チャンネル
 - microSD カード：設定の自動バックアップと、書き込み後の自動復元（欠けたキーのみ補完）、設定画面の BACKUP NOW / RESTORE、1分ごとの CSV 記録、`/stats` の統計グラフ（日・月・年）
 - 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態の表示、ビープ音と音量調整
 - 調査用の記録：レジスタ調査（REG DUMP → `REGDUMPn.TXT`）、操作の履歴（`EVENTS.TXT`）、再起動の時刻と理由（`BOOT.TXT`）。`bluetti.local/sd` から取り出し
-- 残り時間（LEFT / FULL、本体計算値＋自前推定）、電池の電圧と W（CELL）、電池温度、機種からの定格容量の自動設定（AUTO）
+- 残り時間（LEFT / FULL、本体計算値＋自前推定）、電池の電圧と W（CELL）、電池温度、機種からの定格容量の自動設定（AUTO）、拡張バッテリー容量の加算
+- CELL 画面：セルごとの電圧をバーで表示（パック電圧・最高／最低セル）
+- V2（AORA）設定：充電上限・放電下限・充電モード・パワーリフティング・画面消灯時間・ECO（AC/DC）を本体の CONFIG 画面から設定
+- 温度サンプリング（`TEMPLOGn.TXT`）：温度候補レジスタの常時記録（インバーター温度と電池温度の切り分け調査用）
 - 外部照明（Grove - MOSFET を Port.A に接続、G53 で PWM 調光）：`bluetti.local` と Siri「明るさ0〜10」
 
 同じ世代（暗号化 V2 プロトコル）の他の機種でも動く可能性がありますが、未確認です。
@@ -45,11 +58,13 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 | `BLUETTI-Tab5-log-guide.pdf` | ログの取り方ガイド（レジスタ調査・操作履歴・再起動履歴の取り出し方） |
 | `main/main.cpp` | 本体プログラム（画面・タッチ・電力量・統計・設定・SD・音） |
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |
-| `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き |
+| `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き |
+| `main/bluetti_ota.*` | OTA（版の確認・ダウンロード・書き込み・ロールバック確定） |
 | `main/bluetti_web.*` | Wi-Fi 時の HTTP サーバー・Siri API・QR |
 | `main/bluetti_sound.*` / `bluetti_backup.*` / `bluetti_wifi.*` | 音／SD バックアップ・復元／Wi-Fi・NTP |
-| `scripts/merge_bin.py` | 書き込み用の1ファイル（`bluetti-tab5-merged.bin`）を作る |
-| `CMakeLists.txt` / `sdkconfig.defaults` / `partitions.csv` | ビルド設定 |
+| `flash.html` / `flash-beta.html` / `manifest-*.json` / `ota/` | ブラウザ書き込みページと OTA 配信ファイル |
+| `scripts/merge_bin.py` / `scripts/make_guides.py` | 書き込み用の1ファイルを作る／ガイド PDF を生成 |
+| `CMakeLists.txt` / `sdkconfig.defaults` / `partitions.csv` | ビルド設定（`partitions.csv` は OTA 2スロット構成） |
 
 ## ビルド（概要）
 
@@ -61,7 +76,9 @@ idf.py build
 idf.py -p COMxx flash monitor
 ```
 
-ビルドのたびに EasyLoader 用の `build/bluetti-tab5-merged.bin` が自動生成されます。詳しくは上級者向けガイドを参照してください。
+ビルドのたびに EasyLoader 用の `build/bluetti-tab5-merged.bin` が自動生成されます。
+
+OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソフトウェア AES）、Memory allocation strategy を External SPIRAM にします（内部 RAM 不足で TLS が失敗するのを防ぐため。`sdkconfig.defaults` に記録済み）。新しい版の配信は、`FW_VERSION`（`main/bluetti_ota.cpp`）を上げてビルドし、`build/bluetti-tab5.bin` を `ota/<channel>/` に置いて `latest.txt` を更新します。詳しくは上級者向けガイドを参照してください。
 
 ## 注意
 
@@ -85,4 +102,5 @@ idf.py -p COMxx flash monitor
 - 通信と暗号化の処理は [nicpottier/bluetti-esp32-controller](https://github.com/nicpottier/bluetti-esp32-controller)（MIT License）を移植した CoreS3 版からの移植です。
 - 画面・タッチ・音・SD・RTC・電池は espp の M5Stack Tab5 BSP、BLE は NimBLE、Wi-Fi / BLE トランスポートは esp-hosted / esp_wifi_remote を使っています。
 - 書き込みソフトは M5Stack の EasyLoader Packer（esptool 内蔵）で作成しています。
-- 画面フォント：Montserrat（SIL Open Font License）。ガイド PDF のフォント：IPAexゴシック（IPA フォントライセンス）。
+- 画面フォント：Montserrat（SIL Open Font License）。ガイド PDF は `scripts/make_guides.py` で生成（フォントは IPAゴシック、IPA フォントライセンス）。
+- ブラウザ書き込みは ESP Web Tools（tasmota フォーク）を使用。

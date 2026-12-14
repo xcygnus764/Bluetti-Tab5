@@ -16,6 +16,8 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 スマホ・Safari・Firefox は非対応です。書き込んでも登録済みの号機や設定は残ります。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で更新できます。Windows 用の EasyLoader（`firmware/bluetti-tab5-firmware.zip`）での書き込みもできます（かんたんガイド参照）。
 
+**動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AC60 ／ AC60P ／ AC200L（暗号化前の旧世代機にも自動対応、他機種は未確認）。最大8号機まで同時接続できます。
+
 ## どのガイドを読めばいい？
 
 | あなた | 読むもの | 書き込み方法 |
@@ -31,7 +33,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 ## 動作確認済み
 
 - 本体：M5Stack Tab5（ESP32-P4、電池内蔵、横向き 1280×720）
-- ポータブル電源：BLUETTI AORA300（Elite 300）、AORA10
+- ポータブル電源：BLUETTI AORA300（Elite 300）、AORA10、AC60、AC60P、AC200L（暗号化前の旧世代機にも自動対応、他機種は未確認）
 - PC：Windows 11
 - 無線：ESP32-C6（esp-hosted / SDIO）経由の BLE 接続と Wi-Fi STA
 - Wi-Fi / Siri：iPhone のテザリング経由で、ショートカット（Siri）からの AC / DC 操作と状態の読み上げ、`bluetti.local` の操作ページ・`/stats`・`/settings`・`/sd`、Siri ショートカット追加用 QR コード（画面と Web）

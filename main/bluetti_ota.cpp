@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -15,15 +16,39 @@
 #include "bluetti_wifi.h"
 #include "bluetti_ble.h"
 
-// ====== edit these two lines when cutting a build ======
-#define FW_VERSION "2026-12-15.4"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
-#define FW_CHANNEL "beta"         // "beta" for test builds, "release" for public
-// =======================================================
+// ====== set the channel when cutting a build (the version is automatic) ======
+#define FW_CHANNEL "beta"   // "beta" for test builds, "release" for public
+// =============================================================================
 
 // Public GitHub path. The channel folder is appended at run time.
 #define OTA_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/"
 
 static const char *T = "ota";
+
+// The firmware version is derived automatically from the build date + time as
+// "YYYY-MM-DD.HHMMSS": every build is unique and newer builds sort AFTER older
+// ones by a plain string compare, so there is no manual version to bump. When
+// publishing, set ota/<channel>/latest.txt to this exact string (it is shown on
+// the FIRMWARE screen and printed to the boot log).
+static const char *fw_version(void) {
+  static char v[24] = {0};
+  if (!v[0]) {
+    static const char *mons = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char mon[4] = {__DATE__[0], __DATE__[1], __DATE__[2], 0};  // __DATE__ = "Mmm DD YYYY"
+    const char *p = strstr(mons, mon);
+    int m = p ? (int)((p - mons) / 3) + 1 : 0;
+    int day = atoi(__DATE__ + 4);
+    int year = atoi(__DATE__ + 7);
+    int hh = atoi(__TIME__);          // __TIME__ = "HH:MM:SS"
+    int mm = atoi(__TIME__ + 3);
+    int ss = atoi(__TIME__ + 6);
+    // modulo-bound each field so -Wformat-truncation can see they are small
+    snprintf(v, sizeof(v), "%04u-%02u-%02u.%02u%02u%02u",
+             (unsigned)year % 10000u, (unsigned)m % 100u, (unsigned)day % 100u,
+             (unsigned)hh % 100u, (unsigned)mm % 100u, (unsigned)ss % 100u);
+  }
+  return v;
+}
 
 static volatile ota_state_t s_state = OTA_IDLE;
 static volatile int s_progress = 0;
@@ -31,7 +56,7 @@ static char s_latest[32] = "";
 static char s_error[64] = "";
 static volatile bool s_busy = false;  // a check/apply task is running
 
-const char *bluetti_ota_version(void) { return FW_VERSION; }
+const char *bluetti_ota_version(void) { return fw_version(); }
 const char *bluetti_ota_channel(void) { return FW_CHANNEL; }
 ota_state_t bluetti_ota_state(void) { return s_state; }
 int bluetti_ota_progress(void) { return s_progress; }
@@ -53,7 +78,7 @@ void bluetti_ota_begin(void) {
   esp_ota_img_states_t st;
   if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
     esp_ota_mark_app_valid_cancel_rollback();
-    ESP_LOGI(T, "running image marked valid (%s, %s)", run->label, FW_VERSION);
+    ESP_LOGI(T, "running image marked valid (%s, %s)", run->label, fw_version());
   }
 }
 
@@ -96,9 +121,9 @@ static void check_task(void *) {
     // or older. Versions are "YYYY-MM-DD.N" (zero-padded date, single-digit
     // sequence), so a plain string compare orders them chronologically. This
     // stops a stale/older latest.txt from showing a phantom "downgrade".
-    bool newer = strcmp(body, FW_VERSION) > 0;
+    bool newer = strcmp(body, fw_version()) > 0;
     s_state = newer ? OTA_AVAILABLE : OTA_UPTODATE;
-    ESP_LOGI(T, "latest=%s current=%s -> %s", body, FW_VERSION, newer ? "update" : "up-to-date");
+    ESP_LOGI(T, "latest=%s current=%s -> %s", body, fw_version(), newer ? "update" : "up-to-date");
   } else {
     if (!s_error[0]) snprintf(s_error, sizeof(s_error), "read failed");
     s_state = OTA_ERROR;

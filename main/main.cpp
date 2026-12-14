@@ -32,6 +32,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_system.h"  // esp_restart() for the manual restore button
+#include "esp_heap_caps.h"  // heap diagnostics (reboot-on-AC-off investigation)
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -101,6 +102,7 @@ static int g_dashShownPanel = -1;
 // units[i] mirror BLE link slot i.
 static bool g_live_connected = false;  // is the *current* unit connected
 static int g_screen = 0;               // 0 dashboard, 1 overview, 2 sub-screen
+static volatile bool g_fwNew = false;  // a newer firmware is published (set by the background OTA check)
 static bool g_settingsActive = false;  // true while the SETTINGS screen is shown (SETUP again -> FIRMWARE)
 // an auto-refreshing sub-screen (DEVICE/slot): rebuilt when link status changes
 static void (*g_liveSub)() = nullptr;
@@ -420,6 +422,15 @@ static void hmText(float h, char *b, size_t n) {  // 6.33 -> "6:20", 41.5 -> "1d
 static volatile bool g_uiDirty = false;  // request a dashboard rebuild from the UI loop
 static volatile long g_pendingEpoch = 0;  // clock to apply (UTC epoch) from the UI loop
 static bool g_webStarted = false;         // web / Siri server started once Wi-Fi is up
+// ---- heap diagnostics (reboot-on-AC-off investigation) ----
+// Internal RAM is the tight pool on the P4 (BLE x2 + LVGL + esp-hosted). If a
+// slow leak/fragmentation is behind the AC-off reboot, free/largest-block will
+// trend down over hours and be low on the line just before a crash.
+static void heapInfo(unsigned &freeKB, unsigned &maxKB) {
+  freeKB = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+  maxKB  = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024);
+}
+
 // ---- operation history -> /sdcard/EVENTS.TXT ----
 // Who switched what, and when: requests from the screen / browser / Siri, and
 // changes seen on the station itself (its own buttons or the official app).
@@ -915,8 +926,16 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   for (int i = 0; i < 4; i++) {
     bool on = navActive && (i == 0);  // highlight handled by caller via showScreen
     lv_obj_t *nv = panel(side, 16, 164 + i * 124, 178, 104, 0x091320, 0x2B4150);
-    lv_obj_t *nl = lbl(nv, navs[i], 0x7FA0B2, &lv_font_montserrat_28, 0, 0);
+    bool fwBadge = (i == 1 && g_fwNew);  // new firmware published -> flag SETUP (leads to FIRMWARE)
+    lv_obj_t *nl = lbl(nv, navs[i], fwBadge ? 0xF5B53A : 0x7FA0B2, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(nl);
+    if (fwBadge) {  // amber dot + hint so it reads across the room
+      lv_obj_t *d = panel(nv, 150, 10, 16, 16, 0xF5B53A, 0xF5B53A);
+      lv_obj_set_style_radius(d, 8, 0);
+      lv_obj_set_style_border_width(d, 0, 0);
+      lv_obj_t *h = lbl(nv, "NEW FW", 0xF5B53A, &lv_font_montserrat_14, 0, 0);
+      lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -8);
+    }
     clk(nv, onNav, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     (void)on;
   }
@@ -3167,17 +3186,20 @@ static void cryptoSelfTest() {
 static void eventsFlush() {
   if (!g_evQ || uxQueueMessagesWaiting(g_evQ) == 0) return;
   FILE *f = g_sdOk ? fopen("/sdcard/events.txt", "a") : nullptr;
+  unsigned fk, mk; heapInfo(fk, mk);  // heap now ~= the toggle that queued these events
   UiEvent e;
   while (xQueueReceive(g_evQ, &e, 0) == pdTRUE) {
     char ts[24] = "no clock";
     struct tm t;
     if (nowTm(&t)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &t);
-    char line[112];
+    char line[160];
     if (e.unit >= 0)
       snprintf(line, sizeof(line), "%s No.%d %s%s%s%s", ts, e.unit + 1, e.text, e.src[0] ? " (" : "", e.src,
                e.src[0] ? ")" : "");
     else
       snprintf(line, sizeof(line), "%s %s%s%s%s", ts, e.text, e.src[0] ? " (" : "", e.src, e.src[0] ? ")" : "");
+    size_t ln = strlen(line);
+    snprintf(line + ln, sizeof(line) - ln, "  [heap %uK/%uK]", fk, mk);  // diagnostic suffix
     ESP_LOGI(TAG, "event: %s", line);
     if (f) fprintf(f, "%s\n", line);
   }
@@ -3202,6 +3224,11 @@ static void sdLogTick() {
   } else {
     snprintf(fn, sizeof(fn), "/sdcard/notime.csv");
     snprintf(ts, sizeof(ts), "%lu", (unsigned long)(now / 1000000));
+  }
+  {  // per-minute internal-heap trend (reboot-on-AC-off investigation)
+    unsigned fk, mk; heapInfo(fk, mk);
+    FILE *hf = fopen("/sdcard/heaplog.csv", "a");
+    if (hf) { fprintf(hf, "%s,%u,%u\n", ts, fk, mk); fclose(hf); }
   }
   bool isNew = (access(fn, F_OK) != 0);
   errno = 0;
@@ -3304,7 +3331,8 @@ extern "C" void app_main(void) {
       struct tm bt;
       char bts[24] = "no clock";
       if (nowTm(&bt)) strftime(bts, sizeof(bts), "%Y-%m-%d %H:%M:%S", &bt);
-      fprintf(tf, "boot %s reason=%s code=%d\n", bts, rr, rrNum);
+      unsigned fk, mk; heapInfo(fk, mk);
+      fprintf(tf, "boot %s reason=%s code=%d heap_free=%uK max=%uK\n", bts, rr, rrNum, fk, mk);
       fclose(tf);
       ESP_LOGI(TAG, "SD write test OK (/sdcard/boot.txt)");
     } else {
@@ -3399,6 +3427,22 @@ extern "C" void app_main(void) {
     }
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
+    // Background firmware check so the dashboard can flag a new version without a
+    // manual CHECK: ~20s after boot, then every 3h. Skipped on sub-screens (the
+    // FIRMWARE screen runs its own check) and while an update is in progress.
+    if (beat % 100 == 0 && bluetti_wifi_state() == BW_CONNECTED && g_screen != 2) {
+      static int64_t s_fwChkAt = 0;
+      ota_state_t os = bluetti_ota_state();
+      if (os != OTA_CHECKING && os != OTA_UPDATING) {
+        int64_t nowu = esp_timer_get_time();
+        bool due = s_fwChkAt == 0 ? (nowu > 20000000LL) : (nowu - s_fwChkAt > 10800000000LL);
+        if (due) { s_fwChkAt = nowu; bluetti_ota_check(); }
+      }
+      bool was = g_fwNew;
+      if (os == OTA_AVAILABLE) g_fwNew = true;
+      else if (os == OTA_UPTODATE) g_fwNew = false;
+      if (g_fwNew != was && g_screen == 0) showDashboard();  // show/clear the SETUP badge now
+    }
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }

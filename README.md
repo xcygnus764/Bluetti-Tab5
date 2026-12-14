@@ -1,7 +1,7 @@
-# BLUETTI コントローラー（M5Stack Tab5 版）
+# Display Plus — BLUETTI コントローラー（M5Stack Tab5 版）
 
-BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
-AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のプログラムです。
+**Display Plus** は、BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
+AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のソフトウェアです。
 最大8号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
 一度書き込めば、以降は Wi-Fi 経由の OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で本体だけで更新できます。初回書き込みも、PC の Chrome / Edge からブラウザだけで行えます（ESP Web Tools）。
 microSD カードを挿すと設定を自動でバックアップし、新しい版にしても設定が自動で戻ります。1分ごとの記録（CSV）も残します。

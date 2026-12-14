@@ -51,6 +51,7 @@ CALLBD  = colors.HexColor('#e7c667')
 S = {
  'title':   ParagraphStyle('title', fontName=FONT, fontSize=26, leading=32, textColor=TEAL),
  'ptype':   ParagraphStyle('ptype', fontName=FONT, fontSize=10.5, leading=15, textColor=MUTED),
+ 'gtitle':  ParagraphStyle('gtitle', fontName=FONT, fontSize=15, leading=20, textColor=INK),
  'lead':    ParagraphStyle('lead', fontName=FONT, fontSize=10.5, leading=16, textColor=INK),
  'fw':      ParagraphStyle('fw', fontName=FONT, fontSize=8.5, leading=13, textColor=MUTED),
  'h1':      ParagraphStyle('h1', fontName=FONT, fontSize=14.5, leading=19, textColor=TEAL,
@@ -178,10 +179,11 @@ def build_guide(outfile, guide_title, footer_name, lead_text, cover_notes, fw_li
     story = []
     # ---- cover ----
     story.append(Spacer(0, 6))
-    story.append(Paragraph('M5Stack Tab5 (ESP32-P4) 用ファームウェア', S['ptype']))
+    story.append(Paragraph('M5Stack Tab5 (ESP32-P4) 用 BLUETTI コントローラー', S['ptype']))
     story.append(Spacer(0, 10))
-    story.append(Paragraph('BLUETTI コントローラー', S['ptype']))
-    story.append(Paragraph(esc(guide_title), S['title']))
+    story.append(Paragraph('Display Plus', S['title']))
+    story.append(Spacer(0, 3))
+    story.append(Paragraph(esc(guide_title), S['gtitle']))
     story.append(Spacer(0, 8))
     story.append(Paragraph(esc(lead_text), S['lead']))
     story.append(Spacer(0, 16))
@@ -214,7 +216,7 @@ def build_guide(outfile, guide_title, footer_name, lead_text, cover_notes, fw_li
         canvas.setFont(FONT, 7.6)
         canvas.setFillColor(MUTED)
         canvas.drawString(MARGIN, y - 4.2 * mm,
-                          'BLUETTI コントローラー（M5Stack Tab5 版） — ' + footer_name)
+                          'Display Plus（BLUETTI コントローラー・M5Stack Tab5 版） — ' + footer_name)
         canvas.drawRightString(PAGE_W - MARGIN, y - 4.2 * mm, str(d.page))
         canvas.restoreState()
 

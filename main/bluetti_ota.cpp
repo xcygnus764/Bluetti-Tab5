@@ -16,7 +16,7 @@
 #include "bluetti_ble.h"
 
 // ====== edit these two lines when cutting a build ======
-#define FW_VERSION "2026-12-15.3"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
+#define FW_VERSION "2026-12-15.4"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
 #define FW_CHANNEL "beta"         // "beta" for test builds, "release" for public
 // =======================================================
 
@@ -39,7 +39,11 @@ const char *bluetti_ota_latest(void) { return s_latest; }
 const char *bluetti_ota_error(void) { return s_error; }
 
 static void url_for(char *out, size_t n, const char *leaf) {
-  snprintf(out, n, OTA_BASE "%s/%s", FW_CHANNEL, leaf);
+  // Append a unique query string. raw.githubusercontent.com caches via its CDN
+  // for ~5 min, so right after a publish it can hand back a stale latest.txt or
+  // an old .bin. GitHub ignores the query but keys its cache on the full URL, so
+  // a fresh value each call defeats the stale cache.
+  snprintf(out, n, OTA_BASE "%s/%s?cb=%u", FW_CHANNEL, leaf, (unsigned)esp_log_timestamp());
 }
 
 void bluetti_ota_begin(void) {
@@ -88,9 +92,13 @@ static void check_task(void *) {
 
   if (ok) {
     snprintf(s_latest, sizeof(s_latest), "%s", body);
-    bool differ = strcmp(body, FW_VERSION) != 0;
-    s_state = differ ? OTA_AVAILABLE : OTA_UPTODATE;
-    ESP_LOGI(T, "latest=%s current=%s -> %s", body, FW_VERSION, differ ? "update" : "up-to-date");
+    // Offer an update only when the published version is NEWER, never the same
+    // or older. Versions are "YYYY-MM-DD.N" (zero-padded date, single-digit
+    // sequence), so a plain string compare orders them chronologically. This
+    // stops a stale/older latest.txt from showing a phantom "downgrade".
+    bool newer = strcmp(body, FW_VERSION) > 0;
+    s_state = newer ? OTA_AVAILABLE : OTA_UPTODATE;
+    ESP_LOGI(T, "latest=%s current=%s -> %s", body, FW_VERSION, newer ? "update" : "up-to-date");
   } else {
     if (!s_error[0]) snprintf(s_error, sizeof(s_error), "read failed");
     s_state = OTA_ERROR;

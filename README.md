@@ -14,7 +14,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 **▶ https://xcygnus764.github.io/Bluetti-Tab5/flash.html**
 
-スマホ・Safari・Firefox は非対応です。書き込んでも登録済みの号機や設定は残ります。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で更新できます。Windows 用の EasyLoader（`firmware/bluetti-tab5-firmware.zip`）での書き込みもできます（かんたんガイド参照）。
+スマホ・Safari・Firefox は非対応です。書き込んでも登録済みの号機や設定は残ります。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で更新できます。
 
 **動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AC60 ／ AC60P ／ AC200L（暗号化前の旧世代機にも自動対応、他機種は未確認）。最大8号機まで同時接続できます。
 
@@ -28,7 +28,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 ファイル名をクリックし、右上のダウンロードボタン（↓）でダウンロードできます。
 
-> `firmware/bluetti-tab5-firmware.zip` で書き込むと、Tab5 に保存された登録号機や設定は初期化されます。SD カードがあれば起動時に自動で復元されます。Wi-Fi 経由の OTA 更新では設定は消えません。
+> ブラウザ書き込みと OTA 更新では、登録号機や設定は消えません。万一チップを完全消去した場合も、SD カードに設定があれば起動時に自動で復元されます。
 
 ## 動作確認済み
 
@@ -37,7 +37,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 - PC：Windows 11
 - 無線：ESP32-C6（esp-hosted / SDIO）経由の BLE 接続と Wi-Fi STA
 - Wi-Fi / Siri：iPhone のテザリング経由で、ショートカット（Siri）からの AC / DC 操作と状態の読み上げ、`bluetti.local` の操作ページ・`/stats`・`/settings`・`/sd`、Siri ショートカット追加用 QR コード（画面と Web）
-- 書き込み：EasyLoader（`firmware/bluetti-tab5-firmware.zip`）、ビルドごとのマージ bin 自動生成、ブラウザ書き込み（ESP Web Tools、GitHub Pages の `flash.html` / `flash-beta.html`、検証版は合言葉で保護）
+- 書き込み：ブラウザ書き込み（ESP Web Tools、GitHub Pages の `flash.html` / `flash-beta.html`、検証版は合言葉で保護）。ビルドごとにマージ bin を自動生成（自分で配布用 .exe を作りたい開発者向け）
 - OTA（Wi-Fi 経由のファームウェア更新）：GitHub の版情報を確認し、本体の FIRMWARE 画面から更新。2スロット＋ロールバックで文鎮化を回避、新しい版のときだけ提案、設定は保持。release / beta の2チャンネル
 - microSD カード：設定の自動バックアップと、書き込み後の自動復元（欠けたキーのみ補完）、設定画面の BACKUP NOW / RESTORE、1分ごとの CSV 記録、`/stats` の統計グラフ（日・月・年）
 - 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態の表示、ビープ音と音量調整
@@ -54,7 +54,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 | パス | 内容 |
 |---|---|
-| `firmware/bluetti-tab5-firmware.zip` | 書き込みソフト（M5Stack EasyLoader Packer で作成、Windows 用） |
+| `flash.html` / `flash-beta.html` | ブラウザ書き込みページ（公開版 / 検証版） |
 | `BLUETTI-Tab5-easy-guide.pdf` | かんたんガイド（書き込みと使い方） |
 | `BLUETTI-Tab5-advanced-guide.pdf` | 上級者向けガイド（開発環境・ビルド・配布ファイルの作り方を含む） |
 | `BLUETTI-Tab5-log-guide.pdf` | ログの取り方ガイド（レジスタ調査・操作履歴・再起動履歴の取り出し方） |

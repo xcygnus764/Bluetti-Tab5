@@ -2033,6 +2033,13 @@ static void onRestoreNow(lv_event_t *) {
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
 static void showUpdate();
+static ota_state_t g_otaLastState = (ota_state_t)-1;
+static int g_otaLastProg = -1;
+static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
+  ota_state_t st = bluetti_ota_state();
+  int pr = bluetti_ota_progress();
+  if (st != g_otaLastState || pr != g_otaLastProg) showUpdate();  // state moved -> redraw
+}
 static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
 static void onUpdApply(lv_event_t *) { bluetti_ota_apply(); showUpdate(); }
 static void onUpdBack(lv_event_t *) { showSettings(); }
@@ -2041,7 +2048,7 @@ static void onUpdOpen(lv_event_t *) { showUpdate(); }
 static void showUpdate() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
-  g_liveSub = showUpdate;  // refresh while a check/download runs
+  g_screenTick = updateTick;  // poll OTA state so the screen leaves "Checking..." on its own
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "FIRMWARE UPDATE", C_CYAN, &lv_font_montserrat_48, 250, 56);
@@ -2100,6 +2107,8 @@ static void showUpdate() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onUpdBack, LV_EVENT_CLICKED, nullptr);
+  g_otaLastState = st;  // the tick redraws when this next changes
+  g_otaLastProg = bluetti_ota_progress();
 }
 static void showSettings() {
   g_screen = 2;

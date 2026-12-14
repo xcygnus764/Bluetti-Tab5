@@ -15,7 +15,7 @@
 #include "bluetti_wifi.h"
 
 // ====== edit these two lines when cutting a build ======
-#define FW_VERSION "2026-12-15.1"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
+#define FW_VERSION "2026-12-15.2"   // date.sequence (bump .N for another build the same day); shown on the UPDATE screen
 #define FW_CHANNEL "beta"         // "beta" for test builds, "release" for public
 // =======================================================
 
@@ -163,6 +163,7 @@ void bluetti_ota_check(void) {
     return;
   }
   s_busy = true;
+  s_state = OTA_CHECKING;  // show immediately; the task refines it
   // TLS needs a generous stack; the handshake buffers go to PSRAM.
   xTaskCreate(check_task, "ota_check", 9216, nullptr, 4, nullptr);
 }
@@ -175,5 +176,7 @@ void bluetti_ota_apply(void) {
     return;
   }
   s_busy = true;
+  s_state = OTA_UPDATING;
+  s_progress = 0;
   xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr);
 }

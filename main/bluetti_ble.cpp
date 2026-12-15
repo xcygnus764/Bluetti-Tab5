@@ -897,6 +897,15 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
       Bytes t;
       if (read_regs(lk, 6300, 6, t)) traw = bluetti::u16(t, 6300, 6305);
     }
+    // Units with a per-cell array (e.g. AC50B, 7S) put the pack-temp probe right
+    // after the last cell in the R6300 block (AC50B: cells R6302-6308, temp
+    // R6309). Prefer it before R6115: on these units R6115 is a non-temp value
+    // that still lands in 1..120 (AC50B R6115=116 -> a false 75 C after -41).
+    if ((traw < 1 || traw > 120) && okH) {
+      int k = 0;
+      while (k < 16) { int mv = bluetti::u16(hc, 6300, (uint16_t)(6302 + k)); if (mv < 2000 || mv > 4500) break; k++; }
+      if (k >= 3) { int tc = bluetti::u16(hc, 6300, (uint16_t)(6302 + k)); if (tc >= 1 && tc <= 120) traw = tc; }
+    }
     if (traw < 1 || traw > 120) {  // AC60/AC60P: pack temp at 6115; AORA10: 6115 is 0, temp at 6120
       Bytes t;
       if (read_regs(lk, 6115, 6, t)) {

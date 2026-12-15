@@ -45,7 +45,8 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 - 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態の表示、ビープ音と音量調整
 - 調査用の記録：レジスタ調査（REG DUMP → `REGDUMPn.TXT`）、操作の履歴（`EVENTS.TXT`）、再起動の時刻と理由（`BOOT.TXT`）。`bluetti.local/sd` から取り出し
 - 残り時間（LEFT / FULL、本体計算値＋自前推定）、電池の電圧と W（CELL）、電池温度、機種からの定格容量の自動設定（AUTO）、拡張バッテリー容量の加算
-- CELL 画面：セルごとの電圧をバーで表示（パック電圧・最高／最低セル）
+- 拡張バッテリー（B300 / B300K / B500K など）対応：CELL 画面で内蔵・拡張パックを切り替えて個別のセル・型番を表示。容量設定の「AUTO SUM」で接続中の拡張パックを自動合計して EXP に入力（AC200L など V1 系の拡張対応機）
+- CELL 画面：セルごとの電圧をバーで表示（パック電圧・最高／最低セル・PACK 切替）
 - V2（AORA）設定：充電上限・放電下限・充電モード・パワーリフティング・画面消灯時間・ECO（AC/DC）を本体の CONFIG 画面から設定
 - 温度サンプリング（`TEMPLOGn.TXT`）：温度候補レジスタの常時記録（インバーター温度と電池温度の切り分け調査用）
 - 外部照明（Grove - MOSFET を Port.A に接続、G53 で PWM 調光）：`bluetti.local` と Siri「明るさ0〜10」

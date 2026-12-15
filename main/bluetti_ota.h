@@ -37,7 +37,13 @@ const char *bluetti_ota_version(void);  // this build's version, e.g. "2026-12-1
 const char *bluetti_ota_channel(void);  // "release" or "beta"
 
 void bluetti_ota_check(void);           // async: fetch latest version, set state
-void bluetti_ota_apply(void);           // async: download, write, reboot on success
+void bluetti_ota_apply(void);           // async: download the latest, write, reboot on success
+void bluetti_ota_apply_version(const char *ver);  // async: install a specific recent build (beta downgrade)
+
+// Recent-version list for the beta downgrade picker (ota/<channel>/versions.txt).
+void bluetti_ota_list_fetch(void);      // async: fetch the recent version list
+int bluetti_ota_list_state(void);       // -1 loading, -2 error, >=0 = number of versions
+const char *bluetti_ota_list_item(int i);  // version string for row i (0..count-1)
 
 ota_state_t bluetti_ota_state(void);
 int bluetti_ota_progress(void);         // 0-100 while OTA_UPDATING

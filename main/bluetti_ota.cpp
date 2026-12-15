@@ -38,6 +38,9 @@ static volatile int s_progress = 0;
 static char s_latest[32] = "";
 static char s_error[64] = "";
 static volatile bool s_busy = false;  // a check/apply task is running
+static char s_apply_leaf[48] = "bluetti-tab5.bin";  // which bin apply_task pulls (latest, or builds/<ver>.bin)
+static char s_vers[3][24];            // recent versions from versions.txt (beta downgrade picker)
+static volatile int s_verstate = -2;  // -1 loading, -2 error/none, >=0 = number of versions ready
 
 const char *bluetti_ota_version(void) { return fw_version(); }
 const char *bluetti_ota_channel(void) { return FW_CHANNEL; }
@@ -121,7 +124,7 @@ static void apply_task(void *) {
   s_progress = 0;
   s_error[0] = 0;
   char url[200];
-  url_for(url, sizeof(url), "bluetti-tab5.bin");
+  url_for(url, sizeof(url), s_apply_leaf);
 
   esp_http_client_config_t http = {};
   http.url = url;
@@ -190,7 +193,7 @@ void bluetti_ota_check(void) {
   xTaskCreate(check_task, "ota_check", 9216, nullptr, 4, nullptr);
 }
 
-void bluetti_ota_apply(void) {
+static void apply_start(void) {
   if (s_busy) return;
   if (bluetti_wifi_state() != BW_CONNECTED) {
     snprintf(s_error, sizeof(s_error), "Wi-Fi not connected");
@@ -201,4 +204,72 @@ void bluetti_ota_apply(void) {
   s_state = OTA_UPDATING;
   s_progress = 0;
   xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr);
+}
+
+void bluetti_ota_apply(void) {  // install the latest published image
+  snprintf(s_apply_leaf, sizeof(s_apply_leaf), "bluetti-tab5.bin");
+  apply_start();
+}
+
+// Install a specific recent version (beta downgrade picker). The user picked it
+// explicitly, so there is no newer-only guard: builds/<ver>.bin may be older
+// than the running version.
+void bluetti_ota_apply_version(const char *ver) {
+  if (!ver || !ver[0]) return;
+  snprintf(s_apply_leaf, sizeof(s_apply_leaf), "builds/%s.bin", ver);
+  apply_start();
+}
+
+// ---- recent version list (beta downgrade picker) ----
+// Fetches ota/<channel>/versions.txt (newest first, up to 3 lines). Async so the
+// UI never blocks on the network; the screen polls bluetti_ota_list_state().
+static void list_task(void *) {
+  s_verstate = -1;  // loading
+  char url[200];
+  url_for(url, sizeof(url), "versions.txt");
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.crt_bundle_attach = esp_crt_bundle_attach;
+  cfg.timeout_ms = 15000;
+  esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  char body[200] = "";
+  int cnt = -2;  // error until proven otherwise
+  if (c && esp_http_client_open(c, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(c);
+    int st = esp_http_client_get_status_code(c);
+    int n = esp_http_client_read_response(c, body, sizeof(body) - 1);
+    if (st == 200 && n > 0) {
+      body[n] = 0;
+      cnt = 0;
+      char *p = body;
+      while (*p && cnt < 3) {
+        char *nl = p;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        char end = *nl;
+        *nl = 0;
+        for (int i = (int)strlen(p) - 1; i >= 0 && (p[i] == ' ' || p[i] == '\t'); i--) p[i] = 0;
+        if (p[0]) { snprintf(s_vers[cnt], sizeof(s_vers[cnt]), "%s", p); cnt++; }
+        if (end == 0) break;
+        p = nl + 1;
+        while (*p == '\n' || *p == '\r') p++;
+      }
+    } else if (st == 404) {
+      cnt = 0;  // no list published (e.g. release channel): empty, not an error
+    }
+  }
+  if (c) { esp_http_client_close(c); esp_http_client_cleanup(c); }
+  s_verstate = cnt;
+  s_busy = false;
+  vTaskDelete(nullptr);
+}
+
+void bluetti_ota_list_fetch(void) {
+  if (s_busy) return;
+  s_busy = true;
+  s_verstate = -1;
+  xTaskCreate(list_task, "ota_list", 9216, nullptr, 4, nullptr);
+}
+int bluetti_ota_list_state(void) { return s_verstate; }  // -1 loading, -2 error, >=0 count
+const char *bluetti_ota_list_item(int i) {
+  return (i >= 0 && i < 3 && i < s_verstate) ? s_vers[i] : "";
 }

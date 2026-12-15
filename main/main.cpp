@@ -2052,6 +2052,9 @@ static void onRestoreNow(lv_event_t *) {
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
 static void showUpdate();
+static void showVersions();              // beta version picker / downgrade (defined below)
+static void onOpenVersions(lv_event_t *);
+static char g_verPending[24] = "";       // version awaiting install confirmation
 static ota_state_t g_otaLastState = (ota_state_t)-1;
 static int g_otaLastProg = -1;
 static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
@@ -2126,8 +2129,103 @@ static void showUpdate() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onUpdBack, LV_EVENT_CLICKED, nullptr);
+
+  // VERSIONS / DOWNGRADE - beta channel only, pick an older recent build
+  if (wconn && !busy && st != OTA_DONE && strcmp(bluetti_ota_channel(), "beta") == 0) {
+    lv_obj_t *vb = panel(scr, 620, 610, 320, 64, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(vb, 2, 0);
+    lv_obj_t *vl = lbl(vb, "DOWNGRADE", C_CYAN, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(vl);
+    clk(vb, onOpenVersions, LV_EVENT_CLICKED, nullptr);
+  }
   g_otaLastState = st;  // the tick redraws when this next changes
   g_otaLastProg = bluetti_ota_progress();
+}
+
+// ---- FIRMWARE VERSIONS (beta downgrade picker) ----
+static void versionsTick() {  // poll the list fetch + OTA state, redraw on change
+  static int lastVs = -99;
+  static ota_state_t lastSt = (ota_state_t)-9;
+  int vs = bluetti_ota_list_state();
+  ota_state_t st = bluetti_ota_state();
+  if (vs != lastVs || st != lastSt) { lastVs = vs; lastSt = st; showVersions(); }
+}
+static void onVerPick(lv_event_t *e) {
+  const char *v = (const char *)lv_event_get_user_data(e);
+  snprintf(g_verPending, sizeof(g_verPending), "%s", v ? v : "");
+  showVersions();
+}
+static void onVerInstall(lv_event_t *) {
+  if (!g_verPending[0]) return;
+  char v[24];
+  snprintf(v, sizeof(v), "%s", g_verPending);
+  g_verPending[0] = 0;
+  bluetti_ota_apply_version(v);
+  showUpdate();  // FIRMWARE screen shows the download progress + reboot
+}
+static void onVerCancel(lv_event_t *) { g_verPending[0] = 0; showVersions(); }
+static void onVerBack(lv_event_t *)   { g_verPending[0] = 0; showUpdate(); }
+static void onVerReload(lv_event_t *) { g_verPending[0] = 0; bluetti_ota_list_fetch(); showVersions(); }
+static void onOpenVersions(lv_event_t *) { g_verPending[0] = 0; bluetti_ota_list_fetch(); showVersions(); }
+
+static void showVersions() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = versionsTick;
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "FIRMWARE VERSIONS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  char cv[64];
+  snprintf(cv, sizeof(cv), "Current: %s   (beta)", bluetti_ota_version());
+  lbl(scr, cv, C_LIGHT, &lv_font_montserrat_28, 250, 136);
+
+  int vs = bluetti_ota_list_state();
+  if (vs == -1) {
+    lbl(scr, "Loading recent versions...", C_SKY, &lv_font_montserrat_28, 250, 206);
+  } else if (vs == -2) {
+    lbl(scr, "Could not load the version list.", C_AMBER, &lv_font_montserrat_28, 250, 206);
+    lv_obj_t *rb = panel(scr, 250, 266, 260, 72, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(rb, 2, 0);
+    lv_obj_center(lbl(rb, "RETRY", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(rb, onVerReload, LV_EVENT_CLICKED, nullptr);
+  } else if (vs == 0) {
+    lbl(scr, "No recent versions published yet.", C_DIM, &lv_font_montserrat_28, 250, 206);
+  } else {
+    lbl(scr, "Tap a version to install it. Older = downgrade.", C_DIM, &lv_font_montserrat_14, 250, 196);
+    int y = 230;
+    for (int i = 0; i < vs; i++) {
+      const char *v = bluetti_ota_list_item(i);
+      bool cur = strcmp(v, bluetti_ota_version()) == 0;
+      lv_obj_t *row = panel(scr, 250, y, 760, 72, cur ? 0x06261B : 0x0C141B, cur ? C_GREEN : C_PANEL_BD);
+      lv_obj_set_style_border_width(row, 2, 0);
+      char rl[48];
+      if (cur)          snprintf(rl, sizeof(rl), "%s   (now)", v);
+      else if (i == 0)  snprintf(rl, sizeof(rl), "%s   (latest)", v);
+      else              snprintf(rl, sizeof(rl), "%s", v);
+      lbl(row, rl, cur ? C_GREEN : C_LIGHT, &lv_font_montserrat_28, 24, 20);
+      if (!cur) clk(row, onVerPick, LV_EVENT_CLICKED, (void *)v);
+      y += 82;
+    }
+  }
+
+  if (g_verPending[0]) {  // confirm bar after a pick
+    char q[80];
+    snprintf(q, sizeof(q), "Install %s ?", g_verPending);
+    lbl(scr, q, C_AMBER, &lv_font_montserrat_28, 250, 516);
+    lv_obj_t *ib = panel(scr, 250, 556, 300, 80, 0x06261B, C_GREEN);
+    lv_obj_set_style_border_width(ib, 2, 0);
+    lv_obj_center(lbl(ib, "INSTALL", C_GREEN, &lv_font_montserrat_28, 0, 0));
+    clk(ib, onVerInstall, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *xb = panel(scr, 580, 556, 240, 80, 0x0C141B, C_PANEL_BD);
+    lv_obj_set_style_border_width(xb, 2, 0);
+    lv_obj_center(lbl(xb, "CANCEL", C_SKY, &lv_font_montserrat_28, 0, 0));
+    clk(xb, onVerCancel, LV_EVENT_CLICKED, nullptr);
+  }
+
+  lv_obj_t *back = panel(scr, 250, 658, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clk(back, onVerBack, LV_EVENT_CLICKED, nullptr);
 }
 static void showSettings() {
   g_screen = 2;

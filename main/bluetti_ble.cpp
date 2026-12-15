@@ -252,6 +252,36 @@ bool bluetti_ble_dirty_take(int idx) {
   L[idx].dirty = false;
   return d;
 }
+// V1 multi-pack: which pack poll_one_v1 should select (write R3006) each poll.
+// 0 = leave as-is. Persisted per slot because the selection must be re-asserted
+// every cycle (set_reg is V2-only and refuses V1 units).
+static int s_sel_pack[BLUETTI_MAX_UNITS] = {0};
+void bluetti_ble_select_pack(int idx, int pack) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
+  s_sel_pack[idx] = (pack >= 0 && pack <= 4) ? pack : 0;
+  if (s_wake) xSemaphoreGive(s_wake);  // apply on the next poll without waiting
+}
+// Pack scan (for auto capacity): poll_one_v1 cycles R3006=1..3, records the
+// model string of each present pack (plausible pack voltage), so the UI can sum
+// the expansion capacities. s_pack_models_n: -1 = scanning, >=0 = result count.
+static char s_pack_models[4][16];
+static volatile int s_pack_models_n = -2;  // -2 = never run, -1 = scanning, >=0 = done
+static volatile int s_scan_slot = -1;      // slot being scanned, -1 = none
+static int s_scan_p = 1, s_scan_n = 0;     // pack being held (1..3), packs found so far
+static int64_t s_scan_t0 = 0;              // us when the current pack was first selected
+void bluetti_ble_packscan_start(int idx) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
+  s_scan_p = 1;
+  s_scan_n = 0;
+  s_scan_t0 = 0;
+  s_pack_models_n = -1;  // scanning
+  s_scan_slot = idx;
+  if (s_wake) xSemaphoreGive(s_wake);
+}
+int bluetti_ble_packscan_state(void) { return s_pack_models_n; }
+const char *bluetti_ble_pack_model(int i) {
+  return (i >= 0 && i < 4 && i < s_pack_models_n) ? s_pack_models[i] : "";
+}
 void bluetti_ble_set_output(int idx, int which, bool on) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
   Cmd c;
@@ -707,12 +737,46 @@ static void poll_one_v1(Link &lk) {
     else if (c.reg == REG_DC) write_reg(lk, 3008, c.val);
     // no light register known for this layout: ignore LED commands
   }
+  // Multi-pack: assert the chosen pack every poll (R3006), then the reads below
+  // reflect that pack (R96, R98 pack V, R105-120 cells). The selection must be
+  // re-sent each cycle - a one-shot write does not persist.
+  int v1idx = (int)(&lk - L);
+  // Pack scan: hold R3006 on one pack ~11s (the BMS takes ~10s to switch), then
+  // read its model (R206). Spread across polls, non-blocking, so BLE stays alive.
+  if (v1idx == s_scan_slot) {
+    write_reg(lk, 3006, (uint16_t)s_scan_p);
+    int64_t now = esp_timer_get_time();
+    if (s_scan_t0 == 0) s_scan_t0 = now;
+    if (now - s_scan_t0 >= 11000000) {  // held long enough -> this pack has switched in
+      Bytes pv, pmn;
+      int packV = read_regs(lk, 89, 11, pv) ? (int)bluetti::u16(pv, 89, 98) : 0;  // R98 pack voltage
+      if (packV > 1000 && s_scan_n < 4 && read_regs(lk, 206, 6, pmn)) {  // present -> read model (R206)
+        char nm[16] = "";
+        int k = 0;
+        for (size_t i = 0; i < pmn.size() && k < (int)sizeof(nm) - 1; i++) {
+          unsigned char ch = pmn[i];
+          if (ch >= 0x20 && ch < 0x7f) nm[k++] = (char)ch;
+        }
+        nm[k] = 0;
+        snprintf(s_pack_models[s_scan_n], sizeof(s_pack_models[s_scan_n]), "%s", nm);
+        s_scan_n++;
+      }
+      s_scan_p++;
+      s_scan_t0 = 0;
+      if (s_scan_p > 3) { s_pack_models_n = s_scan_n; s_scan_slot = -1; }  // done
+    }
+  } else if (v1idx >= 0 && v1idx < BLUETTI_MAX_UNITS && s_sel_pack[v1idx] > 0) {
+    write_reg(lk, 3006, (uint16_t)s_sel_pack[v1idx]);
+    vTaskDelay(pdMS_TO_TICKS(250));  // give the BMS a moment to switch before reading
+  }
   Bytes a, e;
   bool okA = read_regs(lk, 10, 34, a);           // R10-43: model, serial, powers, SOC
   bool okE = okA && read_regs(lk, 3007, 2, e);   // R3007 AC, R3008 DC
   Bytes b, cv;
   bool okB = okA && read_regs(lk, 89, 11, b);    // R89-99: R92 pack V, R93 pack I, R95 temp (AC200L dump)
   bool okC = okA && read_regs(lk, 105, 16, cv);  // R105-120: cell voltages, mV (AC200L / AC300)
+  Bytes pm;
+  bool okPm = okA && read_regs(lk, 206, 6, pm);  // R206-211: pack model string, e.g. "B300K"
   if (!okA) { ESP_LOGW(T, "[conn %u] poll (V1) failed", lk.conn); return; }
 
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
@@ -743,10 +807,29 @@ static void poll_one_v1(Link &lk) {
     lk.live.packV = (v > 1000 && v < 7000) ? v : 0;  // 10-70 V plausible
     lk.live.packI = cur < 0 ? -cur : cur;
     lk.live.tempC = (t >= 1 && t <= 80) ? t : -100;
+    // multi-pack: R91 = pack count (incl. internal), R96 = the pack R105-120
+    // currently reflects. Write R3006 to switch packs (B300/B300K expansion).
+    int pc = bluetti::u16(b, 89, 91), pn = bluetti::u16(b, 89, 96);
+    lk.live.packCount = (pc >= 1 && pc <= 4) ? pc : 1;
+    lk.live.packCur = (pn >= 1 && pn <= 4) ? pn : 0;
   } else {
     lk.live.packV = 0;
     lk.live.packI = 0;
     lk.live.tempC = -100;
+    lk.live.packCount = 0;
+    lk.live.packCur = 0;
+  }
+  // pack model string (R206+, plain ASCII, nulls between chars -> skip them):
+  // "B300K" etc. Follows R3006, so it names whichever pack is selected. Only
+  // meaningful when more than one pack is present.
+  lk.live.packName[0] = 0;
+  if (okPm && lk.live.packCount > 1) {
+    int k = 0;
+    for (size_t i = 0; i < pm.size() && k < (int)sizeof(lk.live.packName) - 1; i++) {
+      unsigned char ch = pm[i];
+      if (ch >= 0x20 && ch < 0x7f) lk.live.packName[k++] = (char)ch;
+    }
+    lk.live.packName[k] = 0;
   }
   lk.live.minFull = 0;   // not found yet for this layout
   lk.live.minEmpty = 0;
@@ -853,6 +936,8 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   if (!m.empty()) snprintf(lk.live.model, sizeof(lk.live.model), "%s", m.c_str());
   lk.live.packV = bluetti::u16(a, 100, 100);
   lk.live.packI = (int16_t)bluetti::u16(a, 100, 101);
+  lk.live.packCount = 0;  // AORA/plaintext units report a single aggregated pack here
+  lk.live.packName[0] = 0;
   lk.live.soc = bluetti::u16(a, 100, 102);
   lk.live.chgState = bluetti::u16(a, 100, 103);
   lk.live.minFull = bluetti::u16(a, 100, 104);
@@ -995,6 +1080,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
 // Same line format as the CoreS3 serial dump: "R<first register>: v v v ...".
 static const uint16_t DUMP_END = 8000, DUMP_BLOCK = 20, DUMP_SUB = 5;
 static volatile int s_dump_req = -1;     // slot waiting to be surveyed, -1 = none
+static volatile bool s_dump_wide = false;  // next V1 survey uses the wide range
 static volatile bool s_dump_stop = false;
 static volatile int s_dump_state = 0;    // 0 idle, 1 running, 2 done, 3 SD error, 4 stopped / link lost
 static volatile int s_dump_pct = 0;
@@ -1028,13 +1114,17 @@ static void do_dump(int idx) {
   struct Range { uint32_t from, to; };
   static const Range FULL[] = {{0, DUMP_END}};
   static const Range V1R[] = {{0, 300}, {3000, 3100}};
-  const Range *rg = lk.layout_v1 ? V1R : FULL;
-  const int nrg = lk.layout_v1 ? (int)(sizeof(V1R) / sizeof(V1R[0])) : 1;
+  static const Range V1W[] = {{0, 3300}};  // wide V1 survey: also the R300-3000 gap (extra battery packs)
+  const Range *rg;
+  int nrg;
+  if (!lk.layout_v1) { rg = FULL; nrg = 1; }
+  else if (s_dump_wide) { rg = V1W; nrg = (int)(sizeof(V1W) / sizeof(V1W[0])); }
+  else { rg = V1R; nrg = (int)(sizeof(V1R) / sizeof(V1R[0])); }
   uint32_t total = 0;
   for (int r = 0; r < nrg; r++) total += rg[r].to - rg[r].from;
   fprintf(f, "ranges:");
   for (int r = 0; r < nrg; r++) fprintf(f, " R%u-R%u", (unsigned)rg[r].from, (unsigned)(rg[r].to - 1));
-  fprintf(f, "%s\n", lk.layout_v1 ? " (old V1 layout, short survey)" : "");
+  fprintf(f, "%s\n", lk.layout_v1 ? (s_dump_wide ? " (old V1 layout, WIDE survey)" : " (old V1 layout, short survey)") : "");
   ESP_LOGI(T, "[dump] No.%d %s -> %s", idx + 1, model, fn);
 
   // Old V1-layout units answer some blocks slowly; with 800 ms a late reply
@@ -1075,9 +1165,10 @@ static void do_dump(int idx) {
   s_dump_state = stopped ? 4 : 2;
 }
 
-bool bluetti_ble_dump_start(int idx) {
+static bool dump_start_impl(int idx, bool wide) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || s_dump_state == 1) return false;
   if (!link_live(L[idx])) return false;
+  s_dump_wide = wide;
   s_dump_stop = false;
   s_dump_pct = 0;
   s_dump_state = 1;
@@ -1085,6 +1176,8 @@ bool bluetti_ble_dump_start(int idx) {
   if (s_wake) xSemaphoreGive(s_wake);
   return true;
 }
+bool bluetti_ble_dump_start(int idx) { return dump_start_impl(idx, false); }
+bool bluetti_ble_dump_start_wide(int idx) { return dump_start_impl(idx, true); }
 void bluetti_ble_dump_stop(void) { s_dump_stop = true; }
 int bluetti_ble_dump_state(int *pct) {
   if (pct) *pct = s_dump_pct;

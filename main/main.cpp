@@ -1153,6 +1153,22 @@ static void onOvGesture(lv_event_t *) {
 #define CELL_FONT_H 18
 #endif
 static void onCellBack(lv_event_t *) { showDashboard(); }
+static void showCell();
+static void onCellPack(lv_event_t *e) {  // multi-pack: switch which pack's cells show
+  int p = (int)(intptr_t)lv_event_get_user_data(e);
+  bluetti_ble_select_pack(cur, p);  // V1: asserts R3006 each poll; R105-120 updates next poll
+  showCell();
+}
+// Rated Wh for a battery pack model name (expansion batteries). 0 = unknown.
+static int packCapWh(const char *name) {
+  if (!name || !name[0]) return 0;
+  struct { const char *n; int wh; } T[] = {
+    {"B500K", 5120}, {"B500", 4960}, {"B300K", 2765}, {"B300S", 3072}, {"B300", 3072},
+    {"B230", 2048}, {"B210", 2150}, {"B80P", 806}, {"B80", 806},
+  };
+  for (auto &e : T) if (strcmp(name, e.n) == 0) return e.wh;
+  return 0;
+}
 static void showCell() {
   g_screen = 3;
   lv_obj_t *scr = resetScreen();
@@ -1170,12 +1186,34 @@ static void showCell() {
   snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
   lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 310, 82);
   if (L.cellSeries > 0) {
-    snprintf(b, sizeof(b), "%dS%s", L.cellSeries, L.connected ? "" : "  (offline)");
+    if (L.packCount > 1 && L.packName[0]) {
+      int wh = packCapWh(L.packName);
+      if (wh) snprintf(b, sizeof(b), "%s  %dWh  %dS", L.packName, wh, L.cellSeries);
+      else snprintf(b, sizeof(b), "%s  %dS", L.packName, L.cellSeries);
+    } else {
+      snprintf(b, sizeof(b), "%dS%s", L.cellSeries, L.connected ? "" : "  (offline)");
+    }
     lv_obj_t *sr = lbl(scr, b, C_DIM, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(sr, LV_ALIGN_TOP_RIGHT, -24, 82);
   } else if (!L.connected) {
     lv_obj_t *sr = lbl(scr, "offline", C_DIM, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(sr, LV_ALIGN_TOP_RIGHT, -24, 82);
+  }
+
+  // pack selector (V1 multi-pack: internal battery + B300/B300K expansion).
+  // Tapping a pack writes R3006; the cells below refresh on the next poll.
+  if (L.packCount > 1) {
+    lbl(scr, "PACK", C_DIM, &lv_font_montserrat_14, 600, 92);
+    for (int p = 1; p <= L.packCount && p <= 4; p++) {
+      int bx = 672 + (p - 1) * 76;
+      bool curp = (p == L.packCur);
+      lv_obj_t *pb = panel(scr, bx, 76, 68, 50, curp ? 0x06261B : 0x0C141B, curp ? C_GREEN : C_PANEL_BD);
+      lv_obj_set_style_border_width(pb, 2, 0);
+      char pl[4];
+      snprintf(pl, sizeof(pl), "%d", p);
+      lv_obj_center(lbl(pb, pl, curp ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0));
+      clk(pb, onCellPack, LV_EVENT_CLICKED, (void *)(intptr_t)p);
+    }
   }
 
   // ---- left: bar chart ----
@@ -2841,6 +2879,12 @@ static void onExpOpen(lv_event_t *) {  // open the keypad for the expansion-batt
   g_capEntry = bluetti_ble_slot_exp_wh(g_slotEdit);
   showCapPad();
 }
+static bool g_packScanPending = false;  // a SUM-PACKS scan is running for g_slotEdit
+static void onExpAuto(lv_event_t *) {   // scan all packs, sum expansion capacities into EXP
+  g_packScanPending = true;
+  bluetti_ble_packscan_start(g_slotEdit);
+  showSlot();
+}
 static void onCapDigit(lv_event_t *e) {
   int d = (int)(intptr_t)lv_event_get_user_data(e);
   if (g_capEntry < 10000) g_capEntry = g_capEntry * 10 + d;  // cap at 5 digits (<=99999)
@@ -2920,6 +2964,15 @@ static void dumpText(char *b, size_t n) {
   }
 }
 static void dumpTick() {  // ~400 ms: progress shown on the button
+  if (g_packScanPending && bluetti_ble_packscan_state() >= 0) {  // pack scan finished
+    g_packScanPending = false;
+    int n = bluetti_ble_packscan_state(), sum = 0;
+    for (int i = 0; i < n; i++) sum += packCapWh(bluetti_ble_pack_model(i));  // expansion packs only
+    bluetti_ble_slot_set_exp_wh(g_slotEdit, sum);
+    energyResyncCap(g_slotEdit);
+    showSlot();
+    return;
+  }
   if (!g_dumpLbl) return;
   char t[24];
   dumpText(t, sizeof(t));
@@ -2930,6 +2983,14 @@ static void onDumpBtn(lv_event_t *) {
     bluetti_ble_dump_stop();
   } else if (!g_sdOk || !bluetti_ble_dump_start(g_slotEdit)) {
     bluetti_sound_error();  // no SD card, or the unit is not connected
+  }
+  showSlot();
+}
+static void onDumpWide(lv_event_t *) {  // WIDE button: wide register survey (find extra-pack registers)
+  if (bluetti_ble_dump_state(nullptr) == 1) {
+    bluetti_ble_dump_stop();
+  } else if (!g_sdOk || !bluetti_ble_dump_start_wide(g_slotEdit)) {
+    bluetti_sound_error();
   }
   showSlot();
 }
@@ -3163,6 +3224,15 @@ static void showSlot() {
     lv_obj_t *xl = lbl(xp, xv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(xl);
     clk(xp, onExpOpen, LV_EVENT_CLICKED, nullptr);
+    // AUTO SUM: scan the packs and total the expansion capacities into EXP
+    bluetti_live_t SL;
+    bluetti_ble_get_live(g_slotEdit, &SL);
+    if (SL.packCount > 1) {
+      lv_obj_t *sb = panel(scr, 840, 246, 300, 60, 0x0C141B, C_CYAN);
+      lv_obj_set_style_border_width(sb, 2, 0);
+      lv_obj_center(lbl(sb, g_packScanPending ? "SCAN..." : "AUTO SUM", C_CYAN, &lv_font_montserrat_28, 0, 0));
+      if (!g_packScanPending) clk(sb, onExpAuto, LV_EVENT_CLICKED, nullptr);
+    }
   }
   stepperRow(scr, 250, 258, "AC STANDBY POWER", bluetti_ble_slot_sb_ac(g_slotEdit), "W", 1, onSbAcDelta);
   stepperRow(scr, 250, 386, "DC STANDBY POWER", bluetti_ble_slot_sb_dc(g_slotEdit), "W", 1, onSbDcDelta);
@@ -3185,7 +3255,14 @@ static void showSlot() {
     g_dumpLbl = lbl(db, dt, C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(g_dumpLbl);
     clk(db, onDumpBtn, LV_EVENT_CLICKED, nullptr);
-    lbl(scr, "read-only survey -> SD: REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
+    // WIDE survey (V1: sweep the R300-3000 gap to find extra-battery-pack registers)
+    if (bluetti_ble_dump_state(nullptr) != 1) {
+      lv_obj_t *wb = panel(scr, 1030, 520, 220, 70, 0x0C141B, C_CYAN);
+      lv_obj_set_style_border_width(wb, 2, 0);
+      lv_obj_center(lbl(wb, "WIDE", C_CYAN, &lv_font_montserrat_28, 0, 0));
+      clk(wb, onDumpWide, LV_EVENT_CLICKED, nullptr);
+    }
+    lbl(scr, "tap DUMP: short survey   WIDE: full survey   -> SD REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
   }
   {
     bluetti_live_t L;

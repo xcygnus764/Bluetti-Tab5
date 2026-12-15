@@ -34,6 +34,9 @@ typedef struct {
   int cellMaxMv, cellMinMv;
   int cellMaxNo, cellMinNo;  // 1-based cell number, 0 = unknown
   int cellSeries;      // cells in series (from the values or pack V / cell V), 0 = unknown
+  int packCount;       // V1 multi-pack (R91): battery packs incl. internal; 0/1 = single pack
+  int packCur;         // V1 (R96): pack the per-cell data reflects now, 1-based; 0 = unknown
+  char packName[12];   // V1 (R206+): model of the pack shown now, e.g. "B300K"; "" = unknown
   // V2 (AORA/Elite, encrypted) charge settings. cfgValid 0 = not a V2 unit or
   // not read yet, so the CONFIG screen is offered only when cfgValid is set.
   int cfgValid;
@@ -69,6 +72,10 @@ void bluetti_ble_set_led_mode(int idx, int mode);
 // Queued like the AC/DC/LED commands and applied on the next poll. No effect on
 // V1-layout units (the CONFIG screen is offered for V2 units only).
 void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val);
+void bluetti_ble_select_pack(int idx, int pack);  // V1 multi-pack: select pack (write R3006 each poll); 0 = default
+void bluetti_ble_packscan_start(int idx);   // V1: scan all packs' models (auto expansion capacity)
+int bluetti_ble_packscan_state(void);       // -2 idle, -1 scanning, >=0 = number of packs found
+const char *bluetti_ble_pack_model(int i);  // model string of found pack i
 
 // Fill buf with slot idx's peer MAC ("AA:BB:..."). False if the slot is free.
 bool bluetti_ble_get_mac(int idx, char *buf, int n);
@@ -103,6 +110,7 @@ void bluetti_ble_slot_set_standby(int slot, int ac, int dc);
 // are not polled meanwhile. start() is false if the slot is not connected or
 // a survey is already running.
 bool bluetti_ble_dump_start(int idx);
+bool bluetti_ble_dump_start_wide(int idx);  // V1: survey the wide range (find extra-pack registers)
 
 // ---- temperature sampling log (old V1-layout units such as AC200L) ----
 // Appends candidate temperature registers to /sdcard/TEMPLOGn.CSV on every

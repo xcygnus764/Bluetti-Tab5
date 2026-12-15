@@ -16,6 +16,8 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 スマホ・Safari・Firefox は非対応です。書き込んでも登録済みの号機や設定は残ります。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で更新できます。
 
+書き込み中にポート選択が **2回** 出ることがありますが、どちらも **同じ Tab5 のポート** を選べば大丈夫です（ESP32-P4 の仕様で、書き込み中に USB がつなぎ直されるため）。
+
 **動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AC60 ／ AC60P ／ AC200L（暗号化前の旧世代機にも自動対応、他機種は未確認）。最大8号機まで同時接続できます。
 
 ## どのガイドを読めばいい？

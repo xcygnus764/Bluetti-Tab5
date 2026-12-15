@@ -15,6 +15,7 @@
 
 #include "bluetti_wifi.h"
 #include "bluetti_ble.h"
+#include "fw_build_version.h"  // FW_BUILD_VERSION, generated each build by main/CMakeLists.txt
 
 // ====== set the channel when cutting a build (the version is automatic) ======
 #define FW_CHANNEL "beta"   // "beta" for test builds, "release" for public
@@ -25,30 +26,12 @@
 
 static const char *T = "ota";
 
-// The firmware version is derived automatically from the build date + time as
-// "YYYY-MM-DD.HHMMSS": every build is unique and newer builds sort AFTER older
-// ones by a plain string compare, so there is no manual version to bump. When
-// publishing, set ota/<channel>/latest.txt to this exact string (it is shown on
-// the FIRMWARE screen and printed to the boot log).
-static const char *fw_version(void) {
-  static char v[24] = {0};
-  if (!v[0]) {
-    static const char *mons = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    char mon[4] = {__DATE__[0], __DATE__[1], __DATE__[2], 0};  // __DATE__ = "Mmm DD YYYY"
-    const char *p = strstr(mons, mon);
-    int m = p ? (int)((p - mons) / 3) + 1 : 0;
-    int day = atoi(__DATE__ + 4);
-    int year = atoi(__DATE__ + 7);
-    int hh = atoi(__TIME__);          // __TIME__ = "HH:MM:SS"
-    int mm = atoi(__TIME__ + 3);
-    int ss = atoi(__TIME__ + 6);
-    // modulo-bound each field so -Wformat-truncation can see they are small
-    snprintf(v, sizeof(v), "%04u-%02u-%02u.%02u%02u%02u",
-             (unsigned)year % 10000u, (unsigned)m % 100u, (unsigned)day % 100u,
-             (unsigned)hh % 100u, (unsigned)mm % 100u, (unsigned)ss % 100u);
-  }
-  return v;
-}
+// The firmware version "YYYY-MM-DD.HHMMSS" is generated at build time by
+// main/CMakeLists.txt (fw_build_version.h), fresh on every build, so it always
+// advances without a manual bump and never goes stale under ccache. Publish
+// ota/<channel>/latest.txt to match this exact string (it is shown on the
+// FIRMWARE screen and printed to the boot log).
+static const char *fw_version(void) { return FW_BUILD_VERSION; }
 
 static volatile ota_state_t s_state = OTA_IDLE;
 static volatile int s_progress = 0;

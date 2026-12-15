@@ -27,3 +27,20 @@ idf_component_register(
     # app_update + esp_https_ota + esp_http_client: OTA firmware update over Wi-Fi.
     REQUIRES app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
 )
+
+# ---- automatic firmware version (date+time of each build) ----
+# Generate fw_build_version.h ("YYYY-MM-DD.HHMMSS") on EVERY build so the OTA
+# version always advances without a manual bump and never goes stale under
+# ccache. bluetti_ota.cpp #includes it; publish latest.txt to match (the value
+# is shown on the FIRMWARE screen and the boot log).
+set(_fwver_h "${CMAKE_CURRENT_BINARY_DIR}/fw_build_version.h")
+execute_process(COMMAND ${CMAKE_COMMAND} "-DOUT=${_fwver_h}"
+                        -P "${CMAKE_CURRENT_LIST_DIR}/fw_version.cmake")  # once, for the first compile
+add_custom_target(gen_fw_version ALL
+    COMMAND ${CMAKE_COMMAND} "-DOUT=${_fwver_h}" -P "${CMAKE_CURRENT_LIST_DIR}/fw_version.cmake"
+    BYPRODUCTS "${_fwver_h}"
+    COMMENT "Stamping firmware build version"
+    VERBATIM)
+add_dependencies(${COMPONENT_LIB} gen_fw_version)
+set_source_files_properties(bluetti_ota.cpp PROPERTIES OBJECT_DEPENDS "${_fwver_h}")
+target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

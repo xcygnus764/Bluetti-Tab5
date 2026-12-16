@@ -29,8 +29,14 @@ typedef enum {
   OTA_ERROR       // check or update failed (see bluetti_ota_error)
 } ota_state_t;
 
-// Mark the running image valid (cancels the rollback watchdog). Call once early
-// in app_main, after the core subsystems have started OK.
+// Detect an update that the bootloader rolled back. Call once after NVS init.
+void bluetti_ota_boot_check(void);
+bool bluetti_ota_rolled_back(void);     // true for this boot if the last update was reverted
+const char *bluetti_ota_slot(void);     // running partition, "ota_0" / "ota_1"
+
+// Mark the running image valid (cancels the rollback watchdog). Call once in
+// app_main after display, SD and settings are up, BEFORE the C6 radio starts: a
+// one-off radio start failure must not revert a good update.
 void bluetti_ota_begin(void);
 
 const char *bluetti_ota_version(void);  // this build's version, e.g. "2026-12-15"

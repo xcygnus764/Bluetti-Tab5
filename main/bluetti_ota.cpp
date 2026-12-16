@@ -12,6 +12,7 @@
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "esp_crt_bundle.h"
+#include "nvs.h"
 
 #include "bluetti_wifi.h"
 #include "bluetti_ble.h"
@@ -25,6 +26,7 @@
 #define OTA_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/"
 
 static const char *T = "ota";
+static const int OTA_TRIES = 3;  // download attempts per UPDATE press
 
 // The firmware version "YYYY-MM-DD.HHMMSS" is generated at build time by
 // main/CMakeLists.txt (fw_build_version.h), fresh on every build, so it always
@@ -57,6 +59,40 @@ static void url_for(char *out, size_t n, const char *leaf) {
   snprintf(out, n, OTA_BASE "%s/%s?cb=%u", FW_CHANNEL, leaf, (unsigned)esp_log_timestamp());
 }
 
+// ---- rollback detection ----
+// Before rebooting into a new image its partition label is saved in NVS. If the
+// next boot runs from another partition, the bootloader reverted the update.
+// The entry is cleared only once the outcome is known, so a new image that
+// crashes early leaves it for the old one to find.
+static bool s_rolled_back = false;
+static void target_save(const char *label) {
+  nvs_handle_t h;
+  if (nvs_open("btota", NVS_READWRITE, &h) != ESP_OK) return;
+  if (label) nvs_set_str(h, "target", label);
+  else nvs_erase_key(h, "target");
+  nvs_commit(h);
+  nvs_close(h);
+}
+void bluetti_ota_boot_check(void) {
+  nvs_handle_t h;
+  if (nvs_open("btota", NVS_READONLY, &h) != ESP_OK) return;  // no update has run yet
+  char want[20] = "";
+  size_t n = sizeof(want);
+  if (nvs_get_str(h, "target", want, &n) != ESP_OK) want[0] = 0;
+  nvs_close(h);
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  if (want[0] && run && strcmp(want, run->label) != 0) {
+    s_rolled_back = true;
+    target_save(nullptr);
+    ESP_LOGW(T, "update was rolled back (wanted %s, running %s)", want, run->label);
+  }
+}
+bool bluetti_ota_rolled_back(void) { return s_rolled_back; }
+const char *bluetti_ota_slot(void) {
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  return run ? run->label : "?";
+}
+
 void bluetti_ota_begin(void) {
   // If this image booted as a pending OTA, confirm it so the bootloader keeps
   // it (otherwise rollback reverts on the next reset).
@@ -66,6 +102,7 @@ void bluetti_ota_begin(void) {
     esp_ota_mark_app_valid_cancel_rollback();
     ESP_LOGI(T, "running image marked valid (%s, %s)", run->label, fw_version());
   }
+  if (!s_rolled_back) target_save(nullptr);  // started fine: forget the pending target
 }
 
 // ---- version check ----
@@ -135,49 +172,65 @@ static void apply_task(void *) {
   esp_https_ota_config_t ota = {};
   ota.http_config = &http;
 
-  esp_https_ota_handle_t h = nullptr;
-  esp_err_t err = esp_https_ota_begin(&ota, &h);
-  if (err != ESP_OK || !h) {
-    snprintf(s_error, sizeof(s_error), "begin: %s", esp_err_to_name(err));
-    s_state = OTA_ERROR;
-    s_busy = false;
-    vTaskDelete(nullptr);
-    return;
-  }
-  int total = esp_https_ota_get_image_size(h);  // -1 if unknown
-  while (true) {
-    err = esp_https_ota_perform(h);
-    if (err != ESP_ERR_HTTPS_OTA_IN_PROGRESS) break;
-    int done = esp_https_ota_get_image_len_read(h);
-    if (total > 0) {
-      int pct = (int)((int64_t)done * 100 / total);
-      s_progress = pct < 0 ? 0 : pct > 99 ? 99 : pct;
+  // Network trouble (begin / download) is retried from the start; a single
+  // dropped packet used to end the update. A verify failure is not retried.
+  for (int attempt = 1; attempt <= OTA_TRIES; attempt++) {
+    if (attempt > 1) {
+      ESP_LOGW(T, "%s - retry %d/%d", s_error, attempt, OTA_TRIES);
+      vTaskDelay(pdMS_TO_TICKS(3000));
+      s_progress = 0;
+      url_for(url, sizeof(url), s_apply_leaf);
     }
-  }
-
-  if (err == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
+    esp_https_ota_handle_t h = nullptr;
+    esp_err_t err = esp_https_ota_begin(&ota, &h);
+    if (err != ESP_OK || !h) {
+      snprintf(s_error, sizeof(s_error), "begin: %s", esp_err_to_name(err));
+      continue;
+    }
+    int total = esp_https_ota_get_image_size(h);  // -1 if unknown
+    while (true) {
+      err = esp_https_ota_perform(h);
+      if (err != ESP_ERR_HTTPS_OTA_IN_PROGRESS) break;
+      int done = esp_https_ota_get_image_len_read(h);
+      if (total > 0) {
+        int pct = (int)((int64_t)done * 100 / total);
+        s_progress = pct < 0 ? 0 : pct > 99 ? 99 : pct;
+      }
+    }
+    if (err != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
+      esp_https_ota_abort(h);
+      snprintf(s_error, sizeof(s_error), "download: %s", err == ESP_OK ? "incomplete" : esp_err_to_name(err));
+      continue;
+    }
     err = esp_https_ota_finish(h);  // verifies and sets the boot partition
-    if (err == ESP_OK) {
-      s_progress = 100;
-      s_state = OTA_DONE;
-      ESP_LOGI(T, "update written; rebooting");
-      // Tear down the BLE links first, so each BLUETTI unit drops its encrypted
-      // session instead of holding a stale one across our reboot. Without this,
-      // a unit that still thinks the old session is live refuses the fresh
-      // handshake after reboot and its polls fail until it times out (~80s).
-      bluetti_ble_prepare_reboot();
-      vTaskDelay(pdMS_TO_TICKS(1500));  // let the UI show DONE and the terminates go out
-      esp_restart();
-    } else {
+    if (err != ESP_OK) {
       snprintf(s_error, sizeof(s_error), "verify: %s", esp_err_to_name(err));
+      break;
     }
-  } else {
-    esp_https_ota_abort(h);
-    snprintf(s_error, sizeof(s_error), "download: %s", esp_err_to_name(err));
+    const esp_partition_t *next = esp_ota_get_boot_partition();
+    if (next) target_save(next->label);  // lets the next boot notice a rollback
+    s_progress = 100;
+    s_state = OTA_DONE;
+    ESP_LOGI(T, "update written; rebooting");
+    // Tear down the BLE links first, so each BLUETTI unit drops its encrypted
+    // session instead of holding a stale one across our reboot. Without this,
+    // a unit that still thinks the old session is live refuses the fresh
+    // handshake after reboot and its polls fail until it times out (~80s).
+    bluetti_ble_prepare_reboot();
+    vTaskDelay(pdMS_TO_TICKS(1500));  // let the UI show DONE and the terminates go out
+    esp_restart();
   }
-  if (s_state != OTA_DONE) s_state = OTA_ERROR;
+  s_state = OTA_ERROR;
   s_busy = false;
   vTaskDelete(nullptr);
+}
+
+// Not enough internal RAM for the task stack: report it instead of staying busy
+// (and showing "Checking" / "Updating 0%") until the next restart.
+static void start_failed(void) {
+  snprintf(s_error, sizeof(s_error), "low memory - restart the Tab5");
+  s_state = OTA_ERROR;
+  s_busy = false;
 }
 
 void bluetti_ota_check(void) {
@@ -190,7 +243,7 @@ void bluetti_ota_check(void) {
   s_busy = true;
   s_state = OTA_CHECKING;  // show immediately; the task refines it
   // TLS needs a generous stack; the handshake buffers go to PSRAM.
-  xTaskCreate(check_task, "ota_check", 9216, nullptr, 4, nullptr);
+  if (xTaskCreate(check_task, "ota_check", 9216, nullptr, 4, nullptr) != pdPASS) start_failed();
 }
 
 static void apply_start(void) {
@@ -203,7 +256,7 @@ static void apply_start(void) {
   s_busy = true;
   s_state = OTA_UPDATING;
   s_progress = 0;
-  xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr);
+  if (xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr) != pdPASS) start_failed();
 }
 
 void bluetti_ota_apply(void) {  // install the latest published image
@@ -267,7 +320,10 @@ void bluetti_ota_list_fetch(void) {
   if (s_busy) return;
   s_busy = true;
   s_verstate = -1;
-  xTaskCreate(list_task, "ota_list", 9216, nullptr, 4, nullptr);
+  if (xTaskCreate(list_task, "ota_list", 9216, nullptr, 4, nullptr) != pdPASS) {
+    s_verstate = -2;
+    s_busy = false;
+  }
 }
 int bluetti_ota_list_state(void) { return s_verstate; }  // -1 loading, -2 error, >=0 count
 const char *bluetti_ota_list_item(int i) {

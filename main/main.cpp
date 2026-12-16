@@ -1186,10 +1186,14 @@ static void showCell() {
   snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
   lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 310, 82);
   if (L.cellSeries > 0) {
-    if (L.packCount > 1 && L.packName[0]) {
-      int wh = packCapWh(L.packName);
-      if (wh) snprintf(b, sizeof(b), "%s  %dWh  %dS", L.packName, wh, L.cellSeries);
-      else snprintf(b, sizeof(b), "%s  %dS", L.packName, L.cellSeries);
+    // Pack 1 is the internal battery: AC240 leaves its name (R206) empty, so use
+    // the unit's own model and rated capacity there.
+    bool internal = L.packCur == 1;
+    const char *pn = L.packName[0] ? L.packName : internal ? L.model : "";
+    if (L.packCount > 1 && pn[0]) {
+      int wh = internal ? capFor(L.model) : packCapWh(pn);
+      if (wh) snprintf(b, sizeof(b), "%s  %dWh  %dS", pn, wh, L.cellSeries);
+      else snprintf(b, sizeof(b), "%s  %dS", pn, L.cellSeries);
     } else {
       snprintf(b, sizeof(b), "%dS%s", L.cellSeries, L.connected ? "" : "  (offline)");
     }
@@ -2137,6 +2141,9 @@ static void showUpdate() {
   else if (st == OTA_ERROR) { snprintf(line, sizeof(line), "Error: %s", bluetti_ota_error()); lc = C_AMBER; }
   else { snprintf(line, sizeof(line), "Press CHECK to look for a new version."); }
   lbl(scr, line, lc, &lv_font_montserrat_28, 250, 210);
+
+  if (bluetti_ota_rolled_back() && st != OTA_UPDATING && st != OTA_DONE)
+    lbl(scr, "Last update failed to start and was undone. Please try again.", C_AMBER, &lv_font_montserrat_28, 250, 270);
 
   // progress bar while updating
   if (st == OTA_UPDATING || st == OTA_DONE) {
@@ -3597,6 +3604,7 @@ extern "C" void app_main(void) {
     }
     ESP_LOGI(TAG, "NVS init: %s", esp_err_to_name(nvserr));
   }
+  bluetti_ota_boot_check();  // was the last update rolled back?
 
   auto &tab5 = espp::M5StackTab5::get();
   tab5.initialize_io_expanders();
@@ -3658,7 +3666,8 @@ extern "C" void app_main(void) {
       char bts[24] = "no clock";
       if (nowTm(&bt)) strftime(bts, sizeof(bts), "%Y-%m-%d %H:%M:%S", &bt);
       unsigned fk, mk; heapInfo(fk, mk);
-      fprintf(tf, "boot %s reason=%s code=%d heap_free=%uK max=%uK\n", bts, rr, rrNum, fk, mk);
+      fprintf(tf, "boot %s reason=%s code=%d heap_free=%uK max=%uK ver=%s slot=%s%s\n", bts, rr, rrNum, fk, mk,
+              bluetti_ota_version(), bluetti_ota_slot(), bluetti_ota_rolled_back() ? " UPDATE-ROLLED-BACK" : "");
       fclose(tf);
       ESP_LOGI(TAG, "SD write test OK (/sdcard/boot.txt)");
     } else {
@@ -3679,6 +3688,11 @@ extern "C" void app_main(void) {
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
 
+  // Display, SD and settings work: keep this image. Done before the radio starts,
+  // so a one-off C6 start failure after an update restarts the new version
+  // instead of rolling back to the old one.
+  bluetti_ota_begin();
+
   // Bring up BLE over the C6 (esp-hosted VHCI) and scan. Non-fatal: the UI
   // keeps running even if the radio path isn't ready.
   bluetti_ble_start();
@@ -3687,7 +3701,6 @@ extern "C" void app_main(void) {
   // radio path is already settled; run in its own task so a slow co-processor
   // RPC can never stall the UI loop. If the C6 can't do Wi-Fi this just logs
   // and BLE is unaffected.
-  bluetti_ota_begin();  // confirm this image so rollback keeps it
   xTaskCreate([](void *) { bluetti_wifi_begin(); vTaskDelete(nullptr); }, "wifi_init", 6144, nullptr, 1, nullptr);
 
   // Run the UI above the BLE poll task (priority 1) so touch and screen

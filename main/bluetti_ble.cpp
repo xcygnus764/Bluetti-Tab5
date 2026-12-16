@@ -572,6 +572,11 @@ static volatile int s_flog_n = 0;               // frames written so far
 static volatile unsigned s_flog_seen = 0;       // ALL frames received (pre-filter), for the heartbeat
 static volatile int s_flog_state = 0;           // 0 off, 1 armed/logging, 2 SD error
 static const int FLOG_MAX = 300;                // write cap (protect SD/heap)
+// On FLOG start, ask the unit for its 21000 networking / sub-device list by
+// writing R21000=1 (what the official app's "external devices" page does); the
+// reply is a pushed FC10 frame the logger captures. Spread a few requests over
+// the first polls for robustness. Per-slot countdown, decremented in poll_one.
+static volatile int s_flog_req21000[BLUETTI_MAX_UNITS] = {0};
 
 static void flog_note(const uint8_t *d, uint16_t len) {
   if (s_flog_slot < 0 || !s_flog_q || len < 2) return;
@@ -584,9 +589,21 @@ static void flog_note(const uint8_t *d, uint16_t len) {
   xQueueSend(s_flog_q, &f, 0);             // non-blocking; drop if full
 }
 
+// Plaintext path only: the 21000 sub-device report starts with slave addr 0x00,
+// which the 0x01-resync below would discard, so capture any raw notify that
+// carries an FC10 (0x10) straight from the wire before reassembly.
+static void flog_note_raw(const uint8_t *d, uint16_t len) {
+  if (s_flog_slot < 0 || !s_flog_q || len < 2 || d[1] != 0x10) return;
+  Frame f;
+  f.len = len < sizeof(f.data) ? len : sizeof(f.data);
+  memcpy(f.data, d, f.len);
+  xQueueSend(s_flog_q, &f, 0);
+}
+
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
   if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
+    flog_note_raw(data, len);  // catch a 0x00-addr 21000 report the resync would drop
     // rawbuf/rawlen are shared with transact() (poll task); this runs in the
     // NimBLE host task. Without the lock a reset in transact() between the
     // length check and memmove() underflowed rawlen and crashed the Tab5
@@ -765,6 +782,9 @@ static void poll_one_v1(Link &lk) {
     else if (c.reg == REG_DC) write_reg(lk, 3008, c.val);
     // no light register known for this layout: ignore LED commands
   }
+  // FLOG: request the 21000 networking / sub-device list (write R21000=1)
+  { int fi = (int)(&lk - L);
+    if (s_flog_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_flog_req21000[fi]--; } }
   // Multi-pack: assert the chosen pack every poll (R3006), then the reads below
   // reflect that pack (R96, R98 pack V, R105-120 cells). The selection must be
   // re-sent each cycle - a one-shot write does not persist.
@@ -918,6 +938,9 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   if (lk.layout_v1) { poll_one_v1(lk); return; }
   Cmd c;
   while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) write_reg(lk, c.reg, c.val);
+  // FLOG: request the 21000 networking / sub-device list (write R21000=1)
+  { int fi = (int)(&lk - L);
+    if (s_flog_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_flog_req21000[fi]--; } }
 
   Bytes a, b, e, d;
   bool okA = read_regs(lk, 100, 20, a);
@@ -1266,6 +1289,7 @@ bool bluetti_ble_framelog_start(int idx) {
   s_flog_seen = 0;
   s_flog_fresh = true;   // first flog_service truncates the file and writes the header
   s_flog_hb_us = 0;      // force an immediate first heartbeat
+  s_flog_req21000[idx] = 4;  // request the 21000 sub-device list on the next few polls
   s_flog_state = 1;
   s_flog_slot = idx;
   if (s_wake) xSemaphoreGive(s_wake);

@@ -18,7 +18,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 書き込み中にポート選択が **2回** 出ることがありますが、どちらも **同じ Tab5 のポート** を選べば大丈夫です（ESP32-P4 の仕様で、書き込み中に USB がつなぎ直されるため）。
 
-**動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AORA100 ／ AC60 ／ AC60P ／ AC200L ／ AC50B ／ Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）。最大8号機まで同時接続できます。
+**動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AORA100 ／ AORA100mini ／ AC60 ／ AC60P ／ AC200L ／ AC50B ／ Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）。最大8号機まで同時接続できます。
 
 ## どのガイドを読めばいい？
 
@@ -35,7 +35,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 ## 動作確認済み
 
 - 本体：M5Stack Tab5（ESP32-P4、横向き 1280×720）。電池は **NP-F550**（2S Li-ion 7.4V / 2000mAh・着脱式）。「Tab5 Kit（K145）」は電池付属、本体のみの「Tab5（C145）」は別途購入が必要。USB 給電でも動作
-- ポータブル電源：BLUETTI AORA300（Elite 300）、AORA10、AORA100、AC60、AC60P、AC200L、AC50B、Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）
+- ポータブル電源：BLUETTI AORA300（Elite 300）、AORA10、AORA100、AORA100mini、AC60、AC60P、AC200L、AC50B、Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）
 - PC：Windows 11
 - 無線：ESP32-C6（esp-hosted / SDIO）経由の BLE 接続と Wi-Fi STA
 - Wi-Fi / Siri：iPhone のテザリング経由で、ショートカット（Siri）からの AC / DC 操作と状態の読み上げ、`bluetti.local` の操作ページ・`/stats`・`/settings`・`/sd`、Siri ショートカット追加用 QR コード（画面と Web）

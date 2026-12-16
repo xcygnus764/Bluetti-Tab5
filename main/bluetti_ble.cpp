@@ -1210,7 +1210,7 @@ int bluetti_ble_dump_state(int *pct) {
   return s_dump_state;
 }
 
-// Drains the frame-logger queue to /sdcard/FRAMELOGn.TXT. Runs in the poll task
+// Drains the frame-logger queue to /sdcard/FLOGn.TXT. Runs in the poll task
 // (SD I/O must stay off the NimBLE host task). FC10 frames get reg/qty decoded
 // so "reg=21000" jumps out; everything is also dumped as raw hex.
 static FILE *s_flog_f = nullptr;
@@ -1221,7 +1221,7 @@ static void flog_service(void) {
   }
   if (!s_flog_f) {
     char fn[40];
-    snprintf(fn, sizeof(fn), "/sdcard/FRAMELOG%d.TXT", s_flog_slot + 1);
+    snprintf(fn, sizeof(fn), "/sdcard/FLOG%d.TXT", s_flog_slot + 1);  // 8.3 name (FATFS LFN off): "FRAMELOGn" is 9 chars and fopen fails
     s_flog_f = fopen(fn, "w");
     if (!s_flog_f) { s_flog_state = 2; s_flog_slot = -1; return; }
     fprintf(s_flog_f, "==== FRAMELOG No.%d (unsolicited frames: FC10 reports etc.) ====\n", s_flog_slot + 1);

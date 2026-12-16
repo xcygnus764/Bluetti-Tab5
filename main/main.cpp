@@ -555,7 +555,7 @@ static bool applyLive() {
     Unit &u = units[i];
     // present-but-not-yet-polled slots clear the boot mock and show "..."
     if (L.model[0]) snprintf(u.model, sizeof(u.model), "%s", L.model);
-    else snprintf(u.model, sizeof(u.model), "...");
+    else { char nm[24]; bluetti_ble_slot_name(i, nm, sizeof(nm)); snprintf(u.model, sizeof(u.model), "%s", nm[0] ? nm : "..."); }  // fall back to the registered (device_id-resolved) name, e.g. AC240
     u.soc = L.soc;
     u.charging = (L.chgState == 1);
     u.tempC = (L.tempC > -100) ? L.tempC : 0;
@@ -1351,9 +1351,14 @@ static void showCell() {
   else snprintf(v2, sizeof(v2), "---");
   small(rx, 506, 100, L.chgState == 1 ? "CELL IN" : "CELL OUT", v1, C_SKY, nullptr);
   small(rx + hw + 12, 506, 100, "TEMP", v2, C_LIGHT, nullptr);
-  snprintf(v1, sizeof(v1), "%d %%", L.soc);
   fmtW(v2, sizeof(v2), L.acOut);
-  small(rx, 618, 82, "SOC", v1, C_GREEN, nullptr);
+  if (L.packCount > 1 && L.packSoc >= 0) {  // selected pack's own SOC (R99), not the whole unit
+    snprintf(v1, sizeof(v1), "%d %%", L.packSoc);
+    small(rx, 618, 82, "PACK SOC", v1, C_GREEN, nullptr);
+  } else {
+    snprintf(v1, sizeof(v1), "%d %%", L.soc);
+    small(rx, 618, 82, "SOC", v1, C_GREEN, nullptr);
+  }
   small(rx + hw + 12, 618, 82, "AC OUT", v2, C_SKY, nullptr);
 }
 static void onCellOpen(lv_event_t *) { showCell(); }
@@ -2103,7 +2108,6 @@ static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is op
 static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
 static void onUpdApply(lv_event_t *) { bluetti_ota_apply(); showUpdate(); }
 static void onUpdBack(lv_event_t *) { showSettings(); }
-static void onUpdOpen(lv_event_t *) { showUpdate(); }
 // ---- FIRMWARE UPDATE (OTA) ----
 static void showUpdate() {
   g_screen = 2;
@@ -2272,20 +2276,13 @@ static void showSettings() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  {  // firmware-update entry (top-right)
-    lv_obj_t *fw = panel(scr, 904, 52, 346, 60, 0x0C141B, C_CYAN);
-    lv_obj_set_style_border_width(fw, 2, 0);
-    char fwt[48];
-    snprintf(fwt, sizeof(fwt), "FIRMWARE  %s  >", bluetti_ota_version());  // or press SETUP again
-    lv_obj_t *fwl = lbl(fw, fwt, C_CYAN, &lv_font_montserrat_28, 0, 0);
-    lv_obj_center(fwl);
-    clk(fw, onUpdOpen, LV_EVENT_CLICKED, nullptr);
-  }
+  // FIRMWARE opens by pressing SETUP again (g_settingsActive); the sidebar
+  // SETUP tab also carries the NEW FW badge, so no separate button is needed.
 
   // brightness (left) + beep volume (right), side by side
-  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 112);
+  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 128);
   g_briSlider = lv_slider_create(scr);
-  lv_obj_set_pos(g_briSlider, 250, 156);
+  lv_obj_set_pos(g_briSlider, 250, 170);
   lv_obj_set_size(g_briSlider, 430, 34);
   lv_slider_set_range(g_briSlider, BRI_MIN, 100);
   lv_slider_set_value(g_briSlider, g_brightness, LV_ANIM_OFF);
@@ -2296,11 +2293,11 @@ static void showSettings() {
   lv_obj_add_event_cb(g_briSlider, onBriReleased, LV_EVENT_RELEASED, nullptr);
   char bv[8];
   snprintf(bv, sizeof(bv), "%d%%", g_brightness);
-  g_briVal = lbl(scr, bv, C_LIGHT, &lv_font_montserrat_28, 692, 150);
+  g_briVal = lbl(scr, bv, C_LIGHT, &lv_font_montserrat_28, 692, 166);
 
-  lbl(scr, "BEEP VOLUME", C_DIM, &lv_font_montserrat_28, 790, 112);
+  lbl(scr, "BEEP VOLUME", C_DIM, &lv_font_montserrat_28, 790, 128);
   g_volSlider = lv_slider_create(scr);
-  lv_obj_set_pos(g_volSlider, 790, 156);
+  lv_obj_set_pos(g_volSlider, 790, 170);
   lv_obj_set_size(g_volSlider, 360, 34);
   lv_slider_set_range(g_volSlider, 0, 100);
   lv_slider_set_value(g_volSlider, g_volume, LV_ANIM_OFF);
@@ -2311,15 +2308,15 @@ static void showSettings() {
   lv_obj_add_event_cb(g_volSlider, onVolReleased, LV_EVENT_RELEASED, nullptr);
   char vv[8];
   snprintf(vv, sizeof(vv), "%d%%", g_volume);
-  g_volVal = lbl(scr, vv, C_LIGHT, &lv_font_montserrat_28, 1162, 150);
+  g_volVal = lbl(scr, vv, C_LIGHT, &lv_font_montserrat_28, 1162, 166);
 
-  // screen-sleep timeout — full width, taller buttons
-  lbl(scr, "SCREEN SLEEP  (touch wakes)", C_DIM, &lv_font_montserrat_28, 250, 228);
+  // screen-sleep timeout — full width, shorter buttons
+  lbl(scr, "SCREEN SLEEP  (touch wakes)", C_DIM, &lv_font_montserrat_28, 250, 232);
   const int mins[6] = {0, 1, 3, 5, 10, 30};
   const char *mn[6] = {"NEVER", "1m", "3m", "5m", "10m", "30m"};
   for (int i = 0; i < 6; i++) {
     bool on = g_sleepMin == mins[i];
-    lv_obj_t *p = panel(scr, 250 + i * 169, 272, 153, 150, 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_t *p = panel(scr, 250 + i * 169, 276, 153, 96, 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(p, on ? 2 : 1, 0);
     lv_obj_t *l = lbl(p, mn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
@@ -2327,10 +2324,10 @@ static void showSettings() {
   }
 
   // network / clock / storage / siri — four full-width info tiles
-  lbl(scr, "NETWORK, CLOCK, STORAGE & SIRI", C_DIM, &lv_font_montserrat_28, 250, 456);
+  lbl(scr, "NETWORK, CLOCK, STORAGE & SIRI", C_DIM, &lv_font_montserrat_28, 250, 400);
   bool wconn = bluetti_wifi_state() == BW_CONNECTED;
 
-  lv_obj_t *wfb = panel(scr, 250, 496, 236, 110, 0x0C141B, wconn ? C_GREEN : C_SKY);
+  lv_obj_t *wfb = panel(scr, 250, 440, 236, 116, 0x0C141B, wconn ? C_GREEN : C_SKY);
   lv_obj_set_style_border_width(wfb, 2, 0);
   lv_obj_t *wft = lbl(wfb, "WI-FI  >", wconn ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(wft, LV_ALIGN_TOP_MID, 0, 16);
@@ -2341,7 +2338,7 @@ static void showSettings() {
   lv_obj_align(wfl, LV_ALIGN_TOP_MID, 0, 64);
   clk(wfb, [](lv_event_t *) { showWifi(); }, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *clkb = panel(scr, 504, 496, 236, 110, 0x0C141B, C_SKY);
+  lv_obj_t *clkb = panel(scr, 504, 440, 236, 116, 0x0C141B, C_SKY);
   lv_obj_set_style_border_width(clkb, 2, 0);
   lv_obj_t *cl = lbl(clkb, "CLOCK  >", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(cl, LV_ALIGN_TOP_MID, 0, 16);
@@ -2353,7 +2350,7 @@ static void showSettings() {
   lv_obj_align(ctl, LV_ALIGN_TOP_MID, 0, 64);
   clk(clkb, onClockOpen, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *sdb = panel(scr, 758, 496, 236, 110, 0x0C141B, g_sdOk ? C_GREEN : C_GRAY);
+  lv_obj_t *sdb = panel(scr, 758, 440, 236, 116, 0x0C141B, g_sdOk ? C_GREEN : C_GRAY);
   lv_obj_set_style_border_width(sdb, 1, 0);
   lv_obj_t *sdt = lbl(sdb, "SD CARD", g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(sdt, LV_ALIGN_TOP_MID, 0, 16);
@@ -2368,7 +2365,7 @@ static void showSettings() {
   lv_obj_t *sdl = lbl(sdb, sd, C_DIM, &lv_font_montserrat_14, 0, 0);
   lv_obj_align(sdl, LV_ALIGN_TOP_MID, 0, 64);
 
-  lv_obj_t *srb = panel(scr, 1012, 496, 238, 110, 0x0C141B, C_SKY);
+  lv_obj_t *srb = panel(scr, 1012, 440, 238, 116, 0x0C141B, C_SKY);
   lv_obj_set_style_border_width(srb, 2, 0);
   lv_obj_t *srt = lbl(srb, "SIRI / QR  >", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(srt, LV_ALIGN_TOP_MID, 0, 16);
@@ -2376,20 +2373,20 @@ static void showSettings() {
   lv_obj_align(srl, LV_ALIGN_TOP_MID, 0, 64);
   clk(srb, [](lv_event_t *) { showSiri(); }, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *back = panel(scr, 250, 600, 240, 72, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 
   // backup / restore buttons (SD) + status line
   uint32_t bcol = g_sdOk ? C_GREEN : C_GRAY, rcol = g_sdOk ? C_AMBER : C_GRAY;
-  lv_obj_t *bkb = panel(scr, 510, 626, 236, 64, 0x0C141B, bcol);
+  lv_obj_t *bkb = panel(scr, 510, 600, 236, 72, 0x0C141B, bcol);
   lv_obj_set_style_border_width(bkb, 2, 0);
   lv_obj_t *bkl = lbl(bkb, "BACKUP NOW", g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bkl);
   clk(bkb, onBackupNow, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *reb = panel(scr, 758, 626, 236, 64, 0x0C141B, rcol);
+  lv_obj_t *reb = panel(scr, 758, 600, 236, 72, 0x0C141B, rcol);
   lv_obj_set_style_border_width(reb, 2, 0);
   lv_obj_t *rel = lbl(reb, "RESTORE", g_sdOk ? C_AMBER : C_DIM, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(rel);
@@ -2397,9 +2394,9 @@ static void showSettings() {
 
   // AUTO DIM entry (opens the night-dim sub-screen)
   uint32_t dcol = g_dimEnable ? C_CYAN : C_GRAY;
-  lv_obj_t *dmb = panel(scr, 1012, 626, 238, 64, 0x0C141B, dcol);
+  lv_obj_t *dmb = panel(scr, 1004, 600, 246, 72, 0x0C141B, dcol);  // widened; right edge stays 1250
   lv_obj_set_style_border_width(dmb, 2, 0);
-  lv_obj_t *dml = lbl(dmb, g_dimEnable ? "AUTO DIM: ON  >" : "AUTO DIM: OFF  >",
+  lv_obj_t *dml = lbl(dmb, g_dimEnable ? "AUTO DIM ON >" : "AUTO DIM OFF >",
                       g_dimEnable ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(dml);
   clk(dmb, [](lv_event_t *) { showDim(); }, LV_EVENT_CLICKED, nullptr);
@@ -2760,9 +2757,15 @@ static void showStats() {
 
 // ---- device setup: registered slots (left) + nearby devices (right) ----
 static int g_slotEdit = 0;
-static int g_capEntry = 0;  // Wh value being typed on the capacity keypad
+// Capacity is typed in Wh and may include one decimal place (e.g. "2764.8"),
+// but it is stored and shown rounded to whole Wh. g_capBuf holds the live text.
+static char g_capBuf[12] = "0";
+static void capBufFromWh(int wh) { snprintf(g_capBuf, sizeof(g_capBuf), "%d", wh < 0 ? 0 : wh); }
+static int capBufRoundWh() { return (int)(atof(g_capBuf) + 0.5); }  // round half-up to whole Wh
 static int g_capEditExp = 0;  // 0 = editing main rated capacity, 1 = editing expansion battery
 static void showSlot();
+static void showPacks();
+static void onPacksOpen(lv_event_t *) { showPacks(); }
 static void showCapPad();
 static void showConfig();
 static void showEco();
@@ -2835,9 +2838,9 @@ static void showDevice() {
   int shown = 0;
   for (int i = 0; i < n && shown < 5; i++) {
     char mac[24], name[24];
-    int rssi = 0;
+    int rssi = 0, inUse = -1;
     bool reg = false;
-    if (!bluetti_ble_nearby_get(i, mac, sizeof(mac), name, sizeof(name), &rssi, &reg)) continue;
+    if (!bluetti_ble_nearby_get(i, mac, sizeof(mac), name, sizeof(name), &rssi, &reg, &inUse)) continue;
     int y = 142 + shown * 100;
     lv_obj_t *p = panel(scr, 770, y, 470, 88, reg ? 0x0A1016 : C_TILE, reg ? C_TILE_BD : C_CYAN);
     lv_obj_set_style_border_width(p, reg ? 1 : 2, 0);
@@ -2854,6 +2857,8 @@ static void showDevice() {
       lv_obj_t *add = lbl(p, "+ ADD", C_CYAN, &lv_font_montserrat_28, 0, 0);
       lv_obj_align(add, LV_ALIGN_TOP_RIGHT, -18, 10);
       clk(p, onRegisterNearby, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+      // station already bonded to another client (advert prefix bit15) -> warn before adding
+      if (inUse == 1) lbl(p, "IN USE", C_AMBER, &lv_font_montserrat_14, 250, 52);
     }
     shown++;
   }
@@ -2871,38 +2876,63 @@ static void onReconnect(lv_event_t *) {
 }
 static void onCapOpen(lv_event_t *) {  // open the keypad for the main rated capacity
   g_capEditExp = 0;
-  g_capEntry = bluetti_ble_slot_cap_wh(g_slotEdit);
+  capBufFromWh(bluetti_ble_slot_cap_wh(g_slotEdit));
   showCapPad();
 }
 static void onExpOpen(lv_event_t *) {  // open the keypad for the expansion-battery capacity
   g_capEditExp = 1;
-  g_capEntry = bluetti_ble_slot_exp_wh(g_slotEdit);
+  capBufFromWh(bluetti_ble_slot_exp_wh(g_slotEdit));
   showCapPad();
 }
 static bool g_packScanPending = false;  // a SUM-PACKS scan is running for g_slotEdit
-static void onExpAuto(lv_event_t *) {   // scan all packs, sum expansion capacities into EXP
-  g_packScanPending = true;
+static void onExpAuto(lv_event_t *) {   // sum expansion capacities into EXP
+  int wh21 = bluetti_ble_exp21000_wh(g_slotEdit);
+  if (wh21 >= 0) {  // unit answered 21000: exact per-pack sum, no scan needed
+    bluetti_ble_slot_set_exp_wh(g_slotEdit, wh21);
+    energyResyncCap(g_slotEdit);
+    showSlot();
+    return;
+  }
+  g_packScanPending = true;             // fall back to the R3006 pack scan
   bluetti_ble_packscan_start(g_slotEdit);
   showSlot();
 }
 static void onCapDigit(lv_event_t *e) {
   int d = (int)(intptr_t)lv_event_get_user_data(e);
-  if (g_capEntry < 10000) g_capEntry = g_capEntry * 10 + d;  // cap at 5 digits (<=99999)
+  size_t L = strlen(g_capBuf);
+  char *dot = strchr(g_capBuf, '.');
+  if (dot) { if ((int)(g_capBuf + L - dot) > 1) { showCapPad(); return; } }  // max 1 decimal place
+  else if (L >= 5 && strcmp(g_capBuf, "0") != 0) { showCapPad(); return; }   // max 5 int digits (<=99999)
+  if (strcmp(g_capBuf, "0") == 0) {               // replace a lone leading zero
+    if (d != 0) { g_capBuf[0] = '0' + d; g_capBuf[1] = 0; }
+  } else if (L < sizeof(g_capBuf) - 1) {
+    g_capBuf[L] = '0' + d; g_capBuf[L + 1] = 0;
+  }
   showCapPad();
 }
-static void onCapBack(lv_event_t *) {  // delete the last digit
-  g_capEntry /= 10;
+static void onCapPoint(lv_event_t *) {  // insert a single decimal point
+  if (!strchr(g_capBuf, '.')) {
+    size_t L = strlen(g_capBuf);
+    if (L < sizeof(g_capBuf) - 2) { g_capBuf[L] = '.'; g_capBuf[L + 1] = 0; }
+  }
+  showCapPad();
+}
+static void onCapBack(lv_event_t *) {  // delete the last character
+  size_t L = strlen(g_capBuf);
+  if (L <= 1) strcpy(g_capBuf, "0");
+  else g_capBuf[L - 1] = 0;
   showCapPad();
 }
 static void onCapClear(lv_event_t *) {
-  g_capEntry = 0;
+  strcpy(g_capBuf, "0");
   showCapPad();
 }
-static void onCapDone(lv_event_t *) {  // save the typed value and return to the unit screen
+static void onCapDone(lv_event_t *) {  // round to whole Wh, save, and return to the unit screen
+  int wh = capBufRoundWh();
   if (g_capEditExp)
-    bluetti_ble_slot_set_exp_wh(g_slotEdit, g_capEntry);
+    bluetti_ble_slot_set_exp_wh(g_slotEdit, wh);
   else
-    bluetti_ble_slot_set_cap_wh(g_slotEdit, g_capEntry);
+    bluetti_ble_slot_set_cap_wh(g_slotEdit, wh);
   energyResyncCap(g_slotEdit);
   showSlot();
 }
@@ -3009,7 +3039,7 @@ static void onDumpWide(lv_event_t *) {  // WIDE button: wide register survey (fi
   showSlot();
 }
 // FLOG button: log device-pushed FC10 frames (e.g. the register-21000
-// sub-device / expansion-pack list) to /sdcard/FRAMELOGn.TXT. Arm, then
+// sub-device / expansion-pack list) to /sdcard/FLOGn.TXT. Arm, then
 // reconnect the unit so the join report is captured; tap again to stop.
 static void onFrameLog(lv_event_t *) {
   if (bluetti_ble_framelog_state(nullptr) == 1) {
@@ -3250,14 +3280,28 @@ static void showSlot() {
     lv_obj_t *xl = lbl(xp, xv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(xl);
     clk(xp, onExpOpen, LV_EVENT_CLICKED, nullptr);
-    // AUTO SUM: scan the packs and total the expansion capacities into EXP
+    // AUTO SUM: total the expansion capacity into EXP. A unit that answers 21000
+    // gives the exact per-model sum instantly; otherwise fall back to the scan.
     bluetti_live_t SL;
     bluetti_ble_get_live(g_slotEdit, &SL);
-    if (SL.packCount > 1) {
+    int wh21 = bluetti_ble_exp21000_wh(g_slotEdit);
+    if (SL.packCount > 1 || wh21 > 0) {
       lv_obj_t *sb = panel(scr, 840, 246, 300, 60, 0x0C141B, C_CYAN);
       lv_obj_set_style_border_width(sb, 2, 0);
       lv_obj_center(lbl(sb, g_packScanPending ? "SCAN..." : "AUTO SUM", C_CYAN, &lv_font_montserrat_28, 0, 0));
       if (!g_packScanPending) clk(sb, onExpAuto, LV_EVENT_CLICKED, nullptr);
+      if (wh21 > 0) {  // 21000-capable: show the exact detected total as a hint
+        char h[40];
+        snprintf(h, sizeof(h), "21000: %d packs, %d Wh", bluetti_ble_exp21000_count(g_slotEdit), wh21);
+        lbl(scr, h, C_DIM, &lv_font_montserrat_14, 840, 312);
+      }
+    }
+    // PACKS screen: per-node SOC / voltage / temperature (networked systems)
+    if (bluetti_ble_pack_count(g_slotEdit) > 0) {
+      lv_obj_t *pb = panel(scr, 840, 334, 300, 56, 0x0C141B, C_GREEN);
+      lv_obj_set_style_border_width(pb, 2, 0);
+      lv_obj_center(lbl(pb, "PACKS  >", C_GREEN, &lv_font_montserrat_28, 0, 0));
+      clk(pb, onPacksOpen, LV_EVENT_CLICKED, nullptr);
     }
   }
   stepperRow(scr, 250, 258, "AC STANDBY POWER", bluetti_ble_slot_sb_ac(g_slotEdit), "W", 1, onSbAcDelta);
@@ -3290,7 +3334,7 @@ static void showSlot() {
     }
     lbl(scr, "tap DUMP: short survey   WIDE: full survey   -> SD REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
     // FRAME LOG (diagnostic): arm, then RELINK the unit to capture any pushed
-    // FC10 report (e.g. the register-21000 expansion-pack list) -> FRAMELOGn.TXT
+    // FC10 report (e.g. the register-21000 expansion-pack list) -> FLOGn.TXT
     char ft[24];
     flogText(ft, sizeof(ft));
     lv_obj_t *lb = panel(scr, 840, 610, 240, 64, 0x0C141B, C_CYAN);
@@ -3317,6 +3361,61 @@ static void showSlot() {
   clk(back, onSlotBack, LV_EVENT_CLICKED, nullptr);
 }
 
+// Per-pack live readout for networked battery nodes (each pack's own 6100-block
+// over its Modbus slave address): SOC / voltage / current / temperature.
+static void onPacksBack(lv_event_t *) { showSlot(); }
+static void showPacks() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_liveSub = showPacks;  // re-render as the poll fills each node's telemetry
+  statusBar(scr);
+  sidebar(scr, true);
+  char nm[24];
+  bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
+  char title[48];
+  snprintf(title, sizeof(title), "PACKS  -  Unit %d  %.12s", g_slotEdit + 1, nm[0] ? nm : "BLUETTI");
+  lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  int n = bluetti_ble_pack_count(g_slotEdit);
+  int wh = bluetti_ble_exp21000_wh(g_slotEdit);
+  char hdr[48];
+  snprintf(hdr, sizeof(hdr), "%d packs    %d Wh total", n, wh > 0 ? wh : 0);
+  lbl(scr, hdr, C_DIM, &lv_font_montserrat_28, 250, 122);
+  // column headers
+  lbl(scr, "MODEL", C_DIM, &lv_font_montserrat_14, 266, 162);
+  lbl(scr, "ADDR", C_DIM, &lv_font_montserrat_14, 456, 162);
+  lbl(scr, "SOC", C_DIM, &lv_font_montserrat_14, 576, 162);
+  lbl(scr, "VOLT", C_DIM, &lv_font_montserrat_14, 736, 162);
+  lbl(scr, "CURR", C_DIM, &lv_font_montserrat_14, 916, 162);
+  lbl(scr, "TEMP", C_DIM, &lv_font_montserrat_14, 1096, 162);
+
+  for (int i = 0; i < n && i < BLUETTI_MAX_PACKS; i++) {
+    bluetti_pack_t pk;
+    if (!bluetti_ble_pack_info(g_slotEdit, i, &pk)) continue;
+    int y = 186 + i * 58;
+    lv_obj_t *row = panel(scr, 250, y, 1000, 50, C_TILE, C_PANEL_BD);
+    lv_obj_set_style_border_width(row, 1, 0);
+    char c[24];
+    lbl(row, pk.model[0] ? pk.model : "pack", C_LIGHT, &lv_font_montserrat_28, 16, 9);
+    snprintf(c, sizeof(c), "#%d", pk.slave);
+    lbl(row, c, C_DIM, &lv_font_montserrat_28, 206, 9);
+    if (pk.soc >= 0) snprintf(c, sizeof(c), "%d%%", pk.soc); else snprintf(c, sizeof(c), "--");
+    lbl(row, c, C_GREEN, &lv_font_montserrat_28, 326, 9);
+    if (pk.voltDV > 0) snprintf(c, sizeof(c), "%d.%02dV", pk.voltDV / 100, pk.voltDV % 100); else snprintf(c, sizeof(c), "--");
+    lbl(row, c, C_SKY, &lv_font_montserrat_28, 486, 9);
+    { int a = pk.currDA < 0 ? -pk.currDA : pk.currDA;
+      snprintf(c, sizeof(c), "%s%d.%dA", pk.currDA < 0 ? "-" : "", a / 10, a % 10); }
+    lbl(row, c, C_SKY, &lv_font_montserrat_28, 666, 9);
+    if (pk.tempC > -100) snprintf(c, sizeof(c), "%d C", pk.tempC); else snprintf(c, sizeof(c), "--");
+    lbl(row, c, C_LIGHT, &lv_font_montserrat_28, 846, 9);
+  }
+  if (n == 0) lbl(scr, "no networked packs detected", C_DIM, &lv_font_montserrat_28, 266, 200);
+
+  lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clk(back, onPacksBack, LV_EVENT_CLICKED, nullptr);
+}
+
 // 0-9 keypad for entering the rated capacity by hand
 static void showCapPad() {
   g_screen = 2;
@@ -3330,22 +3429,27 @@ static void showCapPad() {
            g_slotEdit + 1);
   lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
 
-  // entry display
+  // entry display: typed value (one decimal allowed), rounded whole Wh underneath
   lv_obj_t *disp = panel(scr, 250, 150, 420, 110, C_TILE, C_CYAN);
   lv_obj_set_style_border_width(disp, 2, 0);
   char ev[24];
-  snprintf(ev, sizeof(ev), "%d Wh", g_capEntry);
+  snprintf(ev, sizeof(ev), "%s Wh", g_capBuf);
   lv_obj_t *el = lbl(disp, ev, C_LIGHT, &lv_font_montserrat_48, 0, 0);
   lv_obj_center(el);
+  if (strchr(g_capBuf, '.')) {  // show the rounded value only while a decimal is present
+    char rv[24];
+    snprintf(rv, sizeof(rv), "rounds to %d Wh", capBufRoundWh());
+    lbl(scr, rv, C_SKY, &lv_font_montserrat_28, 250, 268);
+  }
   char hint[48];
   if (g_capEditExp)
     snprintf(hint, sizeof(hint), "0 = no expansion battery");
   else
     snprintf(hint, sizeof(hint), "model default: %d Wh", capFor(nm));
-  lbl(scr, hint, C_DIM, &lv_font_montserrat_28, 250, 280);
+  lbl(scr, hint, C_DIM, &lv_font_montserrat_28, 250, 312);
 
-  // keypad: 1-9, then CLR / 0 / DEL
-  static const char *keys[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "DEL"};
+  // keypad: 1-9, then . / 0 / DEL
+  static const char *keys[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "DEL"};
   for (int i = 0; i < 12; i++) {
     int x = 720 + (i % 3) * 160;
     int y = 130 + (i / 3) * 120;
@@ -3356,12 +3460,18 @@ static void showCapPad() {
     if (i < 9)
       clk(k, onCapDigit, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
     else if (i == 9)
-      clk(k, onCapClear, LV_EVENT_CLICKED, nullptr);
+      clk(k, onCapPoint, LV_EVENT_CLICKED, nullptr);
     else if (i == 10)
       clk(k, onCapDigit, LV_EVENT_CLICKED, (void *)(intptr_t)0);
     else
       clk(k, onCapBack, LV_EVENT_CLICKED, nullptr);
   }
+  // CLR moved out of the keypad grid (the . key took its slot)
+  lv_obj_t *cl = panel(scr, 720, 610, 460, 70, 0x0C141B, C_GRAY);
+  lv_obj_set_style_border_width(cl, 2, 0);
+  lv_obj_t *cll = lbl(cl, "CLR", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(cll);
+  clk(cl, onCapClear, LV_EVENT_CLICKED, nullptr);
 
   lv_obj_t *dn = panel(scr, 250, 400, 420, 80, 0x0C241B, C_GREEN);
   lv_obj_set_style_border_width(dn, 2, 0);

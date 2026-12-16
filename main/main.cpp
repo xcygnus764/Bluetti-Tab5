@@ -769,9 +769,11 @@ static void onPickUnit(lv_event_t *e) {
 }
 
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
+static bool g_pwHoldActive = false;  // hidden-hold target armed on the current screen; cleared on every screen change
 static lv_obj_t *resetScreen() {
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
   g_screenTick = nullptr;
+  g_pwHoldActive = false;  // the hidden-hold target is re-armed only where its button is drawn
   g_settingsActive = false;
   lv_obj_t *scr = lv_screen_active();
   lv_obj_clean(scr);
@@ -2821,28 +2823,45 @@ static void openPwMode(bool force) {
 }
 static void openPw() { openPwMode(false); }
 // Hidden recovery is behind a deliberate 30-second hold (LVGL's built-in long
-// press is 0.4 s, far too easy to hit by accident). Measure the press length
-// and fire once when it passes 30 s; a release or a slip cancels it. Silent:
-// there is no on-screen countdown, so the gesture stays out of the way.
+// press is 0.4 s, far too easy to hit by accident). The finger need not stay on
+// one spot: anywhere inside the armed button's frame (plus a small margin)
+// counts, so a drifting touch over 30 s is fine. Polled from the screen tick off
+// the raw touch point, not LVGL press events, which cancel on the slightest
+// slide. Releasing, or leaving the frame, resets the count. Silent: no on-screen
+// countdown, so the gesture stays out of the way.
 static const int64_t PW_HOLD_US = 30000000LL;
-static int64_t g_pwHoldStart = 0;   // us when the current hold began, 0 = not holding
-static bool g_pwHoldFired = false;
-static void onPwHoldPress(lv_event_t *) { g_pwHoldStart = esp_timer_get_time(); g_pwHoldFired = false; }
-static void onPwHoldRelease(lv_event_t *) { g_pwHoldStart = 0; }
-static void onPwHoldPressing(lv_event_t *) {
-  if (g_pwHoldFired || g_pwHoldStart == 0) return;
-  if (esp_timer_get_time() - g_pwHoldStart >= PW_HOLD_US) {
-    g_pwHoldFired = true;
-    g_pwHoldStart = 0;
-    openPwMode(true);
-  }
+static const int PW_HOLD_MARGIN = 28;  // px of slack around the button edge
+static int64_t g_pwHoldStart = 0;      // us when the current in-frame hold began, 0 = none
+static int g_pwHoldX1, g_pwHoldY1, g_pwHoldX2, g_pwHoldY2;
+static void pwHoldArm(int x, int y, int w, int h) {
+  g_pwHoldX1 = x; g_pwHoldY1 = y; g_pwHoldX2 = x + w; g_pwHoldY2 = y + h;
+  g_pwHoldStart = 0;
+  g_pwHoldActive = true;
 }
-// Attach the 30 s hidden-hold gesture to a button (keeps any normal click).
-static void pwHoldGesture(lv_obj_t *o) {
-  clk(o, onPwHoldPress, LV_EVENT_PRESSED, nullptr);
-  clk(o, onPwHoldPressing, LV_EVENT_PRESSING, nullptr);
-  clk(o, onPwHoldRelease, LV_EVENT_RELEASED, nullptr);
-  clk(o, onPwHoldRelease, LV_EVENT_PRESS_LOST, nullptr);
+static lv_indev_t *pwTouchIndev() {
+  for (lv_indev_t *d = lv_indev_get_next(nullptr); d; d = lv_indev_get_next(d))
+    if (lv_indev_get_type(d) == LV_INDEV_TYPE_POINTER) return d;
+  return nullptr;
+}
+// True when it fired (and rebuilt the screen): the caller must return at once,
+// since the widgets it was about to touch are gone.
+static bool pwHoldPoll() {
+  if (!g_pwHoldActive) return false;
+  lv_indev_t *d = pwTouchIndev();
+  bool down = false;
+  if (d && lv_indev_get_state(d) == LV_INDEV_STATE_PRESSED) {
+    lv_point_t p;
+    lv_indev_get_point(d, &p);
+    down = p.x >= g_pwHoldX1 - PW_HOLD_MARGIN && p.x <= g_pwHoldX2 + PW_HOLD_MARGIN &&
+           p.y >= g_pwHoldY1 - PW_HOLD_MARGIN && p.y <= g_pwHoldY2 + PW_HOLD_MARGIN;
+  }
+  if (!down) { g_pwHoldStart = 0; return false; }  // released or outside: start over
+  int64_t now = esp_timer_get_time();
+  if (g_pwHoldStart == 0) { g_pwHoldStart = now; return false; }
+  if (now - g_pwHoldStart < PW_HOLD_US) return false;
+  g_pwHoldActive = false;
+  openPwMode(true);
+  return true;
 }
 static void pwSubmit() {  // OK on the keypad
   if (g_pwWait) return;
@@ -2865,6 +2884,7 @@ static void pwSubmit() {  // OK on the keypad
   showPw();
 }
 static void pwTick() {
+  if (pwHoldPoll()) return;  // 30 s in-frame hold on the unlock field -> hidden recovery
   if (g_pwStep != PW_UNLOCK && bluetti_ble_slot_locked(g_slotEdit)) { openPw(); return; }
   if (!g_pwWait) return;
   bt_pw_res_t r = bluetti_ble_pw_result();
@@ -2962,7 +2982,7 @@ static void showPw() {
   }
   lv_obj_t *box = panel(scr, 250, 222, 360, 60, C_TILE, C_TILE_BD);
   g_wifiPwLbl = lbl(box, "(password)", C_LIGHT, &lv_font_montserrat_28, 12, 14);
-  if (g_pwStep == PW_UNLOCK) pwHoldGesture(box);  // hidden: 30 s hold on the field
+  if (g_pwStep == PW_UNLOCK) pwHoldArm(250, 222, 360, 60);  // hidden: 30 s hold anywhere on the field
   g_kbBuf = g_pwBuf;
   g_kbMax = 6;
   g_kbShow = showPw;
@@ -3220,6 +3240,7 @@ static void flogText(char *b, size_t n) {
   }
 }
 static void dumpTick() {  // ~400 ms: progress shown on the button
+  if (pwHoldPoll()) return;  // a 30 s in-frame hold opened the hidden recovery
   if (g_packScanPending && bluetti_ble_packscan_state() >= 0) {  // pack scan finished
     g_packScanPending = false;
     int n = bluetti_ble_packscan_state(), sum = 0;
@@ -3568,7 +3589,7 @@ static void showSlot() {
     lv_obj_set_style_border_width(qb, 2, 0);
     lv_obj_center(lbl(qb, "BT PASSWORD", C_CYAN, &lv_font_montserrat_14, 0, 0));
     clk(qb, onPwOpen, LV_EVENT_CLICKED, nullptr);
-    pwHoldGesture(qb);  // 30 s hold: hidden change / remove
+    pwHoldArm(1100, 610, 150, 64);  // 30 s hold anywhere on this button: hidden change / remove
     lbl(scr, "FLOG: arm, then RELINK to catch the 21000 report", C_DIM, &lv_font_montserrat_14, 840, 678);
   }
   {

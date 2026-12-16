@@ -2988,7 +2988,15 @@ static void onRegisterNearby(lv_event_t *e) {
   g_pwAsk = bluetti_ble_register_nearby((int)(intptr_t)lv_event_get_user_data(e));
   showDevice();
 }
-static void onDeviceRefresh(lv_event_t *) { showDevice(); }
+// Remember how far the registered list is scrolled, so a background redraw (a
+// unit connecting / a nearby model resolving) does not snap it back to the top
+// while the user is scrolled down to units 5-8.
+static int g_devScrollY = 0;
+static void onDevScroll(lv_event_t *e) {
+  lv_obj_t *box = (lv_obj_t *)lv_event_get_user_data(e);
+  if (box) g_devScrollY = lv_obj_get_scroll_y(box);
+}
+static void onDeviceRefresh(lv_event_t *) { g_devScrollY = 0; showDevice(); }
 
 static void showDevice() {
   if (g_pwAsk >= 0) {  // just registered: go straight to the password entry when it needs one
@@ -3013,6 +3021,7 @@ static void showDevice() {
   lv_obj_set_style_radius(reg, 0, 0);
   lv_obj_set_scroll_dir(reg, LV_DIR_VER);
   lv_obj_set_scrollbar_mode(reg, LV_SCROLLBAR_MODE_AUTO);
+  lv_obj_add_event_cb(reg, onDevScroll, LV_EVENT_SCROLL, reg);  // track the scroll position
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     int y = i * 128;
     lv_obj_t *p = panel(reg, 0, y, 480, 116, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
@@ -3039,6 +3048,8 @@ static void showDevice() {
     lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -14);
     clk(p, onSlotOpen, LV_EVENT_CLICKED, (void *)(intptr_t)i);
   }
+  lv_obj_update_layout(reg);                      // content height known
+  lv_obj_scroll_to_y(reg, g_devScrollY, LV_ANIM_OFF);  // keep the scroll across redraws
 
   // right column: nearby devices (tap to register)
   lbl(scr, "NEARBY  (tap to register)", C_DIM, &lv_font_montserrat_14, 770, 118);
@@ -4015,6 +4026,9 @@ extern "C" void app_main(void) {
 
     // live BLE data -> redraw the dashboard only when the shown unit's values
     // actually changed (idle stations no longer trigger constant rebuilds)
+    // keep the poll loop aimed at the unit on screen (so it tracks the
+    // station's ~1s updates); overview/sub-screens clear it for fair rotation
+    bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) ? cur : -1, g_screen == 3);
     bool moved = applyLive();
     if ((moved || g_uiDirty) && g_screen == 0 && dashChanged()) showDashboard();
     if (moved && g_screen == 1) showOverview();  // refresh the 4-up overview live

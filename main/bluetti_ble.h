@@ -61,6 +61,9 @@ int bluetti_ble_unit_count(void);
 
 // Copy the live snapshot for slot idx (0..BLUETTI_MAX_UNITS-1).
 void bluetti_ble_get_live(int idx, bluetti_live_t *out);
+// Tell the poll loop which unit is on screen so it refreshes near the station's
+// ~1s rate; cells=true means the CELL screen is open (read per-cell every poll).
+void bluetti_ble_set_focus(int idx, bool cells);
 
 // True (once) if slot idx changed since the last call.
 bool bluetti_ble_dirty_take(int idx);

@@ -124,6 +124,9 @@ struct Link {
   volatile bool dirty;
   int fail_count;       // consecutive poll failures after handshake; forces a reconnect
   int pw_miss;          // unanswered password reads while locked
+  int64_t cells_us;     // last per-cell read (R6300 / R105) — throttled when not on the CELL screen
+  int64_t cfg_us;       // last CONFIG-block read (R2014 / R2067) — rarely changes
+  int64_t pmodel_us;    // last V1 pack-model read (R206)
 };
 
 static Link L[BLUETTI_MAX_UNITS];
@@ -252,6 +255,16 @@ static void load_slots(void) {
 // once the password was entered or the unit turned out to have none). The
 // password itself is never stored on the Tab5.
 static volatile bool s_lock[BLUETTI_MAX_UNITS] = {false};
+
+// Which unit is shown right now, so poll_task can refresh it close to the
+// station's own ~1s cadence while the others tick over more slowly. -1 = none
+// (e.g. the 4-up overview), where the normal rotation keeps every unit fresh.
+static volatile int  s_focus = -1;        // slot currently displayed, or -1
+static volatile bool s_focus_cells = false;  // the CELL screen is open on s_focus
+void bluetti_ble_set_focus(int idx, bool cells) {
+  s_focus = (idx >= 0 && idx < BLUETTI_MAX_UNITS) ? idx : -1;
+  s_focus_cells = cells;
+}
 static volatile int s_pw_stat[BLUETTI_MAX_UNITS];  // see bluetti_ble_pw_status
 static void lock_save(int i, bool on) {
   s_lock[i] = on;
@@ -1078,9 +1091,16 @@ static void poll_one_v1(Link &lk) {
   bool okE = okA && read_regs(lk, 3007, 2, e);   // R3007 AC, R3008 DC
   Bytes b, cv;
   bool okB = okA && read_regs(lk, 89, 11, b);    // R89-99: R92 pack V, R93 pack I, R95 temp (AC200L dump)
-  bool okC = okA && read_regs(lk, 105, 16, cv);  // R105-120: cell voltages, mV (AC200L / AC300)
+  // Same throttle as V2: cells live only on the CELL screen (else every ~6 s),
+  // pack-model string at most every 30 s (it never changes mid-session).
+  int64_t pnow1 = esp_timer_get_time();
+  bool cellsDue1 = (s_focus == v1idx && s_focus_cells);  // per-cell data is used only on the CELL screen
+  bool okC = okA && cellsDue1 && read_regs(lk, 105, 16, cv);  // R105-120: cell voltages, mV (AC200L / AC300)
+  if (okC) lk.cells_us = pnow1;
   Bytes pm;
-  bool okPm = okA && read_regs(lk, 206, 6, pm);  // R206-211: pack model string, e.g. "B300K"
+  bool pmDue = pnow1 - lk.pmodel_us > 30000000;
+  bool okPm = okA && pmDue && read_regs(lk, 206, 6, pm);  // R206-211: pack model string, e.g. "B300K"
+  if (okPm) lk.pmodel_us = pnow1;
   if (!okA) {
     ESP_LOGW(T, "[conn %u] poll (V1) failed", lk.conn);
     // Encrypted unit (AC240): same stale-session self-heal as poll_one.
@@ -1462,7 +1482,16 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   // R2022 discharge floor %, R2023 charge limit %. Not read on AC60 (plaintext)
   // or V1 units, so the CONFIG screen stays hidden for those.
   Bytes cf;
-  bool okCf = okA && !lk.layout_v1 && lk.encrypted && read_regs(lk, 2014, 10, cf);  // R2014-2023
+  // Heavy, rarely-needed reads are throttled so the dashboard essentials
+  // (R100/R140/LED) dominate each poll and the shown unit keeps up with the
+  // station's ~1s updates. CONFIG rarely changes; cells only need to be live
+  // while the CELL screen is open.
+  int64_t pnow = esp_timer_get_time();
+  int fidx = (int)(&lk - L);
+  bool cfgDue   = pnow - lk.cfg_us   > 30000000;  // CONFIG block at most every 30 s (rarely changes)
+  bool cellsDue = (s_focus == fidx && s_focus_cells);  // per-cell data is used only on the CELL screen
+  bool okCf = okA && !lk.layout_v1 && lk.encrypted && cfgDue && read_regs(lk, 2014, 10, cf);  // R2014-2023
+  if (okCf) lk.cfg_us = pnow;
   // AC60 / AC60P (plaintext, AORA-style layout): R6115 temp, R6116 / R6117
   // lowest / highest cell (mV), R6120 / R6121 further temperatures.
   Bytes g;
@@ -1474,7 +1503,8 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   //   AORA10  R6302-6303 = 3320 3317,      sum 6.637 V = R100 6.63 V (2S)
   // AC60P has zeros there and falls back to R6116 / R6117 (lowest / highest).
   Bytes hc;
-  bool okH = okA && read_regs(lk, 6300, 18, hc);
+  bool okH = okA && cellsDue && read_regs(lk, 6300, 18, hc);
+  if (okH) lk.cells_us = pnow;
   bool okD = false;
   if (okA && (pack_at == 0 || xTaskGetTickCount() - pack_at > pdMS_TO_TICKS(60000))) {
     pack_at = xTaskGetTickCount();
@@ -1846,9 +1876,25 @@ static bool try_plain_v1(Link &lk) {
   return false;
 }
 
+// Every BLUETTI drops the link after ~5s without a Modbus exchange (the device
+// firmware sets a 5s supervision timeout and an 11s no-Modbus timeout). Full-
+// polling every connected unit in one pass and then sleeping 2s pushed that
+// cycle toward 5s with 3+ units, and loaded the C6 radio, so the first units in
+// the pass dropped. Instead: full-poll ONE unit per short tick (the most
+// overdue, rotating), and send a light one-register "keepalive" to every other
+// connected unit that has had no contact for KEEP_US. A keepalive is far cheaper
+// than a full poll, so all units stay well inside the 5s window at low radio
+// load. Units with a queued command, or still waiting on their password, are
+// polled first so control and unlocking stay prompt.
 static void poll_task(void *arg) {
   ESP_LOGI(T, "poll task started");
   TickType_t pack_at[BLUETTI_MAX_UNITS] = {0};
+  static int64_t last_full[BLUETTI_MAX_UNITS] = {0};  // last full poll per unit
+  static int64_t last_any[BLUETTI_MAX_UNITS] = {0};   // last contact (full or keepalive)
+  const int64_t FULL_MIN_US = 1500000;  // do not full-poll one unit more often than ~1.5s
+  const int64_t KEEP_US = 2500000;      // keepalive after 2.5s of no contact (well under 5s)
+  const int64_t URGENT = 100000000;     // boost so command/locked units are chosen first
+  const int64_t FOCUS_BOOST = 3000000;  // the displayed unit wins until a background unit is ~3s overdue
   for (;;) {
     int dq = s_dump_req;
     if (dq >= 0) {  // a register survey was requested: run it before the normal polling
@@ -1857,27 +1903,48 @@ static void poll_task(void *arg) {
     }
     tlog_service();
     flog_service();
+
+    int64_t now = esp_timer_get_time();
     bool any = false;
+    int full_i = -1;
+    int64_t best = FULL_MIN_US;  // a unit is full-polled only once this overdue (urgent ones override)
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
       Link &lk = L[i];
       if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE) continue;
       if (!lk.handshake_done) {
         // No V2 challenge after 3s? Try an unencrypted (V1) Modbus read once.
-        if (lk.encrypted && !lk.plain_tried && lk.sub_us != 0 &&
-            esp_timer_get_time() - lk.sub_us > 3000000)
+        if (lk.encrypted && !lk.plain_tried && lk.sub_us != 0 && now - lk.sub_us > 3000000)
           try_plain_v1(lk);
         continue;
       }
-      poll_one(lk, pack_at[i]);
       any = true;
+      int64_t age = now - last_full[i];
+      // A queued control command or a still-locked unit needs the full poll path
+      // (poll_one runs the command and the password gate); boost it to the front.
+      // Otherwise the displayed unit is boosted so it refreshes near the station's
+      // own ~1s cadence, while background units still get a turn every ~3s.
+      if ((lk.cmd_q && uxQueueMessagesWaiting(lk.cmd_q) > 0) || s_lock[i]) age += URGENT;
+      else if (i == s_focus) age += FOCUS_BOOST;
+      if (age >= best) { best = age; full_i = i; }
     }
-    // Wake early when a control command is queued (AC/DC/LED), else poll on cadence.
-    // The cadence must stay well inside the station's BLE watchdogs: the device
-    // drops the link on a 5s supervision timeout (and an 11s no-Modbus timeout),
-    // so a ~5s loop raced it and newer units (e.g. AC240) dropped mid-session.
-    // Poll every 2s so each connected unit keeps getting a frame inside that window.
-    if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 2000 : 500));
-    else vTaskDelay(pdMS_TO_TICKS(any ? 2000 : 500));
+    if (full_i >= 0) {  // one full poll this tick
+      poll_one(L[full_i], pack_at[full_i]);
+      int64_t t = esp_timer_get_time();
+      last_full[full_i] = t;
+      last_any[full_i] = t;
+    }
+    for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {  // keepalive the rest
+      if (i == full_i) continue;
+      Link &lk = L[i];
+      if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.handshake_done) continue;
+      if (now - last_any[i] >= KEEP_US) {
+        Bytes tmp;
+        read_regs(lk, lk.layout_v1 ? 10 : 100, 1, tmp);  // one-register keepalive
+        last_any[i] = esp_timer_get_time();
+      }
+    }
+    if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 300 : 500));
+    else vTaskDelay(pdMS_TO_TICKS(any ? 300 : 500));
   }
 }
 

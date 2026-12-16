@@ -123,6 +123,11 @@ struct Link {
 };
 
 static Link L[BLUETTI_MAX_UNITS];
+static volatile int s_req21000[BLUETTI_MAX_UNITS] = {0};   // >0: write R21000=1 on the next polls
+static volatile int s_exp21000_wh[BLUETTI_MAX_UNITS];      // summed battery Wh from 21000; -1 = no answer, 0 = answered/no packs
+static volatile int s_exp21000_n[BLUETTI_MAX_UNITS];       // battery nodes counted
+static bluetti_pack_t s_packs[BLUETTI_MAX_UNITS][BLUETTI_MAX_PACKS];  // per-node pack telemetry
+static volatile int s_packs_n[BLUETTI_MAX_UNITS];          // networked battery nodes stored
 static uint8_t s_own_addr_type = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_connecting = false;  // one connect attempt at a time
@@ -347,6 +352,12 @@ static void set_live(Link &lk, bool connected, bool handshaking) {
   lk.live.handshaking = handshaking;
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
+  // On a fresh live session, ask for the 21000 node list (harmless if the unit
+  // doesn't answer); clear the previous result so a stale sum isn't reused.
+  if (connected && !handshaking) {
+    int i = (int)(&lk - L);
+    if (i >= 0 && i < BLUETTI_MAX_UNITS) { s_exp21000_wh[i] = -1; s_packs_n[i] = 0; s_req21000[i] = 4; }
+  }
 }
 static Link *link_for_conn(uint16_t conn) {
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
@@ -598,11 +609,8 @@ static volatile int s_flog_n = 0;               // frames written so far
 static volatile unsigned s_flog_seen = 0;       // ALL frames received (pre-filter), for the heartbeat
 static volatile int s_flog_state = 0;           // 0 off, 1 armed/logging, 2 SD error
 static const int FLOG_MAX = 300;                // write cap (protect SD/heap)
-// On FLOG start, ask the unit for its 21000 networking / sub-device list by
-// writing R21000=1 (what the official app's "external devices" page does); the
-// reply is a pushed FC10 frame the logger captures. Spread a few requests over
-// the first polls for robustness. Per-slot countdown, decremented in poll_one.
-static volatile int s_flog_req21000[BLUETTI_MAX_UNITS] = {0};
+// s_req21000 (declared up top): >0 => poll_one writes R21000=1 that many more
+// times. Set on connect (auto) and on FLOG start, to pull the sub-device list.
 
 static void flog_note(const uint8_t *d, uint16_t len) {
   if (s_flog_slot < 0 || !s_flog_q || len < 2) return;
@@ -613,6 +621,63 @@ static void flog_note(const uint8_t *d, uint16_t len) {
   f.len = len < sizeof(f.data) ? len : sizeof(f.data);
   memcpy(f.data, d, f.len);
   xQueueSend(s_flog_q, &f, 0);             // non-blocking; drop if full
+}
+
+// ---- 21000 node-list capacity (networked systems, e.g. Apex300 home storage) ----
+// A 21000 report lists each networked node (SN + dev_type + online). Battery
+// nodes (dev_type 4000-4999) give the EXACT expansion capacity by model, which
+// beats the count x fixed-Wh estimate and handles mixed packs. Units that don't
+// answer 21000 leave s_exp21000_wh at -1 and fall back to the usual method.
+static int exp_wh_devtype(int dev) {
+  switch (dev) {
+    case 4016: return 5120;  // B500K
+    case 4000: return 4960;  // B500
+    case 4006: return 2765;  // B300K
+    case 4005: return 3072;  // B300
+    case 4007: return 3072;  // B300S
+    case 4014: return 2048;  // B230
+    case 4015: return 2150;  // B210
+    default:   return 0;     // not a known battery pack
+  }
+}
+static const char *pack_model_name(int dev) {
+  switch (dev) {
+    case 4016: return "B500K"; case 4000: return "B500"; case 4006: return "B300K";
+    case 4005: return "B300";  case 4007: return "B300S"; case 4014: return "B230";
+    case 4015: return "B210";  default: return "";
+  }
+}
+// Parse a (decrypted/plaintext) FC10 write to reg 21000 and sum battery capacity.
+static void parse_21000(int idx, const uint8_t *d, uint16_t len) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
+  if (len < 11 || d[1] != 0x10 || ((d[2] << 8) | d[3]) != 21000) return;
+  int bc = d[6];
+  if (bc < 4 || len < 7 + bc) return;
+  int func = (d[7] << 8) | d[8];
+  if (func != 1 && func != 5) return;               // networked-points list only
+  int nodes = (bc - 4) / 16, sumWh = 0, nbat = 0, stored = 0;
+  for (int i = 0; i < nodes; i++) {
+    const uint8_t *p = d + 11 + i * 16;
+    int online = (((p[4] << 8) | p[5]) & 1);
+    int dev = (p[14] << 8) | p[15];
+    if (!(online && dev >= 4000 && dev <= 4999)) continue;  // batteries only
+    int w = exp_wh_devtype(dev);
+    if (w) sumWh += w;
+    nbat++;
+    if (stored < BLUETTI_MAX_PACKS) {        // remember the node so poll can read its 6100-block
+      bluetti_pack_t &pk = s_packs[idx][stored];
+      if (pk.slave != p[1] || pk.devType != dev) {  // new/changed node: clear stale telemetry
+        pk.soc = -1; pk.voltDV = 0; pk.currDA = 0; pk.tempC = -100;
+      }
+      pk.slave = p[1];                        // info0 low byte = Modbus slave addr
+      pk.devType = dev;
+      snprintf(pk.model, sizeof(pk.model), "%s", pack_model_name(dev));
+      stored++;
+    }
+  }
+  s_exp21000_wh[idx] = sumWh;   // >=0 means the unit answered 21000
+  s_exp21000_n[idx] = nbat;
+  s_packs_n[idx] = stored;
 }
 
 // Plaintext path only: the 21000 sub-device report starts with slave addr 0x00,
@@ -641,21 +706,28 @@ static void flog_note_ff03(const uint8_t *d, uint16_t len) {
 // Decrypt an FF03 self-report on an encrypted unit (same envelope as FF01) so
 // the 21000 content is readable; plaintext units log the frame as-is.
 static void handle_notify_ff03(Link &lk, const uint8_t *data, uint16_t len) {
-  if (s_flog_slot < 0) return;
+  int idx = (int)(&lk - L);
   if (lk.encrypted && lk.handshake_done) {
     Bytes plain;
     xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
     BluettiCrypto::Result r = lk.crypto->decryptWhole(data, len, plain);
     xSemaphoreGive(lk.crypto_lock);
-    if (r == BluettiCrypto::Result::Data) { flog_note_ff03(plain.data(), plain.size()); return; }
+    if (r == BluettiCrypto::Result::Data) {
+      parse_21000(idx, plain.data(), plain.size());            // capacity (always)
+      if (s_flog_slot >= 0) flog_note_ff03(plain.data(), plain.size());
+      return;
+    }
+    // couldn't decrypt (e.g. before the secure key): log raw only
   }
-  flog_note_ff03(data, len);  // plaintext unit, or decrypt not ready: log raw
+  parse_21000(idx, data, len);                                 // plaintext unit
+  if (s_flog_slot >= 0) flog_note_ff03(data, len);
 }
 
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
   if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
     flog_note_raw(data, len);  // catch a 0x00-addr 21000 report the resync would drop
+    parse_21000((int)(&lk - L), data, len);  // AC200L etc.: 21000 may arrive plaintext on FF01
     // rawbuf/rawlen are shared with transact() (poll task); this runs in the
     // NimBLE host task. Without the lock a reset in transact() between the
     // length check and memmove() underflowed rawlen and crashed the Tab5
@@ -762,6 +834,32 @@ static bool write_reg(Link &lk, uint16_t addr, uint16_t value) {
   if (!transact(lk, bluetti::buildWrite(addr, value), frame)) return false;
   return bluetti::parseWrite(frame, value);
 }
+// Read holding regs from a networked sub-device by its Modbus slave address.
+static bool read_regs_slave(Link &lk, uint8_t slave, uint16_t addr, uint16_t count, Bytes &payload) {
+  Bytes frame;
+  if (!transact(lk, bluetti::buildReadSlave(slave, addr, count), frame)) return false;
+  return bluetti::parseReadSlave(frame, slave, count, payload);
+}
+// Read each networked battery node's own 6100-block telemetry (6111 V, 6112 A,
+// 6113 SOC, 6115 temp) over its slave address. Round-robin one node per poll so
+// a big system doesn't stretch the poll cycle.
+static void poll_packs(Link &lk, int idx) {
+  int n = s_packs_n[idx];
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || n <= 0) return;
+  static int rr[BLUETTI_MAX_UNITS] = {0};
+  int i = rr[idx] % n;
+  rr[idx] = (rr[idx] + 1) % n;
+  bluetti_pack_t &pk = s_packs[idx][i];
+  if (pk.slave <= 0) return;
+  Bytes p;
+  if (!read_regs_slave(lk, (uint8_t)pk.slave, 6111, 5, p)) return;  // 6111..6115
+  pk.voltDV = (int)bluetti::u16(p, 6111, 6111);
+  pk.currDA = (int16_t)bluetti::u16(p, 6111, 6112);
+  int soc = (int)bluetti::u16(p, 6111, 6113);
+  pk.soc = (soc >= 0 && soc <= 100) ? soc : -1;
+  int t = (int)bluetti::u16(p, 6111, 6115);
+  pk.tempC = (t >= 1 && t <= 120) ? t - 41 : -100;  // same -41 rule as the main unit
+}
 
 // ---- temperature sampling log (old V1 layout units, e.g. AC200L) ----
 // Appends candidate temperature registers to /sdcard/TEMPLOGn.CSV on every
@@ -836,7 +934,7 @@ static void poll_one_v1(Link &lk) {
   }
   // FLOG: request the 21000 networking / sub-device list (write R21000=1)
   { int fi = (int)(&lk - L);
-    if (s_flog_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_flog_req21000[fi]--; } }
+    if (s_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_req21000[fi]--; } }
   // Multi-pack: assert the chosen pack every poll (R3006), then the reads below
   // reflect that pack (R96, R98 pack V, R105-120 cells). The selection must be
   // re-sent each cycle - a one-shot write does not persist.
@@ -995,7 +1093,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) write_reg(lk, c.reg, c.val);
   // FLOG: request the 21000 networking / sub-device list (write R21000=1)
   { int fi = (int)(&lk - L);
-    if (s_flog_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_flog_req21000[fi]--; } }
+    if (s_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_req21000[fi]--; } }
 
   Bytes a, b, e, d;
   bool okA = read_regs(lk, 100, 20, a);
@@ -1152,6 +1250,10 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
   ESP_LOGI(T, "[conn %u] poll ok: SOC=%d%% AC in/out=%d/%d", lk.conn, soc, ai, ao);
+
+  // networked battery nodes (Apex-style home storage): read one node's own
+  // 6100-block telemetry over its slave address each poll (round-robin).
+  poll_packs(lk, (int)(&lk - L));
 
   // temperature sampling log for AC60-family units
   if (s_tlog_f && s_tlog_slot == (int)(&lk - L) && okG) {
@@ -1345,7 +1447,7 @@ bool bluetti_ble_framelog_start(int idx) {
   s_flog_seen = 0;
   s_flog_fresh = true;   // first flog_service truncates the file and writes the header
   s_flog_hb_us = 0;      // force an immediate first heartbeat
-  s_flog_req21000[idx] = 4;  // request the 21000 sub-device list on the next few polls
+  s_req21000[idx] = 4;  // request the 21000 sub-device list on the next few polls
   s_flog_state = 1;
   s_flog_slot = idx;
   if (s_wake) xSemaphoreGive(s_wake);
@@ -1551,6 +1653,23 @@ void bluetti_ble_unregister(int slot) {
 bool bluetti_ble_slot_valid(int slot) {
   return slot >= 0 && slot < BLUETTI_MAX_UNITS && slots[slot].valid;
 }
+// 21000 node-list capacity: -1 = unit didn't answer 21000 (use the usual method),
+// >=0 = summed battery Wh (0 = answered but no expansion packs). count = packs.
+int bluetti_ble_exp21000_wh(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS) ? s_exp21000_wh[slot] : -1;
+}
+int bluetti_ble_exp21000_count(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS) ? s_exp21000_n[slot] : 0;
+}
+int bluetti_ble_pack_count(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS) ? s_packs_n[slot] : 0;
+}
+bool bluetti_ble_pack_info(int slot, int i, bluetti_pack_t *out) {
+  if (!out || slot < 0 || slot >= BLUETTI_MAX_UNITS || i < 0 || i >= s_packs_n[slot] || i >= BLUETTI_MAX_PACKS)
+    return false;
+  *out = s_packs[slot][i];
+  return true;
+}
 bool bluetti_ble_slot_name(int slot, char *name, int n) {
   if (slot < 0 || slot >= BLUETTI_MAX_UNITS || !slots[slot].valid) { if (n > 0) name[0] = 0; return false; }
   snprintf(name, n, "%s", slots[slot].name);
@@ -1593,6 +1712,8 @@ void bluetti_ble_start(void) {
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     L[i].in_use = false;
     L[i].conn = BLE_HS_CONN_HANDLE_NONE;
+    s_exp21000_wh[i] = -1;
+    s_exp21000_n[i] = 0;
     L[i].crypto = new BluettiCrypto();
     L[i].crypto_lock = xSemaphoreCreateMutex();
     L[i].live_lock = xSemaphoreCreateMutex();

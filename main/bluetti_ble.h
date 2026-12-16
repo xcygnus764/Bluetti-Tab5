@@ -98,6 +98,26 @@ bool bluetti_ble_slot_name(int slot, char *name, int n);
 int bluetti_ble_slot_cap_wh(int slot);            // rated capacity Wh (0 = model default)
 int bluetti_ble_slot_exp_wh(int slot);            // expansion-battery capacity Wh (0 = none)
 void bluetti_ble_slot_set_exp_wh(int slot, int wh);
+// 21000 node-list capacity: -1 = unit didn't answer 21000; >=0 = exact summed
+// battery Wh from the networked node list. count = number of battery packs.
+int bluetti_ble_exp21000_wh(int slot);
+int bluetti_ble_exp21000_count(int slot);
+
+// Per-pack live data for networked battery nodes (Apex-style home storage): the
+// pack's own 6100-block read over its Modbus slave address. soc -1 / tempC -100
+// = not read yet. voltDV = 0.1 V, currDA = 0.1 A signed.
+#define BLUETTI_MAX_PACKS 8
+typedef struct {
+  int slave;       // Modbus slave address of this node
+  int devType;     // dev_type from 21000 (4006 = B300K, ...)
+  char model[14];  // "B300K"
+  int soc;         // % (reg 6113)
+  int voltDV;      // 0.1 V (reg 6111)
+  int currDA;      // 0.1 A signed (reg 6112)
+  int tempC;       // deg C (reg 6115 - 41)
+} bluetti_pack_t;
+int bluetti_ble_pack_count(int slot);                      // networked battery nodes, 0 = none
+bool bluetti_ble_pack_info(int slot, int i, bluetti_pack_t *out);
 int bluetti_ble_conn_log(char *out, int maxn);    // copy the latest BLE connection log (web /connlog)
 void bluetti_ble_slot_set_cap_wh(int slot, int wh);
 int bluetti_ble_slot_sb_ac(int slot);             // AC standby watts

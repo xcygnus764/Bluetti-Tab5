@@ -27,6 +27,8 @@ Bytes buildRead(uint16_t addr, uint16_t count);
 // Build a "write single register" request (function 0x06):
 //   01 06 addrHi addrLo valHi valLo crcLo crcHi
 Bytes buildWrite(uint16_t addr, uint16_t value);
+Bytes buildReadSlave(uint8_t slave, uint16_t addr, uint16_t count);
+bool parseReadSlave(const Bytes &frame, uint8_t slave, uint16_t count, Bytes &payload);
 
 // Validate a decrypted read response against the request that produced it.
 // On success fills `payload` with the register bytes only (count*2 bytes).

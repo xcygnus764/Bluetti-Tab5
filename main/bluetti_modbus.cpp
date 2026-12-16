@@ -26,6 +26,19 @@ Bytes buildWrite(uint16_t addr, uint16_t value) {
   return withCrc({0x01, 0x06, (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(value >> 8), (uint8_t)value});
 }
 
+// Read holding regs from a specific Modbus slave (networked sub-device).
+Bytes buildReadSlave(uint8_t slave, uint16_t addr, uint16_t count) {
+  return withCrc({slave, 0x03, (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(count >> 8), (uint8_t)count});
+}
+bool parseReadSlave(const Bytes &frame, uint8_t slave, uint16_t count, Bytes &payload) {
+  if (frame.size() < 5) return false;
+  if (frame[0] != slave || (frame[1] & 0x7f) != 0x03 || (frame[1] & 0x80)) return false;
+  uint16_t want = frame[frame.size() - 2] | (frame[frame.size() - 1] << 8);
+  if (crc16(frame.data(), frame.size() - 2) != want) return false;
+  payload.assign(frame.begin() + 3, frame.end() - 2);
+  return payload.size() == (size_t)count * 2u;
+}
+
 bool parseRead(const Bytes &frame, uint16_t count, Bytes &payload) {
   // Must be our slave (0x01), function 0x03, CRC-correct, not an exception.
   if (frame.size() < 5) return false;

@@ -152,6 +152,7 @@ struct Nearby {
   char name[24];
   int rssi;
   int64_t seen;
+  int8_t inUse;  // advert prefix bit15: -1 unknown, 0 free, 1 already connected elsewhere
 };
 #define NEARBY_MAX 12
 static Nearby nearby[NEARBY_MAX];
@@ -208,12 +209,13 @@ static int slot_of(const uint8_t *mac) {
     if (slots[i].valid && memcmp(slots[i].mac, mac, 6) == 0) return i;
   return -1;
 }
-static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi) {
+static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi, int inUse) {
   int64_t now = esp_timer_get_time();
   for (int i = 0; i < nearby_n; i++) {
     if (memcmp(nearby[i].mac, mac, 6) == 0) {
       nearby[i].rssi = rssi;
       nearby[i].seen = now;
+      if (inUse >= 0) nearby[i].inUse = (int8_t)inUse;
       if (name && name[0]) snprintf(nearby[i].name, sizeof(nearby[i].name), "%s", name);
       return;
     }
@@ -224,6 +226,7 @@ static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, in
     x.type = type;
     x.rssi = rssi;
     x.seen = now;
+    x.inUse = (int8_t)inUse;
     x.name[0] = 0;
     if (name && name[0]) snprintf(x.name, sizeof(x.name), "%s", name);
   }
@@ -483,9 +486,14 @@ static bool looks_like_bluetti(const char *n) {
   return false;
 }
 
-// True if the advert is a BLUETTI; if so, copies its advertised name into out.
-static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn) {
+// True if the advert is a BLUETTI; if so, copies its advertised name into out and,
+// when the manufacturer data is present, reports whether the station already has a
+// BLE client (advert prefix bit15: 0x82F0 connected, 0x02F0 free) via *inUse
+// (-1 unknown, 0 free, 1 in use). Container after the 0x424C company id:
+// prefix[2] device_id[2] record_type[1] nonce[2] key_0[1] data[16].
+static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn, int *inUse) {
   if (out && outn > 0) out[0] = 0;
+  if (inUse) *inUse = -1;
   struct ble_hs_adv_fields f;
   if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return false;
   char n[32] = {0};
@@ -498,9 +506,12 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
     if (f.uuids16[i].value == 0xFF00) is = true;
   if (!is && looks_like_bluetti(n)) is = true;
   // Manufacturer data company ID 0x424C ("BL") — every BLUETTI advertises it.
-  if (!is && n[0] && f.mfg_data && f.mfg_data_len >= 2 &&
-      f.mfg_data[0] == 0x4C && f.mfg_data[1] == 0x42)
-    is = true;
+  bool hasMfg = f.mfg_data && f.mfg_data_len >= 2 && f.mfg_data[0] == 0x4C && f.mfg_data[1] == 0x42;
+  if (!is && n[0] && hasMfg) is = true;
+  if (is && hasMfg && inUse && f.mfg_data_len >= 4) {
+    uint16_t prefix = (uint16_t)f.mfg_data[2] | ((uint16_t)f.mfg_data[3] << 8);
+    *inUse = (prefix & 0x8000) ? 1 : 0;  // bit15: already connected to a client
+  }
   if (is && out && outn > 0) snprintf(out, outn, "%s", n);
   return is;
 }
@@ -1570,11 +1581,12 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
   char name[24] = {0};
-  if (!adv_bluetti_name(&event->disc, name, sizeof(name))) return 0;
+  int inUse = -1;
+  if (!adv_bluetti_name(&event->disc, name, sizeof(name), &inUse)) return 0;
 
   const uint8_t *mac = event->disc.addr.val;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);
-  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi);
+  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi, inUse);
   int si = slot_of(mac);
   xSemaphoreGive(s_reg_lock);
 
@@ -1606,7 +1618,8 @@ int bluetti_ble_nearby_count(void) {
   xSemaphoreGive(s_reg_lock);
   return n;
 }
-bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered) {
+bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered,
+                            int *inUse) {
   if (!s_reg_lock) return false;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);
   if (i < 0 || i >= nearby_n) { xSemaphoreGive(s_reg_lock); return false; }
@@ -1615,6 +1628,7 @@ bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, i
   if (name) { char m[24]; model_of(x.name, m, sizeof(m)); snprintf(name, namen, "%s", m[0] ? m : "BLUETTI"); }
   if (rssi) *rssi = x.rssi;
   if (registered) *registered = slot_of(x.mac) >= 0;
+  if (inUse) *inUse = x.inUse;
   xSemaphoreGive(s_reg_lock);
   return true;
 }

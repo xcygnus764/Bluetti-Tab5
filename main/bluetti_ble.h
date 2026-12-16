@@ -89,7 +89,8 @@ void bluetti_ble_prepare_reboot(void);  // drop BLE sessions cleanly before an O
 // Only registered slots are connected. Nearby holds everything seen while
 // scanning; register one into the lowest free slot.
 int bluetti_ble_nearby_count(void);
-bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered);
+bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered,
+                            int *inUse);  // *inUse: -1 unknown, 0 free, 1 already connected elsewhere
 int bluetti_ble_register_nearby(int i);  // -> slot index, or -1 if none free
 void bluetti_ble_unregister(int slot);   // forget a registered slot
 bool bluetti_ble_slot_valid(int slot);

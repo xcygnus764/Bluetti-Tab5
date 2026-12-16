@@ -909,15 +909,18 @@ static void poll_one_v1(Link &lk) {
     lk.live.tempC = (t >= 1 && t <= 80) ? t : -100;
     // multi-pack: R91 = pack count (incl. internal), R96 = the pack R105-120
     // currently reflects. Write R3006 to switch packs (B300/B300K expansion).
-    int pc = bluetti::u16(b, 89, 91), pn = bluetti::u16(b, 89, 96);
+    int pc = bluetti::u16(b, 89, 91), pn = bluetti::u16(b, 89, 96), ps = bluetti::u16(b, 89, 99);
     lk.live.packCount = (pc >= 1 && pc <= 4) ? pc : 1;
     lk.live.packCur = (pn >= 1 && pn <= 4) ? pn : 0;
+    // R99 = SOC of the selected pack (confirmed in sidieje/bluetti-bt-lib ac300.py).
+    lk.live.packSoc = (lk.live.packCount > 1 && ps >= 0 && ps <= 100) ? ps : -1;
   } else {
     lk.live.packV = 0;
     lk.live.packI = 0;
     lk.live.tempC = -100;
     lk.live.packCount = 0;
     lk.live.packCur = 0;
+    lk.live.packSoc = -1;
   }
   // pack model string (R206+, plain ASCII, nulls between chars -> skip them):
   // "B300K" etc. Follows R3006, so it names whichever pack is selected. Only
@@ -1040,6 +1043,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   lk.live.packV = bluetti::u16(a, 100, 100);
   lk.live.packI = (int16_t)bluetti::u16(a, 100, 101);
   lk.live.packCount = 0;  // AORA/plaintext units report a single aggregated pack here
+  lk.live.packSoc = -1;
   lk.live.packName[0] = 0;
   lk.live.soc = bluetti::u16(a, 100, 102);
   lk.live.chgState = bluetti::u16(a, 100, 103);

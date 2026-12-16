@@ -22,6 +22,7 @@ typedef struct {
   int minEmpty;        // minutes to empty
   int tempC;           // battery temperature, -100 = unknown
   int acIn, acOut, dcIn, dcOut;  // watts
+  bool locked;         // has a Bluetooth password that was not entered yet (connected stays false)
   bool acOn, dcOn, ledOn;
   int ledMode;         // built-in light: 0 off, 1 cool, 2 warm, 3 SOS
   int packV;           // battery pack voltage, 0.01 V units (reg 100)
@@ -92,6 +93,23 @@ int bluetti_ble_nearby_count(void);
 bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered,
                             int *inUse);  // *inUse: -1 unknown, 0 free, 1 already connected elsewhere
 int bluetti_ble_register_nearby(int i);  // -> slot index, or -1 if none free
+// ---- Bluetooth password (R7-R9, up to 6 characters) ----
+// A newly registered unit that has a password stays locked (no values, no
+// control) until it is entered once. Units registered earlier are not affected.
+// One request at a time, carried out by the poll task. False if not possible now.
+typedef enum { BT_PW_STATUS = 0, BT_PW_UNLOCK, BT_PW_CHECK, BT_PW_SET } bt_pw_op_t;
+typedef enum {
+  BT_PW_IDLE = 0,
+  BT_PW_BUSY,
+  BT_PW_OK,
+  BT_PW_WRONG,    // entered password does not match
+  BT_PW_WAIT,     // too many wrong entries, try again in 30 s
+  BT_PW_FAILED    // no answer, or the unit did not take the change
+} bt_pw_res_t;
+bool bluetti_ble_pw_request(int slot, bt_pw_op_t op, const char *cur, const char *next, bool force);  // force: skip the current-password check (hidden mode). SET: next "" = remove
+bt_pw_res_t bluetti_ble_pw_result(void);
+int bluetti_ble_pw_status(int slot);     // -1 unknown / not supported, 0 no password, 1 password set
+bool bluetti_ble_slot_locked(int slot);  // password required and not entered yet
 void bluetti_ble_unregister(int slot);   // forget a registered slot
 bool bluetti_ble_slot_valid(int slot);
 bool bluetti_ble_slot_name(int slot, char *name, int n);

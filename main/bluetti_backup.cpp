@@ -21,6 +21,8 @@ struct Entry {
 static const Entry ENTRIES[] = {
     {"btslots", "s0", 'b'}, {"btslots", "s1", 'b'}, {"btslots", "s2", 'b'}, {"btslots", "s3", 'b'},
     {"btslots", "s4", 'b'}, {"btslots", "s5", 'b'}, {"btslots", "s6", 'b'}, {"btslots", "s7", 'b'},
+    {"btlock", "l0", 'i'}, {"btlock", "l1", 'i'}, {"btlock", "l2", 'i'}, {"btlock", "l3", 'i'},
+    {"btlock", "l4", 'i'}, {"btlock", "l5", 'i'}, {"btlock", "l6", 'i'}, {"btlock", "l7", 'i'},
     {"uisettings", "bri", 'i'}, {"uisettings", "slp", 'i'}, {"uisettings", "vol", 'i'},
     {"uisettings", "dmen", 'i'}, {"uisettings", "dmbr", 'i'},
     {"uisettings", "dmst", 'i'}, {"uisettings", "dmnd", 'i'},

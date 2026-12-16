@@ -122,6 +122,7 @@ struct Link {
   bluetti_live_t live;
   volatile bool dirty;
   int fail_count;       // consecutive poll failures after handshake; forces a reconnect
+  int pw_miss;          // unanswered password reads while locked
 };
 
 static Link L[BLUETTI_MAX_UNITS];
@@ -243,6 +244,33 @@ static void load_slots(void) {
       slots[i] = tmp;
     else
       slots[i].valid = false;
+  }
+  nvs_close(h);
+}
+// Password check still pending for a slot (set when it is registered, cleared
+// once the password was entered or the unit turned out to have none). The
+// password itself is never stored on the Tab5.
+static volatile bool s_lock[BLUETTI_MAX_UNITS] = {false};
+static volatile int s_pw_stat[BLUETTI_MAX_UNITS];  // see bluetti_ble_pw_status
+static void lock_save(int i, bool on) {
+  s_lock[i] = on;
+  nvs_handle_t h;
+  if (nvs_open("btlock", NVS_READWRITE, &h) != ESP_OK) return;
+  char k[8];
+  snprintf(k, sizeof(k), "l%d", i);
+  nvs_set_i32(h, k, on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void load_locks(void) {
+  nvs_handle_t h;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) s_pw_stat[i] = -1;
+  if (nvs_open("btlock", NVS_READONLY, &h) != ESP_OK) return;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    char k[8];
+    int32_t v = 0;
+    snprintf(k, sizeof(k), "l%d", i);
+    s_lock[i] = nvs_get_i32(h, k, &v) == ESP_OK && v == 1;
   }
   nvs_close(h);
 }
@@ -400,7 +428,8 @@ void bluetti_ble_prepare_reboot(void) {
 static void set_live(Link &lk, bool connected, bool handshaking) {
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
   lk.live.present = lk.in_use;
-  lk.live.connected = connected;
+  // a unit waiting for its password is not shown as connected
+  lk.live.connected = connected && !s_lock[(int)(&lk - L)];
   lk.live.handshaking = handshaking;
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
@@ -462,6 +491,8 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   lk.session_has_data = false;
   lk.encrypted = true;
   lk.plain_tried = false;
+  lk.pw_miss = 0;
+  s_pw_stat[i] = -1;
   lk.layout_v1 = is_v1_layout(slots[i].name);
   lk.sub_us = 0;
   lk.rawlen = 0;
@@ -977,7 +1008,7 @@ bool bluetti_ble_templog_start(int idx) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return false;
   const Link &lk = L[idx];
   // old V1 layout (AC200L ...) or a plaintext AORA-layout unit (AC60 / AC60P)
-  if (!lk.in_use || !lk.handshake_done || (!lk.layout_v1 && lk.encrypted)) return false;
+  if (!lk.in_use || !lk.handshake_done || s_lock[idx] || (!lk.layout_v1 && lk.encrypted)) return false;
   s_tlog_stop = false;
   s_tlog_req = idx;
   if (s_wake) xSemaphoreGive(s_wake);
@@ -1172,7 +1203,172 @@ static void poll_one_v1(Link &lk) {
   }
 }
 
+// ---- Bluetooth password (R7-R9) ----
+static const uint16_t REG_PW = 7;
+static portMUX_TYPE s_pw_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile int s_pw_slot = -1;  // slot with a pending request
+static bt_pw_op_t s_pw_op;
+static volatile bool s_pw_force;
+static char s_pw_cur[8], s_pw_next[8];
+static volatile bt_pw_res_t s_pw_res = BT_PW_IDLE;
+static int s_pw_wrong[BLUETTI_MAX_UNITS];
+static int64_t s_pw_until[BLUETTI_MAX_UNITS];  // no more tries before this time
+
+// 1 = password set, 0 = none, -1 = no such registers on this unit, -2 = no answer
+static int pw_read(Link &lk, Bytes &regs) {
+  Bytes frame;
+  if (!transact(lk, bluetti::buildRead(REG_PW, 3), frame)) return -2;
+  if (!bluetti::parseRead(frame, 3, regs)) return -1;
+  std::string a, b;
+  bool okA = bluetti::pwDecode(regs, false, a), okB = bluetti::pwDecode(regs, true, b);
+  if (!okA && !okB) return -1;  // not text: something else lives here on this model
+  return a.empty() && b.empty() ? 0 : 1;
+}
+// Does `pw` match? *plain reports the character order this unit uses.
+static bool pw_match(const Bytes &regs, const char *pw, bool *plain) {
+  std::string s;
+  *plain = false;
+  if (bluetti::pwDecode(regs, false, s) && s == pw) return true;
+  *plain = true;
+  if (bluetti::pwDecode(regs, true, s) && s == pw) return true;
+  *plain = false;
+  return false;
+}
+static void pw_unlock(Link &lk) {
+  int i = (int)(&lk - L);
+  lock_save(i, false);
+  xSemaphoreTake(lk.live_lock, portMAX_DELAY);
+  lk.live.locked = false;
+  xSemaphoreGive(lk.live_lock);
+  set_live(lk, true, false);
+}
+static bt_pw_res_t pw_run(Link &lk, bt_pw_op_t op, const char *cur, const char *next, bool force) {
+  int i = (int)(&lk - L);
+  if (!force && (op == BT_PW_UNLOCK || op == BT_PW_CHECK || op == BT_PW_SET) && esp_timer_get_time() < s_pw_until[i])
+    return BT_PW_WAIT;
+  Bytes regs;
+  int st = pw_read(lk, regs);
+  if (st == -2) return BT_PW_FAILED;
+  s_pw_stat[i] = st;
+  if (op == BT_PW_STATUS) return BT_PW_OK;
+  bool plain = false;
+  if (st == 1 && force) {
+    // hidden mode: no current password. R7-R9 is readable, so decode the order
+    // the unit uses (swapped on current firmware) and overwrite without a match.
+    std::string s;
+    plain = !(bluetti::pwDecode(regs, false, s) && !s.empty());
+  } else if (st == 1 && !pw_match(regs, cur, &plain)) {
+    if (++s_pw_wrong[i] >= 5) {
+      s_pw_wrong[i] = 0;
+      s_pw_until[i] = esp_timer_get_time() + 30000000LL;
+      return BT_PW_WAIT;
+    }
+    return BT_PW_WRONG;
+  }
+  s_pw_wrong[i] = 0;
+  if (st == 1) conn_log("password accepted (order %s)", plain ? "plain" : "swapped");
+  if (op == BT_PW_UNLOCK) { pw_unlock(lk); return BT_PW_OK; }
+  if (op == BT_PW_CHECK) return BT_PW_OK;
+  if (st < 0) return BT_PW_FAILED;  // SET: never write where no password was recognised
+  Bytes want = bluetti::pwEncode(next, plain), frame, back;
+  for (int t = 0; t < 2; t++) {
+    bool ok = transact(lk, bluetti::buildWriteMulti(REG_PW, want), frame) && bluetti::parseWriteMulti(frame, REG_PW, 3);
+    vTaskDelay(pdMS_TO_TICKS(300));  // the unit applies it in a background task
+    int r = pw_read(lk, back);
+    if (r >= 0 && back == want) {    // trust the read-back, not the echo
+      s_pw_stat[i] = next[0] ? 1 : 0;
+      conn_log("password %s%s", next[0] ? "changed" : "removed", force ? " (hidden mode)" : "");
+      if (force && s_lock[i]) pw_unlock(lk);  // user proved control: let the unit in
+      return BT_PW_OK;
+    }
+    if (frame.size() >= 2 && !ok && (frame[1] & 0x80)) break;  // refused: no point in repeating
+  }
+  if (pw_read(lk, back) >= 0 && back != regs && back != want)  // half-applied: put the old one back
+    transact(lk, bluetti::buildWriteMulti(REG_PW, regs), frame);
+  conn_log("password change was not taken by the unit");
+  return BT_PW_FAILED;
+}
+static void pw_service(Link &lk) {
+  if (s_pw_slot != (int)(&lk - L)) return;
+  bt_pw_op_t op;
+  char cur[8], next[8];
+  portENTER_CRITICAL(&s_pw_mux);
+  op = s_pw_op;
+  memcpy(cur, s_pw_cur, sizeof(cur));
+  memcpy(next, s_pw_next, sizeof(next));
+  memset(s_pw_cur, 0, sizeof(s_pw_cur));
+  memset(s_pw_next, 0, sizeof(s_pw_next));
+  portEXIT_CRITICAL(&s_pw_mux);
+  bt_pw_res_t r = pw_run(lk, op, cur, next, s_pw_force);
+  s_pw_slot = -1;
+  s_pw_res = r;
+}
+// A locked unit is only asked for its password registers (which also keeps the
+// link alive); queued commands are dropped. True while it stays locked.
+static bool pw_gate(Link &lk) {
+  int i = (int)(&lk - L);
+  if (!s_lock[i]) return false;
+  Cmd c;
+  while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) {}
+  Bytes regs, p;
+  int st = pw_read(lk, regs);
+  if (st == -2) {
+    if (++lk.pw_miss < 3) return true;
+    lk.pw_miss = 0;
+    // Silent on R7 but answering normal reads = a model without these registers.
+    if (!read_regs(lk, lk.layout_v1 ? 10 : 100, 1, p)) {
+      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);  // stale session: reconnect
+      return true;
+    }
+    st = -1;
+  }
+  lk.pw_miss = 0;
+  s_pw_stat[i] = st;
+  if (st <= 0) {
+    conn_log(st == 0 ? "no Bluetooth password set" : "no Bluetooth password on this model");
+    pw_unlock(lk);
+    return false;
+  }
+  xSemaphoreTake(lk.live_lock, portMAX_DELAY);
+  bool first = !lk.live.locked;
+  lk.live.locked = true;
+  xSemaphoreGive(lk.live_lock);
+  if (first) { lk.dirty = true; conn_log("Bluetooth password required"); }
+  return true;
+}
+bool bluetti_ble_pw_request(int slot, bt_pw_op_t op, const char *cur, const char *next, bool force) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS || s_pw_slot >= 0) return false;
+  const Link &lk = L[slot];
+  if (!lk.in_use || !lk.handshake_done || lk.conn == BLE_HS_CONN_HANDLE_NONE) return false;
+  if (s_lock[slot] && op != BT_PW_UNLOCK && !force) return false;
+  portENTER_CRITICAL(&s_pw_mux);
+  s_pw_op = op;
+  s_pw_force = force;
+  memset(s_pw_cur, 0, sizeof(s_pw_cur));
+  memset(s_pw_next, 0, sizeof(s_pw_next));
+  strncpy(s_pw_cur, cur ? cur : "", sizeof(s_pw_cur) - 1);
+  strncpy(s_pw_next, next ? next : "", sizeof(s_pw_next) - 1);
+  portEXIT_CRITICAL(&s_pw_mux);
+  s_pw_res = BT_PW_BUSY;
+  s_pw_slot = slot;
+  if (s_wake) xSemaphoreGive(s_wake);
+  return true;
+}
+bt_pw_res_t bluetti_ble_pw_result(void) {
+  int i = s_pw_slot;  // the link dropped while waiting: do not stay busy for ever
+  if (i >= 0 && (!L[i].in_use || !L[i].handshake_done)) { s_pw_slot = -1; s_pw_res = BT_PW_FAILED; }
+  return s_pw_res;
+}
+int bluetti_ble_pw_status(int slot) {
+  return (slot >= 0 && slot < BLUETTI_MAX_UNITS) ? s_pw_stat[slot] : -1;
+}
+bool bluetti_ble_slot_locked(int slot) {
+  return slot >= 0 && slot < BLUETTI_MAX_UNITS && s_lock[slot] && L[slot].live.locked;
+}
+
 static void poll_one(Link &lk, TickType_t &pack_at) {
+  pw_service(lk);
+  if (pw_gate(lk)) return;
   if (lk.layout_v1) { poll_one_v1(lk); return; }
   Cmd c;
   while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) write_reg(lk, c.reg, c.val);
@@ -1400,7 +1596,11 @@ static bool link_live(const Link &lk) {
 }
 static void dump_line(FILE *f, uint16_t addr, const Bytes &p) {
   fprintf(f, "R%u:", (unsigned)addr);
-  for (size_t i = 0; i + 1 < p.size(); i += 2) fprintf(f, " %u", (unsigned)((p[i] << 8) | p[i + 1]));
+  for (size_t i = 0; i + 1 < p.size(); i += 2) {
+    unsigned r = addr + i / 2, v = (unsigned)((p[i] << 8) | p[i + 1]);
+    if (r >= 7 && r <= 9 && v) fprintf(f, " ***");  // Bluetooth password: never write it to a file
+    else fprintf(f, " %u", v);
+  }
   fprintf(f, "\n");
 }
 static void do_dump(int idx) {
@@ -1477,7 +1677,7 @@ static void do_dump(int idx) {
 
 static bool dump_start_impl(int idx, bool wide) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || s_dump_state == 1) return false;
-  if (!link_live(L[idx])) return false;
+  if (!link_live(L[idx]) || s_lock[idx]) return false;
   s_dump_wide = wide;
   s_dump_stop = false;
   s_dump_pct = 0;
@@ -1541,7 +1741,7 @@ static void flog_service(void) {
 }
 
 bool bluetti_ble_framelog_start(int idx) {
-  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !s_flog_q) return false;
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !s_flog_q || s_lock[idx]) return false;
   Frame junk;
   while (xQueueReceive(s_flog_q, &junk, 0) == pdTRUE) {}  // clear stale frames
   s_flog_n = 0;
@@ -1732,6 +1932,7 @@ int bluetti_ble_register_nearby(int i) {
   for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
     if (!slots[k].valid) { s = k; break; }
   if (s < 0) { xSemaphoreGive(s_reg_lock); return -1; }
+  lock_save(s, true);  // before the slot becomes valid: ask for the password, if it has one
   slots[s].valid = true;
   memcpy(slots[s].mac, nearby[i].mac, 6);
   slots[s].type = nearby[i].type;
@@ -1753,6 +1954,7 @@ void bluetti_ble_unregister(int slot) {
   slots[slot].name[0] = 0;
   memset(slots[slot].mac, 0, 6);
   save_slots();
+  lock_save(slot, false);
   xSemaphoreGive(s_reg_lock);
   if (L[slot].in_use && L[slot].conn != BLE_HS_CONN_HANDLE_NONE)
     ble_gap_terminate(L[slot].conn, BLE_ERR_REM_USER_CONN_TERM);
@@ -1836,6 +2038,7 @@ void bluetti_ble_start(void) {
   s_reg_lock = xSemaphoreCreateMutex();
   s_flog_q = xQueueCreate(16, sizeof(Frame));
   load_slots();  // registered stations from flash
+  load_locks();
   {
     int rc = 0;
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) rc += slots[i].valid ? 1 : 0;

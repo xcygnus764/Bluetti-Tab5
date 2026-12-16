@@ -75,4 +75,35 @@ std::string swapString(const Bytes &p, size_t off, size_t n) {
   return s.substr(a, b - a + 1);
 }
 
+Bytes buildWriteMulti(uint16_t addr, const Bytes &data) {
+  uint16_t n = (uint16_t)(data.size() / 2);
+  Bytes r = {0x01, 0x10, (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(n >> 8), (uint8_t)n, (uint8_t)data.size()};
+  r.insert(r.end(), data.begin(), data.end());
+  return withCrc(r);
+}
+bool parseWriteMulti(const Bytes &frame, uint16_t addr, uint16_t count) {
+  if (frame.size() != 8 || frame[0] != 0x01 || frame[1] != 0x10) return false;
+  uint16_t want = frame[6] | (frame[7] << 8);
+  if (crc16(frame.data(), 6) != want) return false;
+  return ((frame[2] << 8) | frame[3]) == addr && ((frame[4] << 8) | frame[5]) == count;
+}
+
+bool pwDecode(const Bytes &regs, bool plain, std::string &out) {
+  out.clear();
+  if (regs.size() != 6) return false;
+  bool ended = false;
+  for (size_t i = 0; i < 6; i++) {
+    uint8_t c = regs[plain ? i : (i ^ 1)];
+    if (c == 0) { ended = true; continue; }
+    if (ended || c < 0x21 || c > 0x7e) { out.clear(); return false; }  // gap or not text
+    out += (char)c;
+  }
+  return true;
+}
+Bytes pwEncode(const std::string &pw, bool plain) {
+  Bytes r(6, 0);
+  for (size_t i = 0; i < pw.size() && i < 6; i++) r[plain ? i : (i ^ 1)] = (uint8_t)pw[i];
+  return r;
+}
+
 }  // namespace bluetti

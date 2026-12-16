@@ -1761,6 +1761,11 @@ static char g_apSsid[20][33];
 static char g_wifiPw[65] = "";   // password being typed
 static int g_kbMode = 0;         // 0 lower, 1 upper, 2 symbols
 static bool g_wifiReveal = false;  // show the password in clear
+// the keypad types into this buffer; each screen that draws it sets these four
+static char *g_kbBuf = g_wifiPw;
+static int g_kbMax = (int)sizeof(g_wifiPw) - 1;
+static void (*g_kbShow)() = nullptr;  // redraw after a layout switch
+static void (*g_kbDone)() = nullptr;  // OK key
 static lv_obj_t *g_wifiStatusLbl = nullptr;
 static lv_obj_t *g_wifiSelLbl = nullptr;
 static lv_obj_t *g_wifiPwLbl = nullptr;
@@ -1826,9 +1831,9 @@ static void onWifiScan(lv_event_t *) {
 }
 static void refreshPwLabel() {
   if (!g_wifiPwLbl) return;
-  int n = (int)strlen(g_wifiPw);
+  int n = (int)strlen(g_kbBuf);
   if (g_wifiReveal) {
-    lv_label_set_text(g_wifiPwLbl, n ? g_wifiPw : "(password)");
+    lv_label_set_text(g_wifiPwLbl, n ? g_kbBuf : "(password)");
   } else {
     char dots[80];
     int m = n < 24 ? n : 24;
@@ -1855,31 +1860,31 @@ static void onWifiReveal(lv_event_t *) {
 }
 static void onKbKey(lv_event_t *e) {
   int code = (int)(intptr_t)lv_event_get_user_data(e);
-  int n = (int)strlen(g_wifiPw);
+  int n = (int)strlen(g_kbBuf);
   if (code >= 32) {
-    if (n < (int)sizeof(g_wifiPw) - 1) {
-      g_wifiPw[n] = (char)code;
-      g_wifiPw[n + 1] = 0;
+    if (n < g_kbMax) {
+      g_kbBuf[n] = (char)code;
+      g_kbBuf[n + 1] = 0;
     }
   } else if (code == KB_DEL) {
-    if (n > 0) g_wifiPw[n - 1] = 0;
+    if (n > 0) g_kbBuf[n - 1] = 0;
   } else if (code == KB_SPACE) {
-    if (n < (int)sizeof(g_wifiPw) - 1) {
-      g_wifiPw[n] = ' ';
-      g_wifiPw[n + 1] = 0;
+    if (n < g_kbMax) {
+      g_kbBuf[n] = ' ';
+      g_kbBuf[n + 1] = 0;
     }
   } else if (code == KB_CLEAR) {
-    g_wifiPw[0] = 0;
+    g_kbBuf[0] = 0;
   } else if (code == KB_SHIFT) {
     g_kbMode = (g_kbMode == 1) ? 0 : 1;
-    showWifi();
+    g_kbShow();
     return;
   } else if (code == KB_SYM) {
     g_kbMode = (g_kbMode == 2) ? 0 : 2;
-    showWifi();
+    g_kbShow();
     return;
   } else if (code == KB_DONE) {
-    if (g_wifiSel[0]) bluetti_wifi_connect(g_wifiSel, g_wifiPw);
+    g_kbDone();
     return;
   }
   refreshPwLabel();
@@ -1930,6 +1935,10 @@ static void showWifi() {
   g_wifiStatusLbl = nullptr;
   g_wifiSelLbl = nullptr;
   g_wifiPwLbl = nullptr;
+  g_kbBuf = g_wifiPw;
+  g_kbMax = (int)sizeof(g_wifiPw) - 1;
+  g_kbShow = showWifi;
+  g_kbDone = []() { if (g_wifiSel[0]) bluetti_wifi_connect(g_wifiSel, g_wifiPw); };
   g_wifiListBox = nullptr;
 
   if (!bluetti_wifi_available()) {
@@ -2772,6 +2781,201 @@ static void capBufFromWh(int wh) { snprintf(g_capBuf, sizeof(g_capBuf), "%d", wh
 static int capBufRoundWh() { return (int)(atof(g_capBuf) + 0.5); }  // round half-up to whole Wh
 static int g_capEditExp = 0;  // 0 = editing main rated capacity, 1 = editing expansion battery
 static void showSlot();
+static void showDevice();
+static void onSlotForget(lv_event_t *);
+// ---- Bluetooth password of a unit (R7-R9): enter at registration, set, change, remove ----
+enum { PW_MENU = 0, PW_UNLOCK, PW_CUR_CHANGE, PW_CUR_REMOVE, PW_NEW };
+static int g_pwStep = PW_MENU;
+static char g_pwBuf[7] = "";   // being typed
+static char g_pwCur[7] = "";   // verified current password, kept only while changing it
+static bool g_pwWait = false;  // a request is running
+static bool g_pwForce = false; // hidden mode: change / remove without the current password
+static bt_pw_op_t g_pwOp;      // which one
+static char g_pwMsg[72] = "";
+static uint32_t g_pwMsgCol = 0;
+static int g_pwAsk = -1;       // slot just registered: open the entry once it turns out to be locked
+static void showPw();
+static void pwClear() { memset(g_pwBuf, 0, sizeof(g_pwBuf)); memset(g_pwCur, 0, sizeof(g_pwCur)); }
+static void pwMsg(const char *t, uint32_t col) { snprintf(g_pwMsg, sizeof(g_pwMsg), "%s", t); g_pwMsgCol = col; }
+static void pwGo(int step) { g_pwStep = step; memset(g_pwBuf, 0, sizeof(g_pwBuf)); g_wifiReveal = false; }
+static void pwRequest(bt_pw_op_t op, const char *cur, const char *next) {
+  if (bluetti_ble_pw_request(g_slotEdit, op, cur, next, g_pwForce)) {
+    g_pwWait = true;
+    g_pwOp = op;
+    pwMsg("Please wait...", C_SKY);
+  } else {
+    pwMsg("The unit is not connected.", C_AMBER);
+    bluetti_sound_error();
+  }
+}
+static void openPwMode(bool force) {
+  g_pwForce = force;
+  pwClear();
+  g_pwWait = false;
+  pwMsg("", C_DIM);
+  // hidden mode always opens the menu, even on a locked unit, so change / remove
+  // can clear a password the user no longer knows.
+  if (!force && bluetti_ble_slot_locked(g_slotEdit)) pwGo(PW_UNLOCK);
+  else { pwGo(PW_MENU); pwRequest(BT_PW_STATUS, "", ""); }
+  showPw();
+}
+static void openPw() { openPwMode(false); }
+// Hidden recovery is behind a deliberate 30-second hold (LVGL's built-in long
+// press is 0.4 s, far too easy to hit by accident). Measure the press length
+// and fire once when it passes 30 s; a release or a slip cancels it. Silent:
+// there is no on-screen countdown, so the gesture stays out of the way.
+static const int64_t PW_HOLD_US = 30000000LL;
+static int64_t g_pwHoldStart = 0;   // us when the current hold began, 0 = not holding
+static bool g_pwHoldFired = false;
+static void onPwHoldPress(lv_event_t *) { g_pwHoldStart = esp_timer_get_time(); g_pwHoldFired = false; }
+static void onPwHoldRelease(lv_event_t *) { g_pwHoldStart = 0; }
+static void onPwHoldPressing(lv_event_t *) {
+  if (g_pwHoldFired || g_pwHoldStart == 0) return;
+  if (esp_timer_get_time() - g_pwHoldStart >= PW_HOLD_US) {
+    g_pwHoldFired = true;
+    g_pwHoldStart = 0;
+    openPwMode(true);
+  }
+}
+// Attach the 30 s hidden-hold gesture to a button (keeps any normal click).
+static void pwHoldGesture(lv_obj_t *o) {
+  clk(o, onPwHoldPress, LV_EVENT_PRESSED, nullptr);
+  clk(o, onPwHoldPressing, LV_EVENT_PRESSING, nullptr);
+  clk(o, onPwHoldRelease, LV_EVENT_RELEASED, nullptr);
+  clk(o, onPwHoldRelease, LV_EVENT_PRESS_LOST, nullptr);
+}
+static void pwSubmit() {  // OK on the keypad
+  if (g_pwWait) return;
+  size_t n = strlen(g_pwBuf);
+  if (n == 0) return;
+  switch (g_pwStep) {
+    case PW_UNLOCK: pwRequest(BT_PW_UNLOCK, g_pwBuf, ""); break;
+    case PW_CUR_CHANGE: pwRequest(BT_PW_CHECK, g_pwBuf, ""); break;
+    case PW_CUR_REMOVE: pwRequest(BT_PW_SET, g_pwBuf, ""); break;
+    case PW_NEW:
+      if (n != 6 || strchr(g_pwBuf, ' ')) {  // force mode reuses this; g_pwCur is "" there
+        pwMsg("Use exactly 6 characters, no spaces.", C_AMBER);
+        bluetti_sound_error();
+      } else {
+        pwRequest(BT_PW_SET, g_pwCur, g_pwBuf);
+      }
+      break;
+    default: return;
+  }
+  showPw();
+}
+static void pwTick() {
+  if (g_pwStep != PW_UNLOCK && bluetti_ble_slot_locked(g_slotEdit)) { openPw(); return; }
+  if (!g_pwWait) return;
+  bt_pw_res_t r = bluetti_ble_pw_result();
+  if (r == BT_PW_BUSY) return;
+  g_pwWait = false;
+  if (r == BT_PW_OK) {
+    if (g_pwOp == BT_PW_UNLOCK) { pwClear(); g_pwForce = false; showSlot(); return; }
+    if (g_pwOp == BT_PW_CHECK) {
+      memcpy(g_pwCur, g_pwBuf, sizeof(g_pwCur));
+      pwGo(PW_NEW);
+      pwMsg("", C_DIM);
+    } else if (g_pwOp == BT_PW_SET) {
+      bool removed = g_pwStep == PW_CUR_REMOVE;
+      bool hid = g_pwForce;
+      pwClear();
+      g_pwForce = false;
+      // a hidden change / remove may have unlocked the unit; show it right away
+      if (hid && !bluetti_ble_slot_locked(g_slotEdit)) { showSlot(); return; }
+      pwGo(PW_MENU);
+      pwMsg(removed ? "Password removed." : "Password saved. Use it in the BLUETTI app too.", C_GREEN);
+    } else {
+      pwMsg("", C_DIM);
+    }
+  } else {
+    bluetti_sound_error();
+    if (r == BT_PW_WRONG) { memset(g_pwBuf, 0, sizeof(g_pwBuf)); pwMsg("Wrong password.", C_AMBER); }
+    else if (r == BT_PW_WAIT) { memset(g_pwBuf, 0, sizeof(g_pwBuf)); pwMsg("Too many wrong entries. Wait 30 seconds.", C_AMBER); }
+    else pwMsg(g_pwOp == BT_PW_SET ? "Not changed. Check it in the BLUETTI app." : "No answer from the unit. Try again.", C_AMBER);
+  }
+  showPw();
+}
+static void onPwOpen(lv_event_t *) { openPw(); }
+static void onPwBack(lv_event_t *) {
+  int step = g_pwStep;
+  pwClear();
+  if (step == PW_UNLOCK) { g_pwForce = false; showDevice(); return; }
+  if (step == PW_MENU) { g_pwForce = false; showSlot(); return; }
+  if (g_pwWait) return;  // a change is being written
+  if (g_pwForce) { pwGo(PW_MENU); pwMsg("", C_DIM); showPw(); return; }  // force: no current-pw step to fall back to
+  pwGo(PW_MENU);
+  pwMsg("", C_DIM);
+  showPw();
+}
+static void onPwSet(lv_event_t *) {
+  if (g_pwWait) return;
+  pwClear();
+  pwMsg("", C_DIM);
+  // hidden mode skips the current-password step and goes straight to the new one
+  pwGo((g_pwForce || bluetti_ble_pw_status(g_slotEdit) != 1) ? PW_NEW : PW_CUR_CHANGE);
+  showPw();
+}
+static void onPwRemove(lv_event_t *) {
+  if (g_pwWait) return;
+  pwMsg("", C_DIM);
+  pwGo(PW_CUR_REMOVE);
+  if (g_pwForce) pwRequest(BT_PW_SET, "", "");  // remove at once, no current password
+  showPw();
+}
+static void pwButton(lv_obj_t *scr, int x, int y, int w, const char *t, uint32_t col, lv_event_cb_t cb) {
+  lv_obj_t *b = panel(scr, x, y, w, 64, 0x0C141B, col);
+  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_center(lbl(b, t, col, &lv_font_montserrat_28, 0, 0));
+  clk(b, cb, LV_EVENT_CLICKED, nullptr);
+}
+static void showPw() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = pwTick;
+  g_wifiPwLbl = nullptr;
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "BLUETOOTH PASSWORD", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char nm[24], t[96];
+  bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
+  int st = bluetti_ble_pw_status(g_slotEdit);
+  const char *what =
+      g_pwStep == PW_UNLOCK ? "enter the password set in the BLUETTI app"
+      : g_pwStep == PW_CUR_CHANGE || g_pwStep == PW_CUR_REMOVE ? "enter the current password"
+      : g_pwStep == PW_NEW ? "enter a new password (6 characters)"
+      : st == 1 ? "password is set" : st == 0 ? "no password set" : "password status unknown";
+  snprintf(t, sizeof(t), "Unit %d  %.12s - %s", g_slotEdit + 1, nm[0] ? nm : "BLUETTI", what);
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 126);
+  if (g_pwForce) lbl(scr, "Hidden mode: the current password is not required.", C_AMBER, &lv_font_montserrat_14, 250, 200);
+  if (g_pwMsg[0]) lbl(scr, g_pwMsg, g_pwMsgCol, &lv_font_montserrat_28, 250, 172);
+
+  if (g_pwStep == PW_MENU) {
+    if (st >= 0 && !g_pwWait) {
+      pwButton(scr, 250, 240, 300, st == 1 ? "CHANGE" : "SET PASSWORD", C_CYAN, onPwSet);
+      if (st == 1) pwButton(scr, 570, 240, 300, "REMOVE", C_AMBER, onPwRemove);
+    }
+    lbl(scr, "The password is stored in the unit and is shared with the BLUETTI app.", C_DIM, &lv_font_montserrat_14, 250, 340);
+    lbl(scr, "After a change, the app asks for the new password. Write it down.", C_DIM, &lv_font_montserrat_14, 250, 366);
+    pwButton(scr, 250, 610, 240, "< BACK", C_SKY, onPwBack);
+    return;
+  }
+  lv_obj_t *box = panel(scr, 250, 222, 360, 60, C_TILE, C_TILE_BD);
+  g_wifiPwLbl = lbl(box, "(password)", C_LIGHT, &lv_font_montserrat_28, 12, 14);
+  if (g_pwStep == PW_UNLOCK) pwHoldGesture(box);  // hidden: 30 s hold on the field
+  g_kbBuf = g_pwBuf;
+  g_kbMax = 6;
+  g_kbShow = showPw;
+  g_kbDone = pwSubmit;
+  refreshPwLabel();
+  lv_obj_t *sh = panel(scr, 626, 222, 110, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_14, 0, 0));
+  clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
+  pwButton(scr, 250, 300, 200, "< BACK", C_SKY, onPwBack);
+  if (g_pwStep == PW_UNLOCK) pwButton(scr, 470, 300, 200, "FORGET", 0xF08080, onSlotForget);
+  if (!g_pwWait) drawKeypad(scr);
+}
+
 static void showPacks();
 static void onPacksOpen(lv_event_t *) { showPacks(); }
 static void showCapPad();
@@ -2779,15 +2983,20 @@ static void showConfig();
 static void showEco();
 static void onSlotOpen(lv_event_t *e) {
   g_slotEdit = (int)(intptr_t)lv_event_get_user_data(e);
+  if (bluetti_ble_slot_locked(g_slotEdit)) { openPw(); return; }
   showSlot();
 }
 static void onRegisterNearby(lv_event_t *e) {
-  bluetti_ble_register_nearby((int)(intptr_t)lv_event_get_user_data(e));
+  g_pwAsk = bluetti_ble_register_nearby((int)(intptr_t)lv_event_get_user_data(e));
   showDevice();
 }
 static void onDeviceRefresh(lv_event_t *) { showDevice(); }
 
 static void showDevice() {
+  if (g_pwAsk >= 0) {  // just registered: go straight to the password entry when it needs one
+    if (!bluetti_ble_slot_valid(g_pwAsk)) g_pwAsk = -1;
+    else if (bluetti_ble_slot_locked(g_pwAsk)) { g_slotEdit = g_pwAsk; g_pwAsk = -1; openPw(); return; }
+  }
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_liveSub = showDevice;  // auto-refresh as links connect / nearby appear
@@ -2822,7 +3031,7 @@ static void showDevice() {
     char md[24];
     snprintf(md, sizeof(md), "%.20s", L.model[0] ? L.model : "...");
     lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 16);
-    lbl(p, L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 62);
+    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 62);
     if (L.connected) {
       char s[24];
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
@@ -3253,6 +3462,7 @@ static void showSlot() {
   statusBar(scr);
   sidebar(scr, true);
   if (!bluetti_ble_slot_valid(g_slotEdit)) { showDevice(); return; }
+  if (bluetti_ble_slot_locked(g_slotEdit)) { openPw(); return; }
   char nm[24];
   bluetti_ble_slot_name(g_slotEdit, nm, sizeof(nm));
   char title[48];
@@ -3354,6 +3564,11 @@ static void showSlot() {
     g_flogLbl = lbl(lb, ft, C_CYAN, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(g_flogLbl);
     clk(lb, onFrameLog, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *qb = panel(scr, 1100, 610, 150, 64, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(qb, 2, 0);
+    lv_obj_center(lbl(qb, "BT PASSWORD", C_CYAN, &lv_font_montserrat_14, 0, 0));
+    clk(qb, onPwOpen, LV_EVENT_CLICKED, nullptr);
+    pwHoldGesture(qb);  // 30 s hold: hidden change / remove
     lbl(scr, "FLOG: arm, then RELINK to catch the 21000 report", C_DIM, &lv_font_montserrat_14, 840, 678);
   }
   {
@@ -3757,7 +3972,7 @@ extern "C" void app_main(void) {
       for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
         bluetti_live_t L;
         bluetti_ble_get_live(i, &L);
-        sig = sig * 8 + (L.present ? 4 : 0) + (L.connected ? 2 : 0) + (L.handshaking ? 1 : 0);
+        sig = sig * 16 + (L.locked ? 8 : 0) + (L.present ? 4 : 0) + (L.connected ? 2 : 0) + (L.handshaking ? 1 : 0);
       }
       if (sig != g_subSig) {
         g_subSig = sig;

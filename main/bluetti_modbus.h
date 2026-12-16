@@ -43,4 +43,14 @@ uint16_t u16(const Bytes &p, uint16_t base, uint16_t reg);
 // Swapped-ASCII string (model name field): bytes come high/low swapped.
 std::string swapString(const Bytes &p, size_t off, size_t n);
 
+// "Write multiple registers" (function 0x10); data = register bytes as sent.
+Bytes buildWriteMulti(uint16_t addr, const Bytes &data);
+bool parseWriteMulti(const Bytes &frame, uint16_t addr, uint16_t count);
+
+// Bluetooth password, R7-R9: up to 6 ASCII characters, two per register, zero
+// padded. Current firmware sends each pair swapped; `plain` selects unswapped.
+// Decode gives "" for "no password", and false when the bytes are not text.
+bool pwDecode(const Bytes &regs, bool plain, std::string &out);
+Bytes pwEncode(const std::string &pw, bool plain);
+
 }  // namespace bluetti

@@ -1203,11 +1203,12 @@ static void showCell() {
   // pack selector (V1 multi-pack: internal battery + B300/B300K expansion).
   // Tapping a pack writes R3006; the cells below refresh on the next poll.
   if (L.packCount > 1) {
-    lbl(scr, "PACK", C_DIM, &lv_font_montserrat_14, 600, 92);
-    for (int p = 1; p <= L.packCount && p <= 4; p++) {
-      int bx = 672 + (p - 1) * 76;
+    bool five = L.packCount > 4;  // AC240: internal + 4, tighter so the title still fits
+    lbl(scr, "PACK", C_DIM, &lv_font_montserrat_14, five ? 566 : 600, 92);
+    for (int p = 1; p <= L.packCount && p <= 5; p++) {
+      int bx = five ? 616 + (p - 1) * 70 : 672 + (p - 1) * 76;
       bool curp = (p == L.packCur);
-      lv_obj_t *pb = panel(scr, bx, 76, 68, 50, curp ? 0x06261B : 0x0C141B, curp ? C_GREEN : C_PANEL_BD);
+      lv_obj_t *pb = panel(scr, bx, 76, five ? 62 : 68, 50, curp ? 0x06261B : 0x0C141B, curp ? C_GREEN : C_PANEL_BD);
       lv_obj_set_style_border_width(pb, 2, 0);
       char pl[4];
       snprintf(pl, sizeof(pl), "%d", p);
@@ -3007,8 +3008,12 @@ static void dumpTick() {  // ~400 ms: progress shown on the button
     g_packScanPending = false;
     int n = bluetti_ble_packscan_state(), sum = 0;
     for (int i = 0; i < n; i++) sum += packCapWh(bluetti_ble_pack_model(i));  // expansion packs only
-    bluetti_ble_slot_set_exp_wh(g_slotEdit, sum);
-    energyResyncCap(g_slotEdit);
+    if (sum > 0) {
+      bluetti_ble_slot_set_exp_wh(g_slotEdit, sum);
+      energyResyncCap(g_slotEdit);
+    } else {
+      bluetti_sound_error();  // no known pack model found: keep the value already entered
+    }
     showSlot();
     return;
   }

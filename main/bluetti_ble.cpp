@@ -111,7 +111,8 @@ struct Link {
   bool handshake_done, session_has_data;
   bool encrypted;       // true = V2 crypto session; false = V1 plaintext Modbus
   bool plain_tried;     // V1 plaintext probe already attempted this connection
-  bool layout_v1;       // old register layout (AC200L/AC300/EB3A...): SOC R43, powers R36-39
+  bool layout_v1;       // old register layout (AC200L/AC300/EB3A/AC240...): SOC R43, powers R36-39.
+                        // Independent of `encrypted`: AC240 is encrypted AND old layout.
   int64_t sub_us;       // esp_timer time at subscribe, 0 = not subscribed yet
   uint16_t rawlen;      // bytes buffered in rawbuf (V1 plaintext reassembly)
   uint8_t rawbuf[320];
@@ -309,22 +310,26 @@ bool bluetti_ble_dirty_take(int idx) {
 // V1 multi-pack: which pack poll_one_v1 should select (write R3006) each poll.
 // 0 = leave as-is. Persisted per slot because the selection must be re-asserted
 // every cycle (set_reg is V2-only and refuses V1 units).
+static const int V1_MAX_PACKS = 5;  // AC240: internal + up to 4 (R91 = 5); AC200L: R91 = 3
 static int s_sel_pack[BLUETTI_MAX_UNITS] = {0};
 void bluetti_ble_select_pack(int idx, int pack) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
-  s_sel_pack[idx] = (pack >= 0 && pack <= 4) ? pack : 0;
+  s_sel_pack[idx] = (pack >= 0 && pack <= V1_MAX_PACKS) ? pack : 0;
   if (s_wake) xSemaphoreGive(s_wake);  // apply on the next poll without waiting
 }
-// Pack scan (for auto capacity): poll_one_v1 cycles R3006=1..3, records the
+// Pack scan (for auto capacity): poll_one_v1 cycles R3006=1..R91 (at least 3), records the
 // model string of each present pack (plausible pack voltage), so the UI can sum
 // the expansion capacities. s_pack_models_n: -1 = scanning, >=0 = result count.
-static char s_pack_models[4][16];
+static char s_pack_models[V1_MAX_PACKS][16];
 static volatile int s_pack_models_n = -2;  // -2 = never run, -1 = scanning, >=0 = done
 static volatile int s_scan_slot = -1;      // slot being scanned, -1 = none
-static int s_scan_p = 1, s_scan_n = 0;     // pack being held (1..3), packs found so far
+static int s_scan_max = 3;                 // packs to try
+static int s_scan_p = 1, s_scan_n = 0;     // pack being held (1..R91), packs found so far
 static int64_t s_scan_t0 = 0;              // us when the current pack was first selected
 void bluetti_ble_packscan_start(int idx) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
+  int pc = L[idx].live.packCount;
+  s_scan_max = (pc > 3 && pc <= V1_MAX_PACKS) ? pc : 3;
   s_scan_p = 1;
   s_scan_n = 0;
   s_scan_t0 = 0;
@@ -334,7 +339,7 @@ void bluetti_ble_packscan_start(int idx) {
 }
 int bluetti_ble_packscan_state(void) { return s_pack_models_n; }
 const char *bluetti_ble_pack_model(int i) {
-  return (i >= 0 && i < 4 && i < s_pack_models_n) ? s_pack_models[i] : "";
+  return (i >= 0 && i < V1_MAX_PACKS && i < s_pack_models_n) ? s_pack_models[i] : "";
 }
 void bluetti_ble_set_output(int idx, int which, bool on) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
@@ -428,7 +433,8 @@ static void free_link(Link &lk) {
 // The name is normalised (spaces dropped, upper-case) before comparing.
 static bool is_v1_layout(const char *name) {
   static const char *const V1[] = {"AC200L", "AC200M", "AC200MAX", "AC200PL", "AC300",
-                                   "AC500", "EB3A", "EP500", "EP500P"};
+                                   "AC500", "EB3A", "EP500", "EP500P",
+                                   "AC240"};  // AC240: encrypted link, but old layout (REGDUMP 2026-12-16)
   char k[24];
   size_t o = 0;
   for (size_t i = 0; name && name[i] && o + 1 < sizeof(k); i++) {
@@ -1011,8 +1017,12 @@ static void poll_one_v1(Link &lk) {
     if (s_scan_t0 == 0) s_scan_t0 = now;
     if (now - s_scan_t0 >= 11000000) {  // held long enough -> this pack has switched in
       Bytes pv, pmn;
-      int packV = read_regs(lk, 89, 11, pv) ? (int)bluetti::u16(pv, 89, 98) : 0;  // R98 pack voltage
-      if (packV > 1000 && s_scan_n < 4 && read_regs(lk, 206, 6, pmn)) {  // present -> read model (R206)
+      bool okPv = read_regs(lk, 89, 11, pv);
+      int packV = okPv ? (int)bluetti::u16(pv, 89, 98) : 0;  // R98 pack voltage
+      // Units with more than 3 pack slots usually have empty ones: count a slot
+      // only when R96 confirms the switch, so a stale pack is not added twice.
+      if (okPv && s_scan_max > 3 && (int)bluetti::u16(pv, 89, 96) != s_scan_p) packV = 0;
+      if (packV > 1000 && s_scan_n < V1_MAX_PACKS && read_regs(lk, 206, 6, pmn)) {  // present -> read model (R206)
         char nm[16] = "";
         int k = 0;
         for (size_t i = 0; i < pmn.size() && k < (int)sizeof(nm) - 1; i++) {
@@ -1025,7 +1035,7 @@ static void poll_one_v1(Link &lk) {
       }
       s_scan_p++;
       s_scan_t0 = 0;
-      if (s_scan_p > 3) { s_pack_models_n = s_scan_n; s_scan_slot = -1; }  // done
+      if (s_scan_p > s_scan_max) { s_pack_models_n = s_scan_n; s_scan_slot = -1; }  // done
     }
   } else if (v1idx >= 0 && v1idx < BLUETTI_MAX_UNITS && s_sel_pack[v1idx] > 0) {
     write_reg(lk, 3006, (uint16_t)s_sel_pack[v1idx]);
@@ -1039,7 +1049,17 @@ static void poll_one_v1(Link &lk) {
   bool okC = okA && read_regs(lk, 105, 16, cv);  // R105-120: cell voltages, mV (AC200L / AC300)
   Bytes pm;
   bool okPm = okA && read_regs(lk, 206, 6, pm);  // R206-211: pack model string, e.g. "B300K"
-  if (!okA) { ESP_LOGW(T, "[conn %u] poll (V1) failed", lk.conn); return; }
+  if (!okA) {
+    ESP_LOGW(T, "[conn %u] poll (V1) failed", lk.conn);
+    // Encrypted unit (AC240): same stale-session self-heal as poll_one.
+    if (lk.encrypted && lk.handshake_done && ++lk.fail_count >= 5) {
+      ESP_LOGW(T, "[conn %u] %d poll fails — forcing reconnect", lk.conn, lk.fail_count);
+      lk.fail_count = 0;
+      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    return;
+  }
+  lk.fail_count = 0;
 
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
   char m[13];
@@ -1066,14 +1086,15 @@ static void poll_one_v1(Link &lk) {
   // let chgState give the direction.
   if (okB) {
     int v = bluetti::u16(b, 89, 92), cur = (int16_t)bluetti::u16(b, 89, 93), t = bluetti::u16(b, 89, 95);
-    lk.live.packV = (v > 1000 && v < 7000) ? v : 0;  // 10-70 V plausible
+    if (v >= 100 && v <= 700) v *= 10;  // AC240 reports R92 in 0.1 V (519), AC200L in 0.01 V (5122)
+    lk.live.packV = (v >= 1000 && v < 7000) ? v : 0;  // 10-70 V plausible
     lk.live.packI = cur < 0 ? -cur : cur;
     lk.live.tempC = (t >= 1 && t <= 80) ? t : -100;
     // multi-pack: R91 = pack count (incl. internal), R96 = the pack R105-120
     // currently reflects. Write R3006 to switch packs (B300/B300K expansion).
     int pc = bluetti::u16(b, 89, 91), pn = bluetti::u16(b, 89, 96), ps = bluetti::u16(b, 89, 99);
-    lk.live.packCount = (pc >= 1 && pc <= 4) ? pc : 1;
-    lk.live.packCur = (pn >= 1 && pn <= 4) ? pn : 0;
+    lk.live.packCount = (pc >= 1 && pc <= V1_MAX_PACKS) ? pc : 1;
+    lk.live.packCur = (pn >= 1 && pn <= V1_MAX_PACKS) ? pn : 0;
     // R99 = SOC of the selected pack (confirmed in sidieje/bluetti-bt-lib ac300.py).
     lk.live.packSoc = (lk.live.packCount > 1 && ps >= 0 && ps <= 100) ? ps : -1;
   } else {
@@ -1161,6 +1182,22 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
 
   Bytes a, b, e, d;
   bool okA = read_regs(lk, 100, 20, a);
+  // R102 is the SOC here, so > 100 means this is not the AORA layout (AC240 read
+  // "396%"). If the old layout answers with a model name and a sane SOC, switch
+  // to it for the rest of the connection.
+  if (okA && bluetti::u16(a, 100, 102) > 100) {
+    Bytes o;
+    if (read_regs(lk, 10, 34, o)) {
+      int n = 0;
+      while (n < 12 && isalnum((unsigned char)o[n])) n++;
+      if (n >= 4 && (n == 12 || o[n] == 0) && bluetti::u16(o, 10, 43) <= 100) {
+        lk.layout_v1 = true;
+        conn_log("old (V1) register layout detected — switching");
+        poll_one_v1(lk);
+      }
+    }
+    return;  // never show an impossible SOC
+  }
   bool okB = okA && read_regs(lk, 140, 8, b);
   bool okC = okA && read_regs(lk, REG_LED, 6, e);
   // V2 (AORA/Elite, encrypted) charge settings: R2020 mode, R2021 power lifting,
@@ -1258,7 +1295,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     if ((traw < 1 || traw > 120) && okH) {
       int k = 0;
       while (k < 16) { int mv = bluetti::u16(hc, 6300, (uint16_t)(6302 + k)); if (mv < 2000 || mv > 4500) break; k++; }
-      if (k >= 3) { int tc = bluetti::u16(hc, 6300, (uint16_t)(6302 + k)); if (tc >= 1 && tc <= 120) traw = tc; }
+      if (k >= 3 && k < 16) { int tc = bluetti::u16(hc, 6300, (uint16_t)(6302 + k)); if (tc >= 1 && tc <= 120) traw = tc; }
     }
     if (traw < 1 || traw > 120) {  // AC60/AC60P: pack temp at 6115; AORA10: 6115 is 0, temp at 6120
       Bytes t;

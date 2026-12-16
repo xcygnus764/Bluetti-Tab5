@@ -42,8 +42,9 @@ static const char *T = "bluetti_ble";
 using bluetti::Bytes;
 
 static const ble_uuid16_t UUID_SVC = BLE_UUID16_INIT(0xFF00);
-static const ble_uuid16_t UUID_NOTIFY = BLE_UUID16_INIT(0xFF01);
-static const ble_uuid16_t UUID_WRITE = BLE_UUID16_INIT(0xFF02);
+static const ble_uuid16_t UUID_NOTIFY = BLE_UUID16_INIT(0xFF01);   // ESP32 TX (poll replies)
+static const ble_uuid16_t UUID_WRITE = BLE_UUID16_INIT(0xFF02);    // ESP32 RX (our commands)
+static const ble_uuid16_t UUID_NOTIFY3 = BLE_UUID16_INIT(0xFF03);  // ESP32 TX, self-report channel (21000 list, TLV)
 static const ble_uuid16_t UUID_CCCD = BLE_UUID16_INIT(0x2902);
 
 // ---- in-RAM connection log, served by the web page (no SD writes from the BLE task) ----
@@ -103,6 +104,7 @@ struct Link {
   uint16_t conn;
   ble_addr_t addr;
   uint16_t notify_h, write_h, cccd_h, svc_start, svc_end;
+  uint16_t notify3_h, cccd3_h;  // FF03 self-report channel + its CCCD
   BluettiCrypto *crypto;
   SemaphoreHandle_t crypto_lock;
   bool handshake_done, session_has_data;
@@ -391,6 +393,7 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   lk.addr = *addr;
   lk.conn = BLE_HS_CONN_HANDLE_NONE;
   lk.notify_h = lk.write_h = lk.cccd_h = lk.svc_start = lk.svc_end = 0;
+  lk.notify3_h = lk.cccd3_h = 0;
   lk.handshake_done = false;
   lk.session_has_data = false;
   lk.encrypted = true;
@@ -492,11 +495,33 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
 }
 
 // ---- per-link GATT discovery ----
+static int on_dsc3(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
+                   const struct ble_gatt_dsc *dsc, void *arg);
+static int on_subscribed3(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
+  conn_log("subscribed FF03 (self-report channel, status=%d)", err->status);
+  return 0;
+}
 static int on_subscribed(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
   ESP_LOGI(T, "[conn %u] subscribed (status=%d) — waiting for challenge", conn, err->status);
   conn_log("subscribed (status=%d) — waiting for crypto challenge", err->status);
   Link *lk = (Link *)arg;
-  if (lk) lk->sub_us = esp_timer_get_time();
+  if (lk) {
+    lk->sub_us = esp_timer_get_time();
+    // Also subscribe to FF03 (self-report channel) so the 21000 list is received.
+    if (lk->notify3_h && !lk->cccd3_h)
+      ble_gattc_disc_all_dscs(conn, lk->notify3_h, lk->svc_end, on_dsc3, lk);
+  }
+  return 0;
+}
+static int on_dsc3(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
+                   const struct ble_gatt_dsc *dsc, void *arg) {
+  Link *lk = (Link *)arg;
+  if (err->status == 0 && dsc && !lk->cccd3_h && ble_uuid_cmp(&dsc->uuid.u, &UUID_CCCD.u) == 0)
+    lk->cccd3_h = dsc->handle;
+  if (err->status == BLE_HS_EDONE && lk->cccd3_h) {
+    uint8_t v[2] = {0x01, 0x00};
+    ble_gattc_write_flat(conn, lk->cccd3_h, v, sizeof(v), on_subscribed3, lk);
+  }
   return 0;
 }
 static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
@@ -520,6 +545,7 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct 
   if (err->status == 0 && chr) {
     if (ble_uuid_cmp(&chr->uuid.u, &UUID_NOTIFY.u) == 0) lk->notify_h = chr->val_handle;
     else if (ble_uuid_cmp(&chr->uuid.u, &UUID_WRITE.u) == 0) lk->write_h = chr->val_handle;
+    else if (ble_uuid_cmp(&chr->uuid.u, &UUID_NOTIFY3.u) == 0) lk->notify3_h = chr->val_handle;
   }
   if (err->status == BLE_HS_EDONE) {
     if (lk->notify_h && lk->write_h) {
@@ -594,6 +620,18 @@ static void flog_note(const uint8_t *d, uint16_t len) {
 // carries an FC10 (0x10) straight from the wire before reassembly.
 static void flog_note_raw(const uint8_t *d, uint16_t len) {
   if (s_flog_slot < 0 || !s_flog_q || len < 2 || d[1] != 0x10) return;
+  Frame f;
+  f.len = len < sizeof(f.data) ? len : sizeof(f.data);
+  memcpy(f.data, d, f.len);
+  xQueueSend(s_flog_q, &f, 0);
+}
+
+// FF03 is the device's self-report channel (21000 sub-device list, TLV, OTA
+// status), added in BLUETTI firmware 2024-05-15. Log EVERY FF03 frame when FLOG
+// is armed - this is the channel the 21000 report actually arrives on.
+static void flog_note_ff03(const uint8_t *d, uint16_t len) {
+  if (s_flog_slot < 0 || !s_flog_q || len < 1) return;
+  s_flog_seen++;
   Frame f;
   f.len = len < sizeof(f.data) ? len : sizeof(f.data);
   memcpy(f.data, d, f.len);
@@ -1388,11 +1426,15 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
     }
     case BLE_GAP_EVENT_NOTIFY_RX: {
       Link *nl = link_for_conn(event->notify_rx.conn_handle);
-      if (!nl || event->notify_rx.attr_handle != nl->notify_h) return 0;
+      if (!nl) return 0;
+      bool isFF01 = event->notify_rx.attr_handle == nl->notify_h;
+      bool isFF03 = nl->notify3_h && event->notify_rx.attr_handle == nl->notify3_h;
+      if (!isFF01 && !isFF03) return 0;
       uint8_t buf[300];
       uint16_t len = 0;
-      if (ble_hs_mbuf_to_flat(event->notify_rx.om, buf, sizeof(buf), &len) == 0)
-        handle_notify(*nl, buf, len);
+      if (ble_hs_mbuf_to_flat(event->notify_rx.om, buf, sizeof(buf), &len) != 0) return 0;
+      if (isFF03) { flog_note_ff03(buf, len); return 0; }  // self-report channel -> capture, don't feed the poll path
+      handle_notify(*nl, buf, len);
       return 0;
     }
     default:

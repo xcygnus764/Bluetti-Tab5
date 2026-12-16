@@ -638,6 +638,20 @@ static void flog_note_ff03(const uint8_t *d, uint16_t len) {
   xQueueSend(s_flog_q, &f, 0);
 }
 
+// Decrypt an FF03 self-report on an encrypted unit (same envelope as FF01) so
+// the 21000 content is readable; plaintext units log the frame as-is.
+static void handle_notify_ff03(Link &lk, const uint8_t *data, uint16_t len) {
+  if (s_flog_slot < 0) return;
+  if (lk.encrypted && lk.handshake_done) {
+    Bytes plain;
+    xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
+    BluettiCrypto::Result r = lk.crypto->decryptWhole(data, len, plain);
+    xSemaphoreGive(lk.crypto_lock);
+    if (r == BluettiCrypto::Result::Data) { flog_note_ff03(plain.data(), plain.size()); return; }
+  }
+  flog_note_ff03(data, len);  // plaintext unit, or decrypt not ready: log raw
+}
+
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
   if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
@@ -1433,7 +1447,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
       uint8_t buf[300];
       uint16_t len = 0;
       if (ble_hs_mbuf_to_flat(event->notify_rx.om, buf, sizeof(buf), &len) != 0) return 0;
-      if (isFF03) { flog_note_ff03(buf, len); return 0; }  // self-report channel -> capture, don't feed the poll path
+      if (isFF03) { handle_notify_ff03(*nl, buf, len); return 0; }  // self-report channel -> decrypt/capture, not the poll path
       handle_notify(*nl, buf, len);
       return 0;
     }

@@ -163,6 +163,14 @@ BluettiCrypto::Result BluettiCrypto::feed(const uint8_t *data, size_t len, Bytes
   return Result::Data;
 }
 
+BluettiCrypto::Result BluettiCrypto::decryptWhole(const uint8_t *data, size_t len, Bytes &out) {
+  if (!haveSecureKey_ || len < 2) return Result::None;
+  size_t dataLen = (data[0] << 8) | data[1];
+  size_t expected = 6 + (dataLen + 15) / 16 * 16;  // len(2) + ivSeed(4) + 16-aligned ciphertext
+  if (len < expected) return Result::None;
+  return aesDecrypt(data, expected, out) ? Result::Data : Result::Error;
+}
+
 BluettiCrypto::Result BluettiCrypto::handleKex(const uint8_t *msg, size_t len, Bytes &out) {
   const uint8_t *body = msg + 2;
   size_t bodyLen = len - 4;

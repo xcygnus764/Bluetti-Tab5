@@ -40,6 +40,11 @@ class BluettiCrypto {
   // Encrypt an application frame (Modbus request) with the secure key.
   Bytes encrypt(const Bytes &plain);
 
+  // Decrypt one complete self-report frame (FF03) with the secure key, without
+  // touching the FF01 stream buffer. Each frame carries its own ivSeed, so it
+  // decrypts standalone. Data on success, None if not ready/short, Error on fail.
+  Result decryptWhole(const uint8_t *data, size_t len, Bytes &out);
+
  private:
   Result handleKex(const uint8_t *msg, size_t len, Bytes &out);
   Bytes aesEncrypt(const Bytes &plain, const uint8_t *key, size_t keyBits, const uint8_t *fixedIv);

@@ -612,8 +612,8 @@ static const int FLOG_MAX = 300;                // write cap (protect SD/heap)
 // s_req21000 (declared up top): >0 => poll_one writes R21000=1 that many more
 // times. Set on connect (auto) and on FLOG start, to pull the sub-device list.
 
-static void flog_note(const uint8_t *d, uint16_t len) {
-  if (s_flog_slot < 0 || !s_flog_q || len < 2) return;
+static void flog_note(int idx, const uint8_t *d, uint16_t len) {
+  if (idx != s_flog_slot || !s_flog_q || len < 2) return;  // only the armed unit's frames
   s_flog_seen++;                           // count every frame so the heartbeat shows BLE traffic
   uint8_t fn = d[1] & 0x7f;
   if (fn == 0x03 || fn == 0x06) return;    // ordinary poll traffic: skip
@@ -683,8 +683,8 @@ static void parse_21000(int idx, const uint8_t *d, uint16_t len) {
 // Plaintext path only: the 21000 sub-device report starts with slave addr 0x00,
 // which the 0x01-resync below would discard, so capture any raw notify that
 // carries an FC10 (0x10) straight from the wire before reassembly.
-static void flog_note_raw(const uint8_t *d, uint16_t len) {
-  if (s_flog_slot < 0 || !s_flog_q || len < 2 || d[1] != 0x10) return;
+static void flog_note_raw(int idx, const uint8_t *d, uint16_t len) {
+  if (idx != s_flog_slot || !s_flog_q || len < 2 || d[1] != 0x10) return;  // only the armed unit
   Frame f;
   f.len = len < sizeof(f.data) ? len : sizeof(f.data);
   memcpy(f.data, d, f.len);
@@ -694,8 +694,8 @@ static void flog_note_raw(const uint8_t *d, uint16_t len) {
 // FF03 is the device's self-report channel (21000 sub-device list, TLV, OTA
 // status), added in BLUETTI firmware 2024-05-15. Log EVERY FF03 frame when FLOG
 // is armed - this is the channel the 21000 report actually arrives on.
-static void flog_note_ff03(const uint8_t *d, uint16_t len) {
-  if (s_flog_slot < 0 || !s_flog_q || len < 1) return;
+static void flog_note_ff03(int idx, const uint8_t *d, uint16_t len) {
+  if (idx != s_flog_slot || !s_flog_q || len < 1) return;  // only the armed unit's FF03
   s_flog_seen++;
   Frame f;
   f.len = len < sizeof(f.data) ? len : sizeof(f.data);
@@ -714,20 +714,21 @@ static void handle_notify_ff03(Link &lk, const uint8_t *data, uint16_t len) {
     xSemaphoreGive(lk.crypto_lock);
     if (r == BluettiCrypto::Result::Data) {
       parse_21000(idx, plain.data(), plain.size());            // capacity (always)
-      if (s_flog_slot >= 0) flog_note_ff03(plain.data(), plain.size());
+      flog_note_ff03(idx, plain.data(), plain.size());
       return;
     }
     // couldn't decrypt (e.g. before the secure key): log raw only
   }
   parse_21000(idx, data, len);                                 // plaintext unit
-  if (s_flog_slot >= 0) flog_note_ff03(data, len);
+  flog_note_ff03(idx, data, len);
 }
 
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
+  int idx = (int)(&lk - L);
   if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
-    flog_note_raw(data, len);  // catch a 0x00-addr 21000 report the resync would drop
-    parse_21000((int)(&lk - L), data, len);  // AC200L etc.: 21000 may arrive plaintext on FF01
+    flog_note_raw(idx, data, len);  // catch a 0x00-addr 21000 report the resync would drop
+    parse_21000(idx, data, len);  // AC200L etc.: 21000 may arrive plaintext on FF01
     // rawbuf/rawlen are shared with transact() (poll task); this runs in the
     // NimBLE host task. Without the lock a reset in transact() between the
     // length check and memmove() underflowed rawlen and crashed the Tab5
@@ -753,7 +754,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       f.len = expected < sizeof(f.data) ? expected : sizeof(f.data);
       memcpy(f.data, lk.rawbuf, f.len);
       lk.session_has_data = true;
-      flog_note(f.data, f.len);
+      flog_note(idx, f.data, f.len);
       xQueueSend(lk.resp_q, &f, 0);
       memmove(lk.rawbuf, lk.rawbuf + expected, have - expected);
       have -= expected;
@@ -782,7 +783,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       f.len = out.size() < sizeof(f.data) ? out.size() : sizeof(f.data);
       memcpy(f.data, out.data(), f.len);
       lk.session_has_data = true;
-      flog_note(f.data, f.len);
+      flog_note(idx, f.data, f.len);
       xQueueSend(lk.resp_q, &f, 0);
       break;
     }

@@ -9,6 +9,7 @@
 #include "bluetti_ble.h"
 
 #include <cstring>
+#include <strings.h>  // strcasecmp
 #include <cstdio>
 #include <cctype>
 #include <cstdarg>
@@ -152,7 +153,8 @@ struct Nearby {
   char name[24];
   int rssi;
   int64_t seen;
-  int8_t inUse;  // advert prefix bit15: -1 unknown, 0 free, 1 already connected elsewhere
+  int8_t inUse;    // advert prefix bit15: -1 unknown, 0 free, 1 already connected elsewhere
+  uint16_t devId;  // advert device_id (SN_TYPE product code), 0 = unknown
 };
 #define NEARBY_MAX 12
 static Nearby nearby[NEARBY_MAX];
@@ -173,6 +175,45 @@ static void model_of(const char *in, char *out, int n) {
   while (len > 0 && t[len - 1] == ' ') len--;
   t[len] = 0;
   snprintf(out, n, "%s", t);
+}
+
+// Map a BLUETTI advert device_id (= SN_TYPE product code, ble_adv.c DEVICE_TYPE)
+// to a model name. Covers the current inverter/host line; returns null if unknown.
+static const char *model_from_devid(uint16_t id) {
+  switch (id) {
+    case 1: return "AC200MAX"; case 2: return "AC200L"; case 3: return "AC300";
+    case 4: return "AC500"; case 5: return "AC70"; case 6: return "AP300";
+    case 9: return "RV5"; case 11: return "EL300"; case 12: return "EB3A";
+    case 13: return "AC60"; case 14: return "EB55"; case 15: return "EB70";
+    case 18: return "EP500"; case 19: return "EP500Pro"; case 20: return "AC2A";
+    case 21: return "AC50B"; case 22: return "AC60P"; case 23: return "AC180";
+    case 24: return "AC200P"; case 25: return "AC240"; case 28: return "EL320";
+    case 29: return "EL400"; case 30: return "EL80V2"; case 31: return "EL100";
+    case 32: return "EL30V2"; case 33: return "AC200PL"; case 35: return "AC45";
+    case 36: return "AC50P"; case 37: return "AC55"; case 38: return "AC70P";
+    case 39: return "AC240P"; case 40: return "AC180P"; case 41: return "AC2P";
+    case 43: return "KW1000"; case 44: return "LFP700"; case 45: return "PR30V2";
+    case 46: return "PR100V2"; case 47: return "PR200V2"; case 48: return "AORA10";
+    case 49: return "AORA30P"; case 50: return "AORA30V2"; case 53: return "AORA100V2";
+    case 54: return "AORA200"; case 55: return "AORA320"; case 56: return "AP500";
+    case 57: return "POWER5"; case 58: return "HS5"; case 59: return "HS3";
+    case 60: return "HS2"; case 61: return "AORA400"; case 62: return "EL10";
+    case 3007: return "DCHUB"; case 3008: return "ACHUB"; case 3009: return "SolarX4K";
+    case 3010: return "Charger1"; case 3011: return "Charger2";
+    default: return nullptr;
+  }
+}
+
+// Best display model for a nearby unit: the advertised name (SN stripped), or the
+// advert device_id when the name is empty/generic (some units only advertise "BLUETTI").
+static void resolve_model(const char *advName, uint16_t devId, char *out, int n) {
+  char m[24];
+  model_of(advName, m, sizeof(m));
+  if (!m[0] || strcasecmp(m, "BLUETTI") == 0) {
+    const char *d = model_from_devid(devId);
+    if (d) { snprintf(out, n, "%s", d); return; }
+  }
+  snprintf(out, n, "%s", m[0] ? m : "BLUETTI");
 }
 
 static void save_slots(void) {
@@ -209,13 +250,15 @@ static int slot_of(const uint8_t *mac) {
     if (slots[i].valid && memcmp(slots[i].mac, mac, 6) == 0) return i;
   return -1;
 }
-static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi, int inUse) {
+static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi, int inUse,
+                          uint16_t devId) {
   int64_t now = esp_timer_get_time();
   for (int i = 0; i < nearby_n; i++) {
     if (memcmp(nearby[i].mac, mac, 6) == 0) {
       nearby[i].rssi = rssi;
       nearby[i].seen = now;
       if (inUse >= 0) nearby[i].inUse = (int8_t)inUse;
+      if (devId) nearby[i].devId = devId;
       if (name && name[0]) snprintf(nearby[i].name, sizeof(nearby[i].name), "%s", name);
       return;
     }
@@ -227,6 +270,7 @@ static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, in
     x.rssi = rssi;
     x.seen = now;
     x.inUse = (int8_t)inUse;
+    x.devId = devId;
     x.name[0] = 0;
     if (name && name[0]) snprintf(x.name, sizeof(x.name), "%s", name);
   }
@@ -491,9 +535,11 @@ static bool looks_like_bluetti(const char *n) {
 // BLE client (advert prefix bit15: 0x82F0 connected, 0x02F0 free) via *inUse
 // (-1 unknown, 0 free, 1 in use). Container after the 0x424C company id:
 // prefix[2] device_id[2] record_type[1] nonce[2] key_0[1] data[16].
-static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn, int *inUse) {
+static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn, int *inUse,
+                             uint16_t *devId) {
   if (out && outn > 0) out[0] = 0;
   if (inUse) *inUse = -1;
+  if (devId) *devId = 0;
   struct ble_hs_adv_fields f;
   if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return false;
   char n[32] = {0};
@@ -508,9 +554,15 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
   // Manufacturer data company ID 0x424C ("BL") — every BLUETTI advertises it.
   bool hasMfg = f.mfg_data && f.mfg_data_len >= 2 && f.mfg_data[0] == 0x4C && f.mfg_data[1] == 0x42;
   if (!is && n[0] && hasMfg) is = true;
-  if (is && hasMfg && inUse && f.mfg_data_len >= 4) {
+  // Container after the company id: prefix[2] device_id[2] record_type[1] ...
+  // prefix low 15 bits are 0x02F0 for the known format (0x02F0 free / 0x82F0 in use);
+  // only then are inUse (bit15) and device_id valid.
+  if (is && hasMfg && f.mfg_data_len >= 6) {
     uint16_t prefix = (uint16_t)f.mfg_data[2] | ((uint16_t)f.mfg_data[3] << 8);
-    *inUse = (prefix & 0x8000) ? 1 : 0;  // bit15: already connected to a client
+    if ((prefix & 0x7FFF) == 0x02F0) {
+      if (inUse) *inUse = (prefix & 0x8000) ? 1 : 0;
+      if (devId) *devId = (uint16_t)f.mfg_data[4] | ((uint16_t)f.mfg_data[5] << 8);
+    }
   }
   if (is && out && outn > 0) snprintf(out, outn, "%s", n);
   return is;
@@ -1582,11 +1634,12 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
   char name[24] = {0};
   int inUse = -1;
-  if (!adv_bluetti_name(&event->disc, name, sizeof(name), &inUse)) return 0;
+  uint16_t devId = 0;
+  if (!adv_bluetti_name(&event->disc, name, sizeof(name), &inUse, &devId)) return 0;
 
   const uint8_t *mac = event->disc.addr.val;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);
-  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi, inUse);
+  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi, inUse, devId);
   int si = slot_of(mac);
   xSemaphoreGive(s_reg_lock);
 
@@ -1625,7 +1678,7 @@ bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, i
   if (i < 0 || i >= nearby_n) { xSemaphoreGive(s_reg_lock); return false; }
   const Nearby &x = nearby[i];
   if (mac) snprintf(mac, macn, "%02X:%02X:%02X:%02X:%02X:%02X", x.mac[5], x.mac[4], x.mac[3], x.mac[2], x.mac[1], x.mac[0]);
-  if (name) { char m[24]; model_of(x.name, m, sizeof(m)); snprintf(name, namen, "%s", m[0] ? m : "BLUETTI"); }
+  if (name) resolve_model(x.name, x.devId, name, namen);
   if (rssi) *rssi = x.rssi;
   if (registered) *registered = slot_of(x.mac) >= 0;
   if (inUse) *inUse = x.inUse;
@@ -1645,7 +1698,7 @@ int bluetti_ble_register_nearby(int i) {
   slots[s].valid = true;
   memcpy(slots[s].mac, nearby[i].mac, 6);
   slots[s].type = nearby[i].type;
-  model_of(nearby[i].name, slots[s].name, sizeof(slots[s].name));
+  resolve_model(nearby[i].name, nearby[i].devId, slots[s].name, sizeof(slots[s].name));
   slots[s].capWh = 0;
   slots[s].expWh = 0;
   slots[s].sbAC = 10;

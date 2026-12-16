@@ -123,6 +123,14 @@ void bluetti_ble_dump_stop(void);
 // 0 idle, 1 running, 2 done, 3 cannot write the SD card, 4 stopped / link lost.
 int bluetti_ble_dump_state(int *pct);
 
+// Unsolicited-frame logger (beta diagnostic): capture device-pushed FC10
+// reports (e.g. the register-21000 sub-device / expansion-pack list) to
+// /sdcard/FRAMELOGn.TXT. Only one slot logs at a time.
+bool bluetti_ble_framelog_start(int idx);
+void bluetti_ble_framelog_stop(void);
+// returns 1 while logging, 0 off, 2 SD error; *count = frames captured so far.
+int bluetti_ble_framelog_state(int *count);
+
 #ifdef __cplusplus
 }
 #endif

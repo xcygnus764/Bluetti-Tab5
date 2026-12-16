@@ -558,6 +558,30 @@ static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu,
   return 0;
 }
 
+// ---- unsolicited-frame logger (beta diagnostic) ----
+// Normal polling only ever reads (FC03) or writes single regs (FC06). A device
+// that joins expansion packs / parallel units announces them by PUSHing an
+// FC10 (write-multiple) report to register 21000 (the "networking" / sub-device
+// list). transact() drops any frame that doesn't match its request, so those
+// reports are invisible. When armed, we copy every non-poll frame (FC10 and
+// anything that isn't FC03/FC06) to a queue; the poll task writes it to SD so
+// we can see whether AC60P/Apex actually emit the 21000 list, and at what reg.
+static QueueHandle_t s_flog_q = nullptr;   // host task -> poll task
+static volatile int s_flog_slot = -1;      // slot being logged, -1 = off
+static volatile int s_flog_n = 0;          // frames written so far
+static volatile int s_flog_state = 0;      // 0 off, 1 armed/logging, 2 SD error
+static const int FLOG_MAX = 300;           // write cap (protect SD/heap)
+
+static void flog_note(const uint8_t *d, uint16_t len) {
+  if (s_flog_slot < 0 || !s_flog_q || len < 2) return;
+  uint8_t fn = d[1] & 0x7f;
+  if (fn == 0x03 || fn == 0x06) return;    // ordinary poll traffic: skip
+  Frame f;
+  f.len = len < sizeof(f.data) ? len : sizeof(f.data);
+  memcpy(f.data, d, f.len);
+  xQueueSend(s_flog_q, &f, 0);             // non-blocking; drop if full
+}
+
 // ---- notifications ----
 static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
   if (!lk.encrypted) {  // V1 plaintext: reassemble raw Modbus frames into resp_q
@@ -586,6 +610,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       f.len = expected < sizeof(f.data) ? expected : sizeof(f.data);
       memcpy(f.data, lk.rawbuf, f.len);
       lk.session_has_data = true;
+      flog_note(f.data, f.len);
       xQueueSend(lk.resp_q, &f, 0);
       memmove(lk.rawbuf, lk.rawbuf + expected, have - expected);
       have -= expected;
@@ -614,6 +639,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       f.len = out.size() < sizeof(f.data) ? out.size() : sizeof(f.data);
       memcpy(f.data, out.data(), f.len);
       lk.session_has_data = true;
+      flog_note(f.data, f.len);
       xQueueSend(lk.resp_q, &f, 0);
       break;
     }
@@ -1184,6 +1210,56 @@ int bluetti_ble_dump_state(int *pct) {
   return s_dump_state;
 }
 
+// Drains the frame-logger queue to /sdcard/FRAMELOGn.TXT. Runs in the poll task
+// (SD I/O must stay off the NimBLE host task). FC10 frames get reg/qty decoded
+// so "reg=21000" jumps out; everything is also dumped as raw hex.
+static FILE *s_flog_f = nullptr;
+static void flog_service(void) {
+  if (s_flog_slot < 0) {              // off (or just stopped): close the file
+    if (s_flog_f) { fclose(s_flog_f); s_flog_f = nullptr; if (s_flog_state == 1) s_flog_state = 0; }
+    return;
+  }
+  if (!s_flog_f) {
+    char fn[40];
+    snprintf(fn, sizeof(fn), "/sdcard/FRAMELOG%d.TXT", s_flog_slot + 1);
+    s_flog_f = fopen(fn, "w");
+    if (!s_flog_f) { s_flog_state = 2; s_flog_slot = -1; return; }
+    fprintf(s_flog_f, "==== FRAMELOG No.%d (unsolicited frames: FC10 reports etc.) ====\n", s_flog_slot + 1);
+    fprintf(s_flog_f, "format: <ms> len=<n> fn=0x<hex> [reg=<n> qty=<n>] : <hex bytes>\n");
+    fflush(s_flog_f);
+  }
+  Frame f;
+  while (s_flog_q && xQueueReceive(s_flog_q, &f, 0) == pdTRUE) {
+    if (s_flog_n >= FLOG_MAX) continue;      // keep draining, stop writing past the cap
+    unsigned ms = (unsigned)(esp_timer_get_time() / 1000);
+    uint8_t fn = f.len > 1 ? f.data[1] : 0;
+    fprintf(s_flog_f, "%u len=%u fn=0x%02X", ms, (unsigned)f.len, fn);
+    if ((fn & 0x7f) == 0x10 && f.len >= 6)
+      fprintf(s_flog_f, " reg=%d qty=%d", (f.data[2] << 8) | f.data[3], (f.data[4] << 8) | f.data[5]);
+    fprintf(s_flog_f, " :");
+    for (uint16_t i = 0; i < f.len; i++) fprintf(s_flog_f, " %02X", f.data[i]);
+    fprintf(s_flog_f, "\n");
+    fflush(s_flog_f);
+    s_flog_n++;
+  }
+}
+
+bool bluetti_ble_framelog_start(int idx) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !s_flog_q) return false;
+  Frame junk;
+  while (xQueueReceive(s_flog_q, &junk, 0) == pdTRUE) {}  // clear stale frames
+  s_flog_n = 0;
+  s_flog_state = 1;
+  s_flog_slot = idx;
+  if (s_wake) xSemaphoreGive(s_wake);
+  return true;
+}
+void bluetti_ble_framelog_stop(void) { s_flog_slot = -1; }  // flog_service closes the file
+int bluetti_ble_framelog_state(int *count) {
+  if (count) *count = s_flog_n;
+  return s_flog_slot >= 0 ? 1 : s_flog_state;
+}
+
 // A crypto challenge never arrived: the unit may be an older V1 (plaintext
 // Modbus) model such as AC60/AC70/EB3A. Switch to plaintext and probe once; a
 // structurally valid reply (register data or a Modbus exception) proves the
@@ -1218,6 +1294,7 @@ static void poll_task(void *arg) {
       do_dump(dq);
     }
     tlog_service();
+    flog_service();
     bool any = false;
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
       Link &lk = L[i];
@@ -1426,6 +1503,7 @@ void bluetti_ble_start(void) {
   }
   s_wake = xSemaphoreCreateBinary();
   s_reg_lock = xSemaphoreCreateMutex();
+  s_flog_q = xQueueCreate(16, sizeof(Frame));
   load_slots();  // registered stations from flash
   {
     int rc = 0;

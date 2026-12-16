@@ -2953,6 +2953,7 @@ static void stepperRow(lv_obj_t *scr, int x, int y, const char *label, int value
 // Register survey (read-only) of this unit -> /sdcard/REGDUMPn.TXT, for
 // collecting the register map of a model that is not supported yet.
 static lv_obj_t *g_dumpLbl = nullptr;
+static lv_obj_t *g_flogLbl = nullptr;
 static void dumpText(char *b, size_t n) {
   int pct = 0;
   switch (bluetti_ble_dump_state(&pct)) {
@@ -2961,6 +2962,14 @@ static void dumpText(char *b, size_t n) {
     case 3: snprintf(b, n, "NO SD CARD"); break;
     case 4: snprintf(b, n, "DUMP STOPPED"); break;
     default: snprintf(b, n, "REG DUMP"); break;
+  }
+}
+static void flogText(char *b, size_t n) {
+  int cnt = 0;
+  switch (bluetti_ble_framelog_state(&cnt)) {
+    case 1: snprintf(b, n, "FLOG STOP %d", cnt); break;
+    case 2: snprintf(b, n, "NO SD CARD"); break;
+    default: snprintf(b, n, cnt > 0 ? "FLOG DONE %d" : "FRAME LOG", cnt); break;
   }
 }
 static void dumpTick() {  // ~400 ms: progress shown on the button
@@ -2972,6 +2981,11 @@ static void dumpTick() {  // ~400 ms: progress shown on the button
     energyResyncCap(g_slotEdit);
     showSlot();
     return;
+  }
+  if (g_flogLbl) {
+    char ft[24];
+    flogText(ft, sizeof(ft));
+    lv_label_set_text(g_flogLbl, ft);
   }
   if (!g_dumpLbl) return;
   char t[24];
@@ -2990,6 +3004,17 @@ static void onDumpWide(lv_event_t *) {  // WIDE button: wide register survey (fi
   if (bluetti_ble_dump_state(nullptr) == 1) {
     bluetti_ble_dump_stop();
   } else if (!g_sdOk || !bluetti_ble_dump_start_wide(g_slotEdit)) {
+    bluetti_sound_error();
+  }
+  showSlot();
+}
+// FLOG button: log device-pushed FC10 frames (e.g. the register-21000
+// sub-device / expansion-pack list) to /sdcard/FRAMELOGn.TXT. Arm, then
+// reconnect the unit so the join report is captured; tap again to stop.
+static void onFrameLog(lv_event_t *) {
+  if (bluetti_ble_framelog_state(nullptr) == 1) {
+    bluetti_ble_framelog_stop();
+  } else if (!g_sdOk || !bluetti_ble_framelog_start(g_slotEdit)) {
     bluetti_sound_error();
   }
   showSlot();
@@ -3181,6 +3206,7 @@ static void showSlot() {
   lv_obj_t *scr = resetScreen();
   g_liveSub = showSlot;  // auto-refresh so RELINK status change is visible
   g_dumpLbl = nullptr;   // re-created below; the old label died with the screen
+  g_flogLbl = nullptr;
   g_screenTick = dumpTick;
   statusBar(scr);
   sidebar(scr, true);
@@ -3263,6 +3289,16 @@ static void showSlot() {
       clk(wb, onDumpWide, LV_EVENT_CLICKED, nullptr);
     }
     lbl(scr, "tap DUMP: short survey   WIDE: full survey   -> SD REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
+    // FRAME LOG (diagnostic): arm, then RELINK the unit to capture any pushed
+    // FC10 report (e.g. the register-21000 expansion-pack list) -> FRAMELOGn.TXT
+    char ft[24];
+    flogText(ft, sizeof(ft));
+    lv_obj_t *lb = panel(scr, 840, 610, 240, 64, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(lb, 2, 0);
+    g_flogLbl = lbl(lb, ft, C_CYAN, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(g_flogLbl);
+    clk(lb, onFrameLog, LV_EVENT_CLICKED, nullptr);
+    lbl(scr, "FLOG: arm, then RELINK to catch the 21000 report", C_DIM, &lv_font_montserrat_14, 840, 678);
   }
   {
     bluetti_live_t L;

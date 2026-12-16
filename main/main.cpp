@@ -4024,6 +4024,16 @@ extern "C" void app_main(void) {
       g_webStarted = true;
     }
 
+    // Reapply the external light to its pre-reboot level, but only after ~8s of
+    // stable uptime. The Grove light's current can reset the board; delaying the
+    // restore means a fast reset never re-applies it, so it can't loop. Once the
+    // board survives 8s we know early boot is past and it's safe to turn back on.
+    static bool g_lightRestored = false;
+    if (!g_lightRestored && esp_timer_get_time() > 8000000LL) {
+      g_lightRestored = true;
+      bluetti_light_restore();
+    }
+
     // live BLE data -> redraw the dashboard only when the shown unit's values
     // actually changed (idle stations no longer trigger constant rebuilds)
     // keep the poll loop aimed at the unit on screen (so it tracks the

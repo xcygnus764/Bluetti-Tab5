@@ -328,6 +328,17 @@ static esp_err_t h_root(httpd_req_t *req) {
   const char *ln[] = {"明るさ2", "明るさ5", "明るさ8", "全灯(10)"};
   for (int k = 0; k < 4; k++)
     h += "<a class=b href='/api/extlight?level=" + std::to_string(lv[k]) + "'>" + ln[k] + "</a>";
+  // external-light PWM frequency: presets + a free numeric input (100-40000 Hz)
+  h += "<p>照明PWM周波数（現在: " + std::to_string(bluetti_light_get_freq()) + " Hz）</p>";
+  // fine steps across 1-5 kHz (the dimming-vs-rail-droop sweet spot); the input
+  // box below still takes any value 100-40000 Hz.
+  const int fz[] = {1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000};
+  for (size_t k = 0; k < sizeof(fz) / sizeof(fz[0]); k++)
+    h += "<a class=b href='/api/extfreq?hz=" + std::to_string(fz[k]) + "'>" + std::to_string(fz[k]) + "Hz</a>";
+  h += "<form action='/api/extfreq' method='get' style='margin-top:8px'>"
+       "<input name='hz' type='number' min='100' max='40000' step='10' value='" +
+       std::to_string(bluetti_light_get_freq()) + "' style='width:7em'> "
+       "<button class=b type='submit'>設定</button></form>";
   h += "<p><a href='/'>更新</a> ・ <a href='/stats'>統計</a> ・ <a href='/settings'>設定</a> ・ "
        "<a href='/sd'>SD/ログ</a> ・ <a href='/shortcuts'>Siri ショートカット</a></p>"
        "<script>fetch('/api/time?epoch='+Math.floor(Date.now()/1000))</script></body></html>";
@@ -376,6 +387,13 @@ static esp_err_t h_extlight(httpd_req_t *req) {
   else
     lvl = argInt(req, "level", 0);
   return sendText(req, extLightMsg(lvl));
+}
+static esp_err_t h_extfreq(httpd_req_t *req) {
+  if (!hasArg(req, "hz")) return sendText(req, "hz=数値 を付けてください（100〜40000）");
+  bluetti_light_set_freq(argInt(req, "hz", 1000));
+  char m[64];
+  snprintf(m, sizeof m, "照明PWM周波数を %d Hz にしました", bluetti_light_get_freq());
+  return sendText(req, m);
 }
 static esp_err_t h_say(httpd_req_t *req) { return sendText(req, sayStatus(webSlot(req))); }
 static esp_err_t h_status(httpd_req_t *req) {
@@ -621,6 +639,7 @@ void bluetti_web_begin(void) {
   reg("/api/dc", HTTP_GET, h_dc);
   reg("/api/led", HTTP_GET, h_led);
   reg("/api/extlight", HTTP_GET, h_extlight);
+  reg("/api/extfreq", HTTP_GET, h_extfreq);
   reg("/api/say", HTTP_GET, h_say);
   reg("/api/status", HTTP_GET, h_status);
   reg("/api/next", HTTP_GET, h_next);

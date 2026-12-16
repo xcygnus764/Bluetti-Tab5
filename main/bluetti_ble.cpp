@@ -566,14 +566,16 @@ static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu,
 // reports are invisible. When armed, we copy every non-poll frame (FC10 and
 // anything that isn't FC03/FC06) to a queue; the poll task writes it to SD so
 // we can see whether AC60P/Apex actually emit the 21000 list, and at what reg.
-static QueueHandle_t s_flog_q = nullptr;   // host task -> poll task
-static volatile int s_flog_slot = -1;      // slot being logged, -1 = off
-static volatile int s_flog_n = 0;          // frames written so far
-static volatile int s_flog_state = 0;      // 0 off, 1 armed/logging, 2 SD error
-static const int FLOG_MAX = 300;           // write cap (protect SD/heap)
+static QueueHandle_t s_flog_q = nullptr;        // host task -> poll task
+static volatile int s_flog_slot = -1;           // slot being logged, -1 = off
+static volatile int s_flog_n = 0;               // frames written so far
+static volatile unsigned s_flog_seen = 0;       // ALL frames received (pre-filter), for the heartbeat
+static volatile int s_flog_state = 0;           // 0 off, 1 armed/logging, 2 SD error
+static const int FLOG_MAX = 300;                // write cap (protect SD/heap)
 
 static void flog_note(const uint8_t *d, uint16_t len) {
   if (s_flog_slot < 0 || !s_flog_q || len < 2) return;
+  s_flog_seen++;                           // count every frame so the heartbeat shows BLE traffic
   uint8_t fn = d[1] & 0x7f;
   if (fn == 0x03 || fn == 0x06) return;    // ordinary poll traffic: skip
   Frame f;
@@ -1210,38 +1212,50 @@ int bluetti_ble_dump_state(int *pct) {
   return s_dump_state;
 }
 
-// Drains the frame-logger queue to /sdcard/FLOGn.TXT. Runs in the poll task
-// (SD I/O must stay off the NimBLE host task). FC10 frames get reg/qty decoded
-// so "reg=21000" jumps out; everything is also dumped as raw hex.
-static FILE *s_flog_f = nullptr;
+// Appends the frame-logger queue to /sdcard/FLOGn.TXT. Runs in the poll task
+// (SD I/O must stay off the NimBLE host task). Uses open-append-close per batch
+// (like heaplog): a file left open never updates its FAT size, so pulling the
+// card without STOP showed 0 bytes. FC10 frames get reg/qty decoded so
+// "reg=21000" jumps out. A "# ... seen=.. logged=.." heartbeat every 2s proves
+// BLE frames are arriving even when none match (so 0 logged = device sent none,
+// not a dead logger).
+static bool s_flog_fresh = false;        // next open truncates + writes the header
+static int64_t s_flog_hb_us = 0;         // last heartbeat time
 static void flog_service(void) {
-  if (s_flog_slot < 0) {              // off (or just stopped): close the file
-    if (s_flog_f) { fclose(s_flog_f); s_flog_f = nullptr; if (s_flog_state == 1) s_flog_state = 0; }
-    return;
+  if (s_flog_slot < 0) return;           // off; nothing is held open
+  int slot = s_flog_slot;
+  bool hdr = s_flog_fresh;
+  bool hb = (esp_timer_get_time() - s_flog_hb_us) > 2000000;  // heartbeat every 2 s
+  bool have = s_flog_q && uxQueueMessagesWaiting(s_flog_q) > 0;
+  if (!hdr && !hb && !have) return;      // nothing to do this poll: don't touch the SD
+  char fn[40];
+  snprintf(fn, sizeof(fn), "/sdcard/FLOG%d.TXT", slot + 1);  // 8.3 name (FATFS LFN off)
+  FILE *f = fopen(fn, hdr ? "w" : "a");
+  if (!f) { s_flog_state = 2; s_flog_slot = -1; return; }
+  if (hdr) {
+    fprintf(f, "==== FRAMELOG No.%d (unsolicited frames: FC10 reports etc.) ====\n", slot + 1);
+    fprintf(f, "format: <ms> len=<n> fn=0x<hex> [reg=<n> qty=<n>] : <hex>   ('#'=heartbeat)\n");
+    s_flog_fresh = false;
   }
-  if (!s_flog_f) {
-    char fn[40];
-    snprintf(fn, sizeof(fn), "/sdcard/FLOG%d.TXT", s_flog_slot + 1);  // 8.3 name (FATFS LFN off): "FRAMELOGn" is 9 chars and fopen fails
-    s_flog_f = fopen(fn, "w");
-    if (!s_flog_f) { s_flog_state = 2; s_flog_slot = -1; return; }
-    fprintf(s_flog_f, "==== FRAMELOG No.%d (unsolicited frames: FC10 reports etc.) ====\n", s_flog_slot + 1);
-    fprintf(s_flog_f, "format: <ms> len=<n> fn=0x<hex> [reg=<n> qty=<n>] : <hex bytes>\n");
-    fflush(s_flog_f);
-  }
-  Frame f;
-  while (s_flog_q && xQueueReceive(s_flog_q, &f, 0) == pdTRUE) {
-    if (s_flog_n >= FLOG_MAX) continue;      // keep draining, stop writing past the cap
+  Frame fr;
+  while (s_flog_q && xQueueReceive(s_flog_q, &fr, 0) == pdTRUE) {
+    if (s_flog_n >= FLOG_MAX) continue;  // keep draining, stop writing past the cap
     unsigned ms = (unsigned)(esp_timer_get_time() / 1000);
-    uint8_t fn = f.len > 1 ? f.data[1] : 0;
-    fprintf(s_flog_f, "%u len=%u fn=0x%02X", ms, (unsigned)f.len, fn);
-    if ((fn & 0x7f) == 0x10 && f.len >= 6)
-      fprintf(s_flog_f, " reg=%d qty=%d", (f.data[2] << 8) | f.data[3], (f.data[4] << 8) | f.data[5]);
-    fprintf(s_flog_f, " :");
-    for (uint16_t i = 0; i < f.len; i++) fprintf(s_flog_f, " %02X", f.data[i]);
-    fprintf(s_flog_f, "\n");
-    fflush(s_flog_f);
+    uint8_t fn2 = fr.len > 1 ? fr.data[1] : 0;
+    fprintf(f, "%u len=%u fn=0x%02X", ms, (unsigned)fr.len, fn2);
+    if ((fn2 & 0x7f) == 0x10 && fr.len >= 6)
+      fprintf(f, " reg=%d qty=%d", (fr.data[2] << 8) | fr.data[3], (fr.data[4] << 8) | fr.data[5]);
+    fprintf(f, " :");
+    for (uint16_t i = 0; i < fr.len; i++) fprintf(f, " %02X", fr.data[i]);
+    fprintf(f, "\n");
     s_flog_n++;
   }
+  if (hb || hdr) {
+    fprintf(f, "# t=%us seen=%u logged=%d\n",
+            (unsigned)(esp_timer_get_time() / 1000000), s_flog_seen, s_flog_n);
+    s_flog_hb_us = esp_timer_get_time();
+  }
+  fclose(f);                             // close every batch -> FAT size stays current
 }
 
 bool bluetti_ble_framelog_start(int idx) {
@@ -1249,12 +1263,15 @@ bool bluetti_ble_framelog_start(int idx) {
   Frame junk;
   while (xQueueReceive(s_flog_q, &junk, 0) == pdTRUE) {}  // clear stale frames
   s_flog_n = 0;
+  s_flog_seen = 0;
+  s_flog_fresh = true;   // first flog_service truncates the file and writes the header
+  s_flog_hb_us = 0;      // force an immediate first heartbeat
   s_flog_state = 1;
   s_flog_slot = idx;
   if (s_wake) xSemaphoreGive(s_wake);
   return true;
 }
-void bluetti_ble_framelog_stop(void) { s_flog_slot = -1; }  // flog_service closes the file
+void bluetti_ble_framelog_stop(void) { s_flog_slot = -1; if (s_flog_state == 1) s_flog_state = 0; }  // each batch already closed the file
 int bluetti_ble_framelog_state(int *count) {
   if (count) *count = s_flog_n;
   return s_flog_slot >= 0 ? 1 : s_flog_state;

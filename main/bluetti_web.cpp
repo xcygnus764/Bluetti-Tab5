@@ -466,7 +466,9 @@ static esp_err_t h_sd(httpd_req_t *req) {
                     strcasecmp(e->d_name, "events.txt") == 0;             // operation history
       bool isDump = strncasecmp(e->d_name, "regdump", 7) == 0 && L >= 5 &&
                     strcasecmp(e->d_name + L - 4, ".txt") == 0;           // register survey
-      if (!isCsv && !isBoot && !isDump) continue;
+      bool isFlog = strncasecmp(e->d_name, "flog", 4) == 0 && L >= 5 &&
+                    strcasecmp(e->d_name + L - 4, ".txt") == 0;           // frame-logger diagnostic
+      if (!isCsv && !isBoot && !isDump && !isFlog) continue;
       char full[300];
       snprintf(full, sizeof(full), "/sdcard/%s", e->d_name);
       struct stat st;
@@ -553,7 +555,8 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   bool boot = strcasecmp(name, "boot.txt") == 0 ||  // restart / operation history, shown in the browser
               strcasecmp(name, "events.txt") == 0;
   bool dump = strncasecmp(name, "regdump", 7) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
-  if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump))
+  bool flog = strncasecmp(name, "flog", 4) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
+  if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump && !flog))
     return sendText(req, "bad name");
   char full[300];
   snprintf(full, sizeof(full), "/sdcard/%s", name);
@@ -566,7 +569,7 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   if (boot) {
     httpd_resp_set_type(req, "text/plain; charset=utf-8");  // open in the browser
   } else {
-    httpd_resp_set_type(req, dump ? "text/plain; charset=utf-8" : "text/csv; charset=utf-8");
+    httpd_resp_set_type(req, (dump || flog) ? "text/plain; charset=utf-8" : "text/csv; charset=utf-8");
     snprintf(disp, sizeof(disp), "attachment; filename=%s", name);
     httpd_resp_set_hdr(req, "Content-Disposition", disp);
   }

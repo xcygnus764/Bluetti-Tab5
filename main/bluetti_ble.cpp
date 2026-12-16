@@ -1509,9 +1509,13 @@ static void poll_task(void *arg) {
       poll_one(lk, pack_at[i]);
       any = true;
     }
-    // wake early when a control command is queued (AC/DC/LED), else poll on cadence
-    if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 5000 : 500));
-    else vTaskDelay(pdMS_TO_TICKS(any ? 5000 : 500));
+    // Wake early when a control command is queued (AC/DC/LED), else poll on cadence.
+    // The cadence must stay well inside the station's BLE watchdogs: the device
+    // drops the link on a 5s supervision timeout (and an 11s no-Modbus timeout),
+    // so a ~5s loop raced it and newer units (e.g. AC240) dropped mid-session.
+    // Poll every 2s so each connected unit keeps getting a frame inside that window.
+    if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 2000 : 500));
+    else vTaskDelay(pdMS_TO_TICKS(any ? 2000 : 500));
   }
 }
 

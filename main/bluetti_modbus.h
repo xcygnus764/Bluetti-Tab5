@@ -49,8 +49,9 @@ bool parseWriteMulti(const Bytes &frame, uint16_t addr, uint16_t count);
 
 // Bluetooth password, R7-R9: up to 6 ASCII characters, two per register, zero
 // padded. Current firmware sends each pair swapped; `plain` selects unswapped.
-// Decode gives "" for "no password", and false when the bytes are not text.
+// Decode handles any whole number of registers (6-char field = 3, 9-char = 5).
+// Gives "" for "no password", and false when the bytes are not text.
 bool pwDecode(const Bytes &regs, bool plain, std::string &out);
-Bytes pwEncode(const std::string &pw, bool plain);
+Bytes pwEncode(const std::string &pw, bool plain, size_t nregs);  // nregs registers, zero padded
 
 }  // namespace bluetti

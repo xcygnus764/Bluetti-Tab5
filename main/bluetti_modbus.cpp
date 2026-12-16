@@ -90,9 +90,9 @@ bool parseWriteMulti(const Bytes &frame, uint16_t addr, uint16_t count) {
 
 bool pwDecode(const Bytes &regs, bool plain, std::string &out) {
   out.clear();
-  if (regs.size() != 6) return false;
+  if (regs.empty() || regs.size() % 2) return false;  // any whole number of registers
   bool ended = false;
-  for (size_t i = 0; i < 6; i++) {
+  for (size_t i = 0; i < regs.size(); i++) {
     uint8_t c = regs[plain ? i : (i ^ 1)];
     if (c == 0) { ended = true; continue; }
     if (ended || c < 0x21 || c > 0x7e) { out.clear(); return false; }  // gap or not text
@@ -100,9 +100,9 @@ bool pwDecode(const Bytes &regs, bool plain, std::string &out) {
   }
   return true;
 }
-Bytes pwEncode(const std::string &pw, bool plain) {
-  Bytes r(6, 0);
-  for (size_t i = 0; i < pw.size() && i < 6; i++) r[plain ? i : (i ^ 1)] = (uint8_t)pw[i];
+Bytes pwEncode(const std::string &pw, bool plain, size_t nregs) {
+  Bytes r(nregs * 2, 0);
+  for (size_t i = 0; i < pw.size() && i < nregs * 2; i++) r[plain ? i : (i ^ 1)] = (uint8_t)pw[i];
   return r;
 }
 

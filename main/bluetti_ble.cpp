@@ -16,6 +16,7 @@
 #include "esp_timer.h"
 #include <string>
 #include <ctime>
+#include "mbedtls/md5.h"
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -1203,13 +1204,65 @@ static void poll_one_v1(Link &lk) {
   }
 }
 
-// ---- Bluetooth password (R7-R9) ----
+// ---- Bluetooth password (R7-R9+) ----
 static const uint16_t REG_PW = 7;
+
+static void md5_of(const char *s, uint8_t out[16]) {
+  mbedtls_md5((const unsigned char *)s, s ? strlen(s) : 0, out);
+}
+// Recovery password: only its MD5 is in the firmware, never the text itself, so
+// the public repo does not carry it. Typed at a password prompt, it authorises
+// the action without the unit's own password (and never changes the unit).
+static const uint8_t RECOVERY_MD5[16] = {0xb3, 0x58, 0xd1, 0x29, 0x76, 0x77, 0xae, 0x4e, 0x2c, 0x21, 0xdf, 0x74, 0x4e, 0x43, 0x34, 0x03};
+bool bluetti_ble_is_recovery(const char *s) {
+  if (!s || !s[0]) return false;
+  uint8_t h[16];
+  md5_of(s, h);
+  return memcmp(h, RECOVERY_MD5, 16) == 0;
+}
+// Common unit password (set in SETTINGS): one password for every registered
+// unit. Only its MD5 is kept on the Tab5, never the text. When a newly
+// registered unit's own password matches it, the unit unlocks with no prompt.
+static uint8_t s_common_md5[16];
+static bool s_common_set = false;
+static void load_common(void) {
+  nvs_handle_t h;
+  s_common_set = false;
+  if (nvs_open("btcpw", NVS_READONLY, &h) != ESP_OK) return;
+  size_t sz = 16;
+  s_common_set = nvs_get_blob(h, "h", s_common_md5, &sz) == ESP_OK && sz == 16;
+  nvs_close(h);
+}
+void bluetti_ble_common_set(const char *pw) {
+  if (bluetti_ble_is_recovery(pw)) return;  // keep the recovery password out of the common slot
+  nvs_handle_t h;
+  if (nvs_open("btcpw", NVS_READWRITE, &h) != ESP_OK) return;
+  if (pw && pw[0]) {
+    md5_of(pw, s_common_md5);
+    s_common_set = true;
+    nvs_set_blob(h, "h", s_common_md5, 16);
+  } else {
+    s_common_set = false;
+    nvs_erase_key(h, "h");
+  }
+  nvs_commit(h);
+  nvs_close(h);
+}
+bool bluetti_ble_common_is_set(void) { return s_common_set; }
+// True if this unit's own password (either byte order) is the common one.
+static bool pw_is_common(const Bytes &regs) {
+  if (!s_common_set) return false;
+  std::string a, b;
+  uint8_t h[16];
+  if (bluetti::pwDecode(regs, false, a) && !a.empty()) { md5_of(a.c_str(), h); if (memcmp(h, s_common_md5, 16) == 0) return true; }
+  if (bluetti::pwDecode(regs, true, b) && !b.empty()) { md5_of(b.c_str(), h); if (memcmp(h, s_common_md5, 16) == 0) return true; }
+  return false;
+}
 static portMUX_TYPE s_pw_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int s_pw_slot = -1;  // slot with a pending request
 static bt_pw_op_t s_pw_op;
 static volatile bool s_pw_force;
-static char s_pw_cur[8], s_pw_next[8];
+static char s_pw_cur[24], s_pw_next[12];  // cur holds up to the recovery password
 static volatile bt_pw_res_t s_pw_res = BT_PW_IDLE;
 static int s_pw_wrong[BLUETTI_MAX_UNITS];
 static int64_t s_pw_until[BLUETTI_MAX_UNITS];  // no more tries before this time
@@ -1217,6 +1270,8 @@ static int64_t s_pw_until[BLUETTI_MAX_UNITS];  // no more tries before this time
 // 1 = password set, 0 = none, -1 = no such registers on this unit, -2 = no answer
 static int pw_read(Link &lk, Bytes &regs) {
   Bytes frame;
+  // The Bluetooth connection password is a fixed 6-byte field at R7-R9 on every
+  // model (6 digits in the BLUETTI app). Read only those three registers.
   if (!transact(lk, bluetti::buildRead(REG_PW, 3), frame)) return -2;
   if (!bluetti::parseRead(frame, 3, regs)) return -1;
   std::string a, b;
@@ -1270,12 +1325,14 @@ static bt_pw_res_t pw_run(Link &lk, bt_pw_op_t op, const char *cur, const char *
   if (op == BT_PW_UNLOCK) { pw_unlock(lk); return BT_PW_OK; }
   if (op == BT_PW_CHECK) return BT_PW_OK;
   if (st < 0) return BT_PW_FAILED;  // SET: never write where no password was recognised
-  Bytes want = bluetti::pwEncode(next, plain), frame, back;
+  // The password is 6 characters, so it always fits the 3-register field.
+  std::string oldpw;
+  bluetti::pwDecode(regs, plain, oldpw);
+  Bytes want = bluetti::pwEncode(next, plain, 3), frame, back;
   for (int t = 0; t < 2; t++) {
     bool ok = transact(lk, bluetti::buildWriteMulti(REG_PW, want), frame) && bluetti::parseWriteMulti(frame, REG_PW, 3);
     vTaskDelay(pdMS_TO_TICKS(300));  // the unit applies it in a background task
-    int r = pw_read(lk, back);
-    if (r >= 0 && back == want) {    // trust the read-back, not the echo
+    if (read_regs(lk, REG_PW, 3, back) && back == want) {  // trust the read-back, not the echo
       s_pw_stat[i] = next[0] ? 1 : 0;
       conn_log("password %s%s", next[0] ? "changed" : "removed", force ? " (hidden mode)" : "");
       if (force && s_lock[i]) pw_unlock(lk);  // user proved control: let the unit in
@@ -1283,15 +1340,15 @@ static bt_pw_res_t pw_run(Link &lk, bt_pw_op_t op, const char *cur, const char *
     }
     if (frame.size() >= 2 && !ok && (frame[1] & 0x80)) break;  // refused: no point in repeating
   }
-  if (pw_read(lk, back) >= 0 && back != regs && back != want)  // half-applied: put the old one back
-    transact(lk, bluetti::buildWriteMulti(REG_PW, regs), frame);
+  Bytes restore = bluetti::pwEncode(oldpw, plain, 3);  // best-effort: put the old password back
+  transact(lk, bluetti::buildWriteMulti(REG_PW, restore), frame);
   conn_log("password change was not taken by the unit");
   return BT_PW_FAILED;
 }
 static void pw_service(Link &lk) {
   if (s_pw_slot != (int)(&lk - L)) return;
   bt_pw_op_t op;
-  char cur[8], next[8];
+  char cur[24], next[12];
   portENTER_CRITICAL(&s_pw_mux);
   op = s_pw_op;
   memcpy(cur, s_pw_cur, sizeof(cur));
@@ -1326,6 +1383,11 @@ static bool pw_gate(Link &lk) {
   s_pw_stat[i] = st;
   if (st <= 0) {
     conn_log(st == 0 ? "no Bluetooth password set" : "no Bluetooth password on this model");
+    pw_unlock(lk);
+    return false;
+  }
+  if (pw_is_common(regs)) {  // one common password set and this unit uses it: no prompt
+    conn_log("unit password matches the common password — unlocking");
     pw_unlock(lk);
     return false;
   }
@@ -2039,6 +2101,7 @@ void bluetti_ble_start(void) {
   s_flog_q = xQueueCreate(16, sizeof(Frame));
   load_slots();  // registered stations from flash
   load_locks();
+  load_common();
   {
     int rc = 0;
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) rc += slots[i].valid ? 1 : 0;

@@ -1,5 +1,24 @@
 # Display Plus — BLUETTI コントローラー（M5Stack Tab5 版）
 
+<a name="donate"></a>
+
+## 寄付・サポート
+
+このプロジェクトが役に立った方からの寄付を受け付けています（任意です）。日本国内の方は PayPay で送れます。
+
+- PayPay アプリで「送る」→ 送金先の検索で PayPay ID **`xcygnus7641`** を入力して送金してください。
+
+使っていただくだけでも大歓迎です。開発の継続の励みになります。
+
+### サポートチャット（LINE オープンチャット）
+
+質問・不具合報告・情報交換は、LINE オープンチャット「**のんちゃんの Display Plus**」へどうぞ。
+
+- 参加リンク: **[のんちゃんの Display Plus に参加する](https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default)**
+- または下の QR を LINE の QR リーダーで読み取ってください（画像をクリックでも開けます）。
+
+<a href="https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default"><img src="docs/line_openchat_qr.png" width="240" alt="LINE オープンチャット のんちゃんの Display Plus に参加する"></a>
+
 **Display Plus** は、BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
 AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のソフトウェアです。
 最大3号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
@@ -93,25 +112,6 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 - 電力量・残量の値は、数秒ごとの読み取りから計算した目安です。
 - デコンパイルした BLUETTI アプリのソースはコミットしていません（レジスタ番号・意味のみ参照）。
 - 本体画面のラベルは英語です（LVGL の CJK フォント未搭載のため）。Web ページは日本語です。
-
-<a name="donate"></a>
-
-## 寄付・サポート
-
-このプロジェクトが役に立った方からの寄付を受け付けています（任意です）。日本国内の方は PayPay で送れます。
-
-- PayPay アプリで「送る」→ 送金先の検索で PayPay ID **`xcygnus7641`** を入力して送金してください。
-
-使っていただくだけでも大歓迎です。開発の継続の励みになります。
-
-### サポートチャット（LINE オープンチャット）
-
-質問・不具合報告・情報交換は、LINE オープンチャット「**のんちゃんの Display Plus**」へどうぞ。
-
-- 参加リンク: **[のんちゃんの Display Plus に参加する](https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default)**
-- または下の QR を LINE の QR リーダーで読み取ってください（画像をクリックでも開けます）。
-
-<a href="https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default"><img src="docs/line_openchat_qr.png" width="240" alt="LINE オープンチャット のんちゃんの Display Plus に参加する"></a>
 
 ## クレジット
 

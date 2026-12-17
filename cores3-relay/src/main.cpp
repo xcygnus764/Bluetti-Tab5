@@ -11,6 +11,7 @@
 #include <M5Unified.h>
 #include <NimBLEDevice.h>
 #include <driver/usb_serial_jtag.h>
+#include <hal/usb_serial_jtag_ll.h>
 
 #include "relay_proto.h"
 
@@ -36,16 +37,34 @@ static QueueHandle_t jobs;
 static SemaphoreHandle_t txLock;
 static volatile uint32_t hostAt = 0;    // last valid frame from the Tab5
 static volatile bool hostOn = false;    // HELLO received
+static volatile bool linked = false;    // the Tab5 also hears us (it sends PING only then)
 static volatile uint32_t session = 0;   // counts HELLOs: each starts over
 static volatile int unitsOnTab5 = 0;
 
+// Write straight to the USB FIFO. The IDF 4.4 driver's own transmit path waits for
+// a "FIFO empty" interrupt that it may already have cleared while it had nothing
+// to send, and then never sends anything.
+static bool usbWrite(const uint8_t *d, size_t n) {
+  while (n) {
+    for (int i = 0; !usb_serial_jtag_ll_txfifo_writable(); i++) {  // host has not fetched the last packet yet
+      if (i < 20) delayMicroseconds(25);
+      else if (i < 120) vTaskDelay(pdMS_TO_TICKS(1));
+      else return false;
+    }
+    size_t k = usb_serial_jtag_ll_write_txfifo(d, n > 63 ? 63 : n);  // always a short packet
+    usb_serial_jtag_ll_txfifo_flush();
+    d += k;
+    n -= k;
+  }
+  return true;
+}
 static void sendFrame(uint8_t type, uint8_t ch, const uint8_t *d = nullptr, size_t n = 0) {
   if (!hostOn) return;
   uint8_t f[relay::MAX_FRAME];
   size_t len = relay::encode(f, type, ch, d, n);
   if (!len) return;
   xSemaphoreTake(txLock, portMAX_DELAY);
-  usb_serial_jtag_write_bytes(f, len, pdMS_TO_TICKS(100));
+  usbWrite(f, len);
   xSemaphoreGive(txLock);
 }
 static int linksUsed() {
@@ -256,6 +275,7 @@ static void onFrame(uint8_t type, uint8_t ch, const uint8_t *d, size_t n) {
     case relay::H_PING:
       if (hostOn) {
         unitsOnTab5 = n ? d[0] : 0;
+        linked = true;
         uint16_t kb = ESP.getFreeHeap() / 1024;
         uint8_t p[3] = {(uint8_t)linksUsed(), (uint8_t)kb, (uint8_t)(kb >> 8)};
         sendFrame(relay::R_PONG, 0, p, 3);
@@ -266,6 +286,7 @@ static void onFrame(uint8_t type, uint8_t ch, const uint8_t *d, size_t n) {
     case relay::H_HELLO:
       xQueueReset(jobs);
       session++;
+      linked = false;
       hostOn = true;
       sendHello();
       break;
@@ -317,8 +338,9 @@ static void draw() {
   cv.setTextColor(0x7BEF);
   cv.drawString("SUB UNIT", 160, 46);
   cv.setFont(&fonts::FreeSansBold18pt7b);
-  cv.setTextColor(hostOn ? 0x07E0 : 0xFD20);
-  cv.drawString(hostOn ? "TAB5 OK" : "NO TAB5", 160, 84);
+  bool ok = hostOn && linked;
+  cv.setTextColor(ok ? 0x07E0 : 0xFD20);
+  cv.drawString(ok ? "TAB5 OK" : hostOn ? "NO REPLY" : "NO TAB5", 160, 84);
   for (int i = 0; i < MAX_LINKS; i++) {
     int x = 160 + (i - 2) * 46;
     if (i < live) cv.fillCircle(x, 160, 14, 0x07E0);
@@ -327,8 +349,8 @@ static void draw() {
   cv.setFont(&fonts::FreeSans9pt7b);
   cv.setTextColor(0xC618);
   char t[40];
-  if (hostOn) snprintf(t, sizeof(t), "%d / %d links", live, MAX_LINKS);
-  else snprintf(t, sizeof(t), "Connect to the Tab5 USB-A");
+  if (hostOn) snprintf(t, sizeof(t), "%d / %d links   v2", live, MAX_LINKS);
+  else snprintf(t, sizeof(t), "Connect to the Tab5 USB-A   v2");
   cv.drawString(t, 160, 196);
   cv.pushSprite(0, 0);
 }
@@ -346,7 +368,8 @@ void setup() {
   jobs = xQueueCreate(16, sizeof(Job));
   txLock = xSemaphoreCreateMutex();
   usb_serial_jtag_driver_config_t uc = {.tx_buffer_size = 4096, .rx_buffer_size = 4096};
-  usb_serial_jtag_driver_install(&uc);
+  usb_serial_jtag_driver_install(&uc);  // used for receiving only, see usbWrite()
+  usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
 
   NimBLEDevice::init("");
   NimBLEDevice::setMTU(256);

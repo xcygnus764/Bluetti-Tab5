@@ -842,6 +842,81 @@ static void splashTick() {  // non-blocking removal, called from the UI loop
   }
 }
 
+// ---- donation notice: a Japanese full-screen image shown once, right after the
+// boot splash (the LVGL UI has no CJK font, so the message is baked into an image
+// like the splash). Auto-dismisses after a few seconds, or tap to skip. ----
+extern const uint8_t donate_bin_start[] asm("_binary_donate_bin_start");
+static lv_image_dsc_t g_donateDsc;
+static lv_obj_t *g_donate = nullptr;
+static uint32_t g_donateUntil = 0;
+static bool g_donatePending = false;  // boot splash finished -> show the notice once
+static void onDonateTap(lv_event_t *) { if (g_donate) { lv_obj_delete(g_donate); g_donate = nullptr; } }
+static lv_obj_t *overlayCard(const lv_image_dsc_t *dsc, lv_event_cb_t onTap) {
+  // full-screen dark backdrop + the (small, native-res) image centered on it, so
+  // the embedded images stay small (flash budget) while the QR/text stay crisp.
+  lv_obj_t *bg = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(bg, 1280, 720);
+  lv_obj_set_pos(bg, 0, 0);
+  lv_obj_set_style_bg_color(bg, lv_color_hex(0x0A0F16), 0);
+  lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(bg, 0, 0);
+  lv_obj_set_style_radius(bg, 0, 0);
+  lv_obj_set_style_pad_all(bg, 0, 0);
+  lv_obj_remove_flag(bg, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t *img = lv_image_create(bg);
+  lv_image_set_src(img, dsc);
+  lv_obj_center(img);
+  lv_obj_add_flag(bg, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(bg, onTap, LV_EVENT_CLICKED, nullptr);  // tap anywhere to close
+  return bg;
+}
+static void showDonate() {
+  if (g_donate) { lv_obj_delete(g_donate); g_donate = nullptr; }
+  if (!g_donateDsc.data) {
+    g_donateDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    g_donateDsc.header.w = 640;
+    g_donateDsc.header.h = 480;
+    g_donateDsc.header.stride = 640 * 2;
+    g_donateDsc.data = donate_bin_start;
+    g_donateDsc.data_size = (uint32_t)640 * 480 * 2;
+  }
+  g_donate = overlayCard(&g_donateDsc, onDonateTap);
+  g_donateUntil = lv_tick_get() + 6000;  // ~6 s
+}
+static void donateTick() {
+  if (g_donate && (int32_t)(lv_tick_get() - g_donateUntil) >= 0) {
+    lv_obj_delete(g_donate);
+    g_donate = nullptr;
+  }
+}
+
+// ---- support-chat QR: full-screen LINE Open Chat image, shown on the SETTINGS
+// screen by tapping the title 3x. Tap to dismiss; auto-clears after ~60s. ----
+extern const uint8_t support_bin_start[] asm("_binary_support_bin_start");
+static lv_image_dsc_t g_supDsc;
+static lv_obj_t *g_support = nullptr;
+static uint32_t g_supportUntil = 0;
+static void onSupportTap(lv_event_t *) { if (g_support) { lv_obj_delete(g_support); g_support = nullptr; } }
+static void showSupport() {
+  if (g_support) { lv_obj_delete(g_support); g_support = nullptr; }
+  if (!g_supDsc.data) {
+    g_supDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    g_supDsc.header.w = 640;
+    g_supDsc.header.h = 480;
+    g_supDsc.header.stride = 640 * 2;
+    g_supDsc.data = support_bin_start;
+    g_supDsc.data_size = (uint32_t)640 * 480 * 2;
+  }
+  g_support = overlayCard(&g_supDsc, onSupportTap);
+  g_supportUntil = lv_tick_get() + 60000;  // safety auto-dismiss
+}
+static void supportTick() {
+  if (g_support && (int32_t)(lv_tick_get() - g_supportUntil) >= 0) {
+    lv_obj_delete(g_support);
+    g_support = nullptr;
+  }
+}
+
 static bool g_rtcReady = false;  // RTC (RX8130CE) initialized
 static bool g_sdOk = false;      // microSD mounted
 // current local time from the RTC; false if the clock isn't set to a sane value
@@ -2314,13 +2389,23 @@ static void showVersions() {
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clk(back, onVerBack, LV_EVENT_CLICKED, nullptr);
 }
+// Tap the SETTINGS title 3x (within 1.5s) to reveal the support-chat QR.
+static uint32_t g_setTapT = 0;
+static int g_setTaps = 0;
+static void onSettingsTap3(lv_event_t *) {
+  uint32_t now = lv_tick_get();
+  if (now - g_setTapT > 1500) g_setTaps = 0;
+  g_setTapT = now;
+  if (++g_setTaps >= 3) { g_setTaps = 0; showSupport(); }
+}
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_settingsActive = true;  // a second SETUP press now opens FIRMWARE
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lv_obj_t *stitle = lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  clk(stitle, onSettingsTap3, LV_EVENT_SHORT_CLICKED, nullptr);  // 3 taps -> support chat QR
   {
     uint32_t uc = bluetti_ble_common_is_set() ? C_GREEN : C_SKY;
     lv_obj_t *up = panel(scr, 962, 56, 288, 60, 0x0C141B, uc);
@@ -4096,10 +4181,14 @@ extern "C" void app_main(void) {
   vTaskPrioritySet(nullptr, 2);
 
   showSplash();  // boot branding over the freshly built dashboard
+  g_donatePending = true;  // show the donation notice once the boot splash clears
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
     splashTick();  // remove the boot/wake splash once its time is up
+    if (g_donatePending && !g_splash) { g_donatePending = false; showDonate(); }  // then the donation notice
+    donateTick();
+    supportTick();
     // screen sleep: dark after N min idle, wake on touch
     if (g_sleepMin > 0) {
       uint32_t idle = lv_display_get_inactive_time(NULL);

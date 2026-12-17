@@ -942,8 +942,10 @@ static void battRefresh() {
   // Show CHG only while actually charging. (get_charging_status() reflects the
   // charge-enable flag, which stays set after unplugging, so it is not used.)
   bool charging = bs.is_charging;
-  char bt[24];
-  snprintf(bt, sizeof(bt), "BAT %d%%%s", pct, charging ? " CHG" : "");
+  float cma = bs.current_ma; if (cma < 0) cma = -cma;  // INA226 sign undocumented; use is_charging for direction
+  int ma = (int)(cma + 0.5f);
+  char bt[40];
+  snprintf(bt, sizeof(bt), "BAT %d%% %s%dmA", pct, charging ? "+" : "-", ma);  // measured charge/discharge current
   uint32_t col = charging ? C_GREEN : (pct <= 20 ? C_AMBER : C_LIGHT);
   lv_label_set_text(g_battLbl, bt);
   lv_obj_set_style_text_color(g_battLbl, lv_color_hex(col), 0);
@@ -1661,7 +1663,7 @@ static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
 static int g_volume = 80;      // beep volume %
 // auto night-dim (time-based, 1-hour granularity)
 static int g_dimEnable = 0;    // 0 = off, 1 = on
-static int g_qcEnable = 0;     // Tab5 fast (quick) charge: 1 = on. N_CHG_QC_EN = PI4IOE5V6408(0x44) P5, active-low.
+static int g_qcEnable = 1;     // Tab5 charge switch: 1 = charging on (P5 low, ~+400mA net), 0 = off (P5 high, 0mA). Default on.
 static int g_dimBright = 25;   // brightness % during the dim window
 static int g_dimStart = 22;    // dim from this hour (0-23)
 static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
@@ -2408,7 +2410,8 @@ static void qc_apply() {
   // CHG_EN (P7) must stay high for charging in BOTH modes (ESPHome holds it ALWAYS_ON).
   // Without this, turning quick-charge off (P5 high) stopped charging entirely.
   t.set_charging_enabled(true);
-  // N_CHG_QC_EN (P5) is active-low: on = fast charge (P5 low), off = normal charge (P5 high).
+  // P5 (N_CHG_QC_EN, active-low) is used as a charge on/off switch on this board:
+  // on -> P5 low -> charging (~+400mA net while running); off -> P5 high -> 0mA.
   t.set_io_expander_output(0x44, 5, g_qcEnable ? false : true);
 }
 static void onQuickCharge(lv_event_t *) {
@@ -2530,14 +2533,17 @@ static void showSettings() {
   lv_obj_align(srl, LV_ALIGN_TOP_MID, 0, 64);
   clk(srb, [](lv_event_t *) { showSiri(); }, LV_EVENT_CLICKED, nullptr);
 
-  // Tab5 FAST CHARGE toggle (replaces BACK; the sidebar nav still leaves this screen)
-  uint32_t qcol = g_qcEnable ? C_CYAN : C_GRAY;
+  // Tab5 CHARGE on/off switch (replaces BACK; default on, LONG-PRESS to toggle so a
+  // stray tap can't stop charging). Sidebar nav still leaves this screen.
+  uint32_t qcol = g_qcEnable ? C_GREEN : C_GRAY;
   lv_obj_t *qcb = panel(scr, 250, 600, 240, 72, 0x0C141B, qcol);
   lv_obj_set_style_border_width(qcb, 2, 0);
-  lv_obj_t *qcl = lbl(qcb, g_qcEnable ? "FAST CHG ON" : "FAST CHG OFF",
-                      g_qcEnable ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(qcl);
-  clk(qcb, onQuickCharge, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *qcl = lbl(qcb, g_qcEnable ? "CHG ON" : "CHG OFF",
+                      g_qcEnable ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(qcl, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_t *qch = lbl(qcb, "hold to toggle", C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(qch, LV_ALIGN_BOTTOM_MID, 0, -8);
+  clk(qcb, onQuickCharge, LV_EVENT_LONG_PRESSED, nullptr);
 
   // backup / restore buttons (SD) + status line
   uint32_t bcol = g_sdOk ? C_GREEN : C_GRAY, rcol = g_sdOk ? C_AMBER : C_GRAY;

@@ -33,6 +33,8 @@
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "esp_cpu.h"
+#include "esp_memory_utils.h"
 #include "esp_system.h"  // esp_restart() for the manual restore button
 #include "esp_heap_caps.h"  // heap diagnostics (reboot-on-AC-off investigation)
 #include "esp_log.h"
@@ -4416,6 +4418,62 @@ static void sdLogTick() {
   fclose(f);
 }
 
+// Temporary: where does the time of a screen change go? Runs once before the
+// radio starts and once 30 s after boot, and prints the result to the log.
+static void perfTest(const char *when) {
+  auto now = [] { return (int)esp_timer_get_time(); };
+  int t = now();
+  uint32_t c = esp_cpu_get_cycle_count();
+  volatile uint32_t x = 1;
+  for (int i = 0; i < 2000000; i++) x = x * 1664525u + 1013904223u;
+  int us = now() - t;
+  c = esp_cpu_get_cycle_count() - c;
+  ESP_LOGW(TAG, "PERF %s: loop %d us, clock %d MHz, LVGL %d.%d.%d, core %d", when, us, (int)(c / (us ? us : 1)),
+           lv_version_major(), lv_version_minor(), lv_version_patch(), (int)xPortGetCoreID());
+  const size_t n = 2 << 20;
+  if (uint8_t *m = (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM)) {
+    t = now();
+    memset(m, 1, n);
+    int w = now() - t;
+    t = now();
+    uint32_t sum = 0;
+    for (size_t i = 0; i < n / 4; i += 8) sum += ((volatile uint32_t *)m)[i];
+    int rd = now() - t;
+    heap_caps_free(m);
+    ESP_LOGW(TAG, "PERF %s: PSRAM write %d MB/s, read %d MB/s", when, (int)(n / w), (int)(n / rd));
+  }
+  struct tm tmv;
+  t = now(); nowTm(&tmv); int tRtc = now() - t;
+  t = now(); battRefresh(); int tBat = now() - t;
+  t = now();
+  for (int i = 0; i < 20; i++) lv_free(lv_malloc(100));
+  int tMal = (now() - t) / 20;
+  lv_obj_t *scr = lv_screen_active();
+  t = now(); lv_obj_clean(scr); int tClean = now() - t;
+  g_battLbl = nullptr;
+  g_bleTag[0] = nullptr;
+  t = now();
+  lv_obj_t *o = nullptr;
+  for (int i = 0; i < 20; i++) o = lv_obj_create(scr);
+  int tObj = (now() - t) / 20;
+  t = now();
+  for (int i = 0; i < 20; i++) lv_obj_set_style_border_width(o, i & 3, 0);
+  int tSty = (now() - t) / 20;
+  t = now();
+  for (int i = 0; i < 20; i++) lbl(scr, "12345", C_LIGHT, &lv_font_montserrat_28, 0, 0);
+  int tLbl = (now() - t) / 20;
+  ESP_LOGW(TAG, "PERF %s: clock read %d, battery read %d, malloc %d, clean %d us", when, tRtc, tBat, tMal, tClean);
+  ESP_LOGW(TAG, "PERF %s: object %d, style %d, label %d us, object in %s", when, tObj, tSty, tLbl,
+           esp_ptr_external_ram(o) ? "PSRAM" : "internal RAM");
+  for (int k = 0; k < 2; k++) {
+    t = now(); showDashboard(); int b = now() - t;
+    t = now(); lv_refr_now(nullptr); int d = now() - t;
+    unsigned fk, mk;
+    heapInfo(fk, mk);
+    ESP_LOGW(TAG, "PERF %s: dashboard build %d ms, draw %d ms, RAM %u/%uK", when, b / 1000, d / 1000, fk, mk);
+  }
+}
+
 extern "C" void app_main(void) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
 
@@ -4543,6 +4601,7 @@ extern "C" void app_main(void) {
 
   showDashboard();
   ESP_LOGI(TAG, "dashboard built — running LVGL");
+  perfTest("quiet");
 
   // Display, SD and settings work: keep this image. Done before the radio starts,
   // so a one-off C6 start failure after an update restarts the new version
@@ -4568,6 +4627,11 @@ extern "C" void app_main(void) {
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
+    static bool perfDone = false;
+    if (!perfDone && g_screen == 0 && !uiBusy() && esp_timer_get_time() > 30000000) {
+      perfDone = true;
+      perfTest("radio on");
+    }
     const int64_t loopAt = esp_timer_get_time();
     if (!g_perf.build && !uiBusy()) g_perf.press = 0;  // that tap changed no screen
     donateTick();

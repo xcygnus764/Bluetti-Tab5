@@ -3405,7 +3405,7 @@ static void showSubFw() {
       "If it is not found: hold its reset button about 3 s until the green light comes on,",
       "then write again. If it does not start afterwards, press the reset button once.",
       "Units on the CoreS3 disconnect while it is being written."};
-  for (int i = 0; i < 4; i++) lbl(scr, help[i], C_DIM, &lv_font_montserrat_20, 250, 430 + i * 34);
+  for (int i = 0; i < 4; i++) lbl(scr, help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));

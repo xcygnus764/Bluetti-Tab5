@@ -1000,9 +1000,18 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
 
 // ---- one encrypted transaction ----
 static uint32_t s_resp_ms = 3000;  // reply timeout; the register survey shortens it
+static volatile int s_pw_slot = -1;      // slot with a pending password request
+static volatile int s_dump_state = 0;    // 0 idle, 1 running, 2 done, 3 SD error, 4 stopped / link lost
+static bool s_cmd_busy = false;          // inside cmd_service()
+static void cmd_service(const Link *busy);
+// Only the poll task calls this. Units are read one after another, so with eight
+// of them a queued AC/DC tap used to wait for all the others: it now goes out
+// before the next request, or even while another unit's reply is awaited.
 static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
-  Frame junk;
-  while (xQueueReceive(lk.resp_q, &junk, 0) == pdTRUE) {}
+  static Frame s_frame[2];  // static: the stack stays small when a command nests
+  Frame &f = s_frame[s_cmd_busy ? 1 : 0];
+  cmd_service(nullptr);
+  while (xQueueReceive(lk.resp_q, &f, 0) == pdTRUE) {}
   Bytes tx;
   if (lk.encrypted) {
     xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
@@ -1019,10 +1028,13 @@ static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
 
   TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(s_resp_ms);
   for (;;) {
-    TickType_t now = xTaskGetTickCount();
-    if (now >= deadline) return false;
-    Frame f;
-    if (xQueueReceive(lk.resp_q, &f, deadline - now) != pdTRUE) return false;
+    if (xQueueReceive(lk.resp_q, &f, pdMS_TO_TICKS(20)) != pdTRUE) {
+      TickType_t now = xTaskGetTickCount();
+      if (now >= deadline) return false;
+      cmd_service(&lk);
+      deadline += xTaskGetTickCount() - now;  // that time was not this unit's
+      continue;
+    }
     frame.assign(f.data, f.data + f.len);
     if (frame.size() >= 5 && frame[0] == req[0] && (frame[1] & 0x7f) == req[1]) return true;
   }
@@ -1036,6 +1048,33 @@ static bool write_reg(Link &lk, uint16_t addr, uint16_t value) {
   Bytes frame;
   if (!transact(lk, bluetti::buildWrite(addr, value), frame)) return false;
   return bluetti::parseWrite(frame, value);
+}
+// ---- queued commands (AC, DC, light, settings) ----
+static volatile bool s_recheck[BLUETTI_MAX_UNITS];  // a command was sent: read this unit next
+static void cmd_run(Link &lk) {
+  Cmd c;
+  while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) {
+    uint16_t reg = c.reg;
+    if (lk.layout_v1) {  // no light register known for this layout: ignore LED commands
+      if (c.reg != REG_AC && c.reg != REG_DC) continue;
+      reg = c.reg == REG_AC ? 3007 : 3008;
+    }
+    write_reg(lk, reg, c.val);
+    s_recheck[&lk - L] = true;
+  }
+}
+// Send what is queued for any unit except `busy` (its reply is still awaited).
+static void cmd_service(const Link *busy) {
+  if (s_cmd_busy || s_dump_state == 1) return;
+  s_cmd_busy = true;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    Link &lk = L[i];
+    if (&lk == busy || !lk.cmd_q || uxQueueMessagesWaiting(lk.cmd_q) == 0) continue;
+    if (!lk.in_use || !lk.handshake_done || lk.conn == BLE_HS_CONN_HANDLE_NONE) continue;
+    if (s_lock[i] || s_pw_slot == i) continue;
+    cmd_run(lk);
+  }
+  s_cmd_busy = false;
 }
 // Read holding regs from a networked sub-device by its Modbus slave address.
 static bool read_regs_slave(Link &lk, uint8_t slave, uint16_t addr, uint16_t count, Bytes &payload) {
@@ -1129,12 +1168,7 @@ int bluetti_ble_templog_state(int *lines) {
 // read; pack voltage/current, remaining time and temperature are not known yet
 // for this layout and are left as "unknown".
 static void poll_one_v1(Link &lk) {
-  Cmd c;
-  while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) {
-    if (c.reg == REG_AC) write_reg(lk, 3007, c.val);
-    else if (c.reg == REG_DC) write_reg(lk, 3008, c.val);
-    // no light register known for this layout: ignore LED commands
-  }
+  cmd_run(lk);
   // FLOG: request the 21000 networking / sub-device list (write R21000=1)
   { int fi = (int)(&lk - L);
     if (s_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_req21000[fi]--; } }
@@ -1367,7 +1401,6 @@ static bool pw_is_common(const Bytes &regs) {
   return false;
 }
 static portMUX_TYPE s_pw_mux = portMUX_INITIALIZER_UNLOCKED;
-static volatile int s_pw_slot = -1;  // slot with a pending request
 static bt_pw_op_t s_pw_op;
 static volatile bool s_pw_force;
 static char s_pw_cur[24], s_pw_next[12];  // cur holds up to the recovery password
@@ -1540,8 +1573,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   pw_service(lk);
   if (pw_gate(lk)) return;
   if (lk.layout_v1) { poll_one_v1(lk); return; }
-  Cmd c;
-  while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) write_reg(lk, c.reg, c.val);
+  cmd_run(lk);
   // FLOG: request the 21000 networking / sub-device list (write R21000=1)
   { int fi = (int)(&lk - L);
     if (s_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_req21000[fi]--; } }
@@ -1768,7 +1800,6 @@ static const uint16_t DUMP_END = 8000, DUMP_BLOCK = 20, DUMP_SUB = 5;
 static volatile int s_dump_req = -1;     // slot waiting to be surveyed, -1 = none
 static volatile bool s_dump_wide = false;  // next V1 survey uses the wide range
 static volatile bool s_dump_stop = false;
-static volatile int s_dump_state = 0;    // 0 idle, 1 running, 2 done, 3 SD error, 4 stopped / link lost
 static volatile int s_dump_pct = 0;
 
 static bool link_live(const Link &lk) {
@@ -1991,6 +2022,7 @@ static void poll_task(void *arg) {
     }
     tlog_service();
     flog_service();
+    cmd_service(nullptr);
 
     int64_t now = esp_timer_get_time();
     bool any = false;
@@ -2007,15 +2039,17 @@ static void poll_task(void *arg) {
       }
       any = true;
       int64_t age = now - last_full[i];
-      // A queued control command or a still-locked unit needs the full poll path
-      // (poll_one runs the command and the password gate); boost it to the front.
+      // Read a unit right after a command, so the screen confirms it, and serve a
+      // password request at once. A unit still waiting for its password is asked
+      // again only when due: it must not keep the others from being read.
       // Otherwise the displayed unit is boosted so it refreshes near the station's
       // own ~1s cadence, while background units still get a turn every ~3s.
-      if ((lk.cmd_q && uxQueueMessagesWaiting(lk.cmd_q) > 0) || s_lock[i]) age += URGENT;
+      if (s_recheck[i] || s_pw_slot == i || (s_lock[i] && age >= FULL_MIN_US)) age += URGENT;
       else if (i == s_focus) age += FOCUS_BOOST;
       if (age >= best) { best = age; full_i = i; }
     }
     if (full_i >= 0) {  // one full poll this tick
+      s_recheck[full_i] = false;
       poll_one(L[full_i], pack_at[full_i]);
       int64_t t = esp_timer_get_time();
       last_full[full_i] = t;

@@ -94,7 +94,6 @@ static Unit units[BLUETTI_MAX_UNITS] = {  // one per BLE slot (was [4]: slots 5-
     {"AORA300", 85, true, 2.56f, 23, 1200, 0, 0, 45, true, false, true, 430, 65, 320, 90, 11200, 7400, 42, 98},
     {"AORA300", 61, false, 1.83f, 25, 0, 240, 0, 12, false, true, false, 0, 190, 0, 1260, 980, 15400, 73, 96},
     {"AC180", 44, false, 0.53f, 22, 0, 0, 0, 0, false, false, false, 0, 0, 0, 0, 0, 0, 20, 99},
-    {"AC500", 92, true, 4.80f, 24, 2400, 1200, 0, 0, true, false, false, 55, 40, 2400, 1200, 60000, 44000, 110, 94},
 };
 static int numUnits = 2;  // units currently "paired"
 static int cur = 0;
@@ -484,7 +483,7 @@ static bool evOurs(int unit, int which) {
 }
 // Compare the station's reported state with the last one and log what changed.
 static void eventsObserve(int i, const bluetti_live_t &L) {
-  static int8_t pConn[BLUETTI_MAX_UNITS] = {0, 0, 0, 0};
+  static int8_t pConn[BLUETTI_MAX_UNITS] = {0};
   static int8_t pAc[BLUETTI_MAX_UNITS], pDc[BLUETTI_MAX_UNITS], pLed[BLUETTI_MAX_UNITS];
   static const char *lm[4] = {"OFF", "COOL", "WARM", "SOS"};
   bool have = L.connected && L.model[0];  // first poll done, so the states are real
@@ -1662,6 +1661,7 @@ static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
 static int g_volume = 80;      // beep volume %
 // auto night-dim (time-based, 1-hour granularity)
 static int g_dimEnable = 0;    // 0 = off, 1 = on
+static int g_qcEnable = 0;     // Tab5 fast (quick) charge: 1 = on. N_CHG_QC_EN = PI4IOE5V6408(0x44) P5, active-low.
 static int g_dimBright = 25;   // brightness % during the dim window
 static int g_dimStart = 22;    // dim from this hour (0-23)
 static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
@@ -1685,6 +1685,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "dmbr", g_dimBright);
   nvs_set_i32(h, "dmst", g_dimStart);
   nvs_set_i32(h, "dmnd", g_dimEnd);
+  nvs_set_i32(h, "qcen", g_qcEnable);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -1699,6 +1700,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmbr", &v) == ESP_OK && v >= BRI_MIN && v <= 100) g_dimBright = v;
   if (nvs_get_i32(h, "dmst", &v) == ESP_OK && v >= 0 && v <= 23) g_dimStart = v;
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
+  if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   nvs_close(h);
 }
 // --- auto night-dim (time-based) ---
@@ -2398,6 +2400,18 @@ static void onSettingsTap3(lv_event_t *) {
   g_setTapT = now;
   if (++g_setTaps >= 3) { g_setTaps = 0; showSupport(); }
 }
+// Tab5 fast charge: N_CHG_QC_EN is on PI4IOE5V6408 (0x44) P5 and is active-low,
+// so "on" = drive P5 low. Uses the BSP per-pin setter, which touches only P5
+// (never the poweroff / wifi_power / usb_5v bits on the same expander).
+static void qc_apply() {
+  espp::M5StackTab5::get().set_io_expander_output(0x44, 5, g_qcEnable ? false : true);
+}
+static void onQuickCharge(lv_event_t *) {
+  g_qcEnable = !g_qcEnable;
+  qc_apply();
+  ui_settings_save();
+  showSettings();  // redraw to refresh the toggle label / colour
+}
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -2511,10 +2525,14 @@ static void showSettings() {
   lv_obj_align(srl, LV_ALIGN_TOP_MID, 0, 64);
   clk(srb, [](lv_event_t *) { showSiri(); }, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *back = panel(scr, 250, 600, 240, 72, 0x0C141B, C_PANEL_BD);
-  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(bl);
-  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+  // Tab5 FAST CHARGE toggle (replaces BACK; the sidebar nav still leaves this screen)
+  uint32_t qcol = g_qcEnable ? C_CYAN : C_GRAY;
+  lv_obj_t *qcb = panel(scr, 250, 600, 240, 72, 0x0C141B, qcol);
+  lv_obj_set_style_border_width(qcb, 2, 0);
+  lv_obj_t *qcl = lbl(qcb, g_qcEnable ? "FAST CHG ON" : "FAST CHG OFF",
+                      g_qcEnable ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(qcl);
+  clk(qcb, onQuickCharge, LV_EVENT_CLICKED, nullptr);
 
   // backup / restore buttons (SD) + status line
   uint32_t bcol = g_sdOk ? C_GREEN : C_GRAY, rcol = g_sdOk ? C_AMBER : C_GRAY;
@@ -4152,7 +4170,8 @@ extern "C" void app_main(void) {
     ESP_LOGI(TAG, "settings restored from SD backup");
 
   bluetti_stats_begin();  // energy statistics (NVS)
-  ui_settings_load();     // brightness + sleep timeout + volume + auto-dim
+  ui_settings_load();     // brightness + sleep timeout + volume + auto-dim + fast-charge
+  qc_apply();             // restore Tab5 fast-charge state (io expanders are already up)
   tab5.brightness((float)g_brightness);
   applyAutoDim(true);     // apply dim/normal level for the current time
   bluetti_sound_set_volume(g_volume);

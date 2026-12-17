@@ -10,7 +10,9 @@
 extern "C" {
 #endif
 
-#define BLUETTI_MAX_UNITS 8
+// Capped at 3: the Tab5's ESP32-C6 (esp-hosted factory fw) only holds ~3
+// concurrent BLE connections, so registration is limited to 3 slots to match.
+#define BLUETTI_MAX_UNITS 3
 
 typedef struct {
   bool present;        // a slot is scanning/connecting/connected here

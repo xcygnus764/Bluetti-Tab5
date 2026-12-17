@@ -1488,7 +1488,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   // while the CELL screen is open.
   int64_t pnow = esp_timer_get_time();
   int fidx = (int)(&lk - L);
-  bool cfgDue   = pnow - lk.cfg_us   > 30000000;  // CONFIG block at most every 30 s (rarely changes)
+  bool cfgDue   = pnow - lk.cfg_us   > 10000000;  // CONFIG block at most every 10 s
   bool cellsDue = (s_focus == fidx && s_focus_cells);  // per-cell data is used only on the CELL screen
   bool okCf = okA && !lk.layout_v1 && lk.encrypted && cfgDue && read_regs(lk, 2014, 10, cf);  // R2014-2023
   if (okCf) lk.cfg_us = pnow;

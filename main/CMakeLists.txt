@@ -4,6 +4,7 @@ idf_component_register(
         "bluetti_crypto.cpp"
         "bluetti_modbus.cpp"
         "bluetti_ble.cpp"
+        "bluetti_relay.cpp"
         "bluetti_light.cpp"
         "bluetti_stats.cpp"
         "bluetti_trend.cpp"
@@ -25,7 +26,7 @@ idf_component_register(
     # esp_http_server + mdns: web control page + Siri API at http://bluetti.local
     # qrcode: render the shortcut install QR on /shortcuts.
     # app_update + esp_https_ota + esp_http_client: OTA firmware update over Wi-Fi.
-    REQUIRES app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
+    REQUIRES usb espressif__usb_host_cdc_acm esp_pm app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
 )
 
 # ---- automatic firmware version (date+time of each build) ----

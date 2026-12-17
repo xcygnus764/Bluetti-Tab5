@@ -35,6 +35,10 @@
 
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
+#include "bluetti_relay.h"
+#include "relay_proto.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 
 #include "nvs.h"
 #include "esp_timer.h"
@@ -102,7 +106,8 @@ struct Cmd {
 
 // one BLUETTI connection
 struct Link {
-  bool in_use;
+  volatile bool in_use;
+  bool relay;           // carried by the CoreS3 sub unit; conn is then RELAY_CONN + slot
   uint16_t conn;
   ble_addr_t addr;
   uint16_t notify_h, write_h, cccd_h, svc_start, svc_end;
@@ -130,6 +135,7 @@ struct Link {
 };
 
 static Link L[BLUETTI_MAX_UNITS];
+static const uint16_t RELAY_CONN = 0x4000;  // above any real NimBLE connection handle
 static volatile int s_req21000[BLUETTI_MAX_UNITS] = {0};   // >0: write R21000=1 on the next polls
 static volatile int s_exp21000_wh[BLUETTI_MAX_UNITS];      // summed battery Wh from 21000; -1 = no answer, 0 = answered/no packs
 static volatile int s_exp21000_n[BLUETTI_MAX_UNITS];       // battery nodes counted
@@ -161,6 +167,7 @@ struct Nearby {
   int64_t seen;
   int8_t inUse;    // advert prefix bit15: -1 unknown, 0 free, 1 already connected elsewhere
   uint16_t devId;  // advert device_id (SN_TYPE product code), 0 = unknown
+  int64_t seenBy[2];  // last advert heard by [0] the Tab5, [1] the CoreS3 sub unit
 };
 #define NEARBY_MAX 12
 static Nearby nearby[NEARBY_MAX];
@@ -294,12 +301,14 @@ static int slot_of(const uint8_t *mac) {
   return -1;
 }
 static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi, int inUse,
-                          uint16_t devId) {
+                          uint16_t devId, int by) {
   int64_t now = esp_timer_get_time();
   for (int i = 0; i < nearby_n; i++) {
     if (memcmp(nearby[i].mac, mac, 6) == 0) {
-      nearby[i].rssi = rssi;
+      // the Tab5's own signal strength wins while it hears the unit itself
+      if (by == 0 || !nearby[i].seenBy[0] || now - nearby[i].seenBy[0] > 10000000) nearby[i].rssi = rssi;
       nearby[i].seen = now;
+      nearby[i].seenBy[by] = now;
       if (inUse >= 0) nearby[i].inUse = (int8_t)inUse;
       if (devId) nearby[i].devId = devId;
       if (name && name[0]) snprintf(nearby[i].name, sizeof(nearby[i].name), "%s", name);
@@ -312,6 +321,8 @@ static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, in
     x.type = type;
     x.rssi = rssi;
     x.seen = now;
+    x.seenBy[0] = x.seenBy[1] = 0;
+    x.seenBy[by] = now;
     x.inUse = (int8_t)inUse;
     x.devId = devId;
     x.name[0] = 0;
@@ -411,6 +422,10 @@ void bluetti_ble_set_led_mode(int idx, int mode) {
   xQueueSend(L[idx].cmd_q, &c, 0);
   if (s_wake) xSemaphoreGive(s_wake);
 }
+static void link_terminate(Link &lk) {
+  if (!lk.relay) ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
+  else bluetti_relay_send(relay::H_DISCONNECT, (uint8_t)(&lk - L), nullptr, 0);  // answered by R_DISCONNECTED
+}
 bool bluetti_ble_get_mac(int idx, char *buf, int n) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].in_use) {
     if (n > 0) buf[0] = 0;
@@ -423,7 +438,7 @@ bool bluetti_ble_get_mac(int idx, char *buf, int n) {
 void bluetti_ble_disconnect(int idx) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
   if (L[idx].in_use && L[idx].conn != BLE_HS_CONN_HANDLE_NONE)
-    ble_gap_terminate(L[idx].conn, BLE_ERR_REM_USER_CONN_TERM);
+    link_terminate(L[idx]);
 }
 
 // Called just before an OTA reboot. Stops scanning (so nothing reconnects) and
@@ -435,7 +450,7 @@ void bluetti_ble_prepare_reboot(void) {
   ble_gap_disc_cancel();
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
     if (L[i].in_use && L[i].conn != BLE_HS_CONN_HANDLE_NONE)
-      ble_gap_terminate(L[i].conn, BLE_ERR_REM_USER_CONN_TERM);
+      link_terminate(L[i]);
 }
 
 // ---- helpers ----
@@ -459,10 +474,11 @@ static Link *link_for_conn(uint16_t conn) {
     if (L[i].in_use && L[i].conn == conn) return &L[i];
   return nullptr;
 }
+static int64_t s_free_at[BLUETTI_MAX_UNITS];  // when the slot last lost its link (route fallback timer)
 static void free_link(Link &lk) {
-  lk.in_use = false;
   lk.conn = BLE_HS_CONN_HANDLE_NONE;
   lk.handshake_done = false;
+  s_free_at[&lk - L] = esp_timer_get_time();
   Frame junk;
   while (xQueueReceive(lk.resp_q, &junk, 0) == pdTRUE) {}
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
@@ -470,6 +486,73 @@ static void free_link(Link &lk) {
   lk.live.tempC = -100;
   xSemaphoreGive(lk.live_lock);
   lk.dirty = true;
+  lk.in_use = false;  // last: from here the other radio may take the slot
+}
+
+// ---- which radio carries a unit: the Tab5's own C6 or the CoreS3 sub unit ----
+static const int DIRECT_MAX = 3;                  // the C6 factory firmware holds 3 links
+static const int64_t ROUTE_WAIT_US = 10000000;    // AUTO: the preferred side gets this long first
+static uint8_t s_route[BLUETTI_MAX_UNITS];        // bt_route_t per slot
+static bool s_prefer_relay = false;
+static int64_t s_boot_us = 0;
+static int64_t s_heard[BLUETTI_MAX_UNITS][2];     // last advert per slot: [0] Tab5, [1] CoreS3
+static portMUX_TYPE s_claim_mux = portMUX_INITIALIZER_UNLOCKED;
+
+// Free room for one more link on that side, for slot i. Units fixed to a side
+// keep their place there even while they are not connected.
+static bool route_room(int i, bool relay) {
+  int cap = relay ? bluetti_relay_max_links() : DIRECT_MAX, used = 0;
+  int fixed = relay ? BT_ROUTE_CORES3 : BT_ROUTE_TAB5;
+  for (int k = 0; k < BLUETTI_MAX_UNITS; k++) {
+    if (k == i) continue;
+    if (L[k].in_use) used += L[k].relay == relay;
+    else if (slots[k].valid && s_route[k] == fixed && s_route[i] != fixed) used++;
+  }
+  return used < cap;
+}
+static bool route_allows(int i, bool relay, int64_t now) {
+  if (relay && !bluetti_relay_up()) return false;
+  if (s_route[i] == BT_ROUTE_TAB5) return !relay && route_room(i, false);
+  if (s_route[i] == BT_ROUTE_CORES3) return relay && route_room(i, true);
+  if (!route_room(i, relay)) return false;
+  if (relay == s_prefer_relay) return true;
+  // AUTO on the second choice: only when the first has no room or stays silent
+  if (s_prefer_relay && !bluetti_relay_up()) return now - s_boot_us > ROUTE_WAIT_US;
+  if (!route_room(i, s_prefer_relay)) return true;
+  int64_t t = s_heard[i][s_prefer_relay];
+  if (s_free_at[i] > t) t = s_free_at[i];
+  if (s_boot_us > t) t = s_boot_us;
+  return now - t > ROUTE_WAIT_US;
+}
+// Adverts come in on two tasks; only one of them may start a connection.
+static bool route_claim(int i, bool relay) {
+  portENTER_CRITICAL(&s_claim_mux);
+  bool ok = !L[i].in_use;
+  if (ok) {
+    L[i].relay = relay;
+    L[i].in_use = true;
+  }
+  portEXIT_CRITICAL(&s_claim_mux);
+  return ok;
+}
+static void load_routes(void) {
+  nvs_handle_t h;
+  if (nvs_open("btroute", NVS_READONLY, &h) != ESP_OK) return;
+  int32_t v = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    char k[8];
+    snprintf(k, sizeof(k), "r%d", i);
+    if (nvs_get_i32(h, k, &v) == ESP_OK && v >= 0 && v <= 2) s_route[i] = (uint8_t)v;
+  }
+  if (nvs_get_i32(h, "pref", &v) == ESP_OK) s_prefer_relay = v == 1;
+  nvs_close(h);
+}
+static void save_route(const char *k, int v) {
+  nvs_handle_t h;
+  if (nvs_open("btroute", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, k, v);
+  nvs_commit(h);
+  nvs_close(h);
 }
 // Models that use the old (V1) register layout, per bluetti-bt-lib's
 // BaseDeviceV1 list: model name at R10, SOC R43, powers R36-39, AC/DC R3007/3008.
@@ -494,9 +577,8 @@ static bool is_v1_layout(const char *name) {
 // Connect registered slot i to the advertising address (L[i] serves slot i).
 static int conn_gap_event(struct ble_gap_event *event, void *arg);
 static void maybe_scan(void);
-static void connect_slot(int i, const ble_addr_t *addr) {
+static void link_prepare(int i, const ble_addr_t *addr) {  // after route_claim()
   Link &lk = L[i];
-  lk.in_use = true;
   lk.addr = *addr;
   lk.conn = BLE_HS_CONN_HANDLE_NONE;
   lk.notify_h = lk.write_h = lk.cccd_h = lk.svc_start = lk.svc_end = 0;
@@ -518,6 +600,10 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   lk.live.tempC = -100;
   xSemaphoreGive(lk.live_lock);
   set_live(lk, false, true);
+}
+static void connect_slot(int i, const ble_addr_t *addr) {
+  Link &lk = L[i];
+  link_prepare(i, addr);
   s_connecting = true;
   ble_gap_disc_cancel();
   s_scanning = false;
@@ -535,7 +621,9 @@ static void connect_slot(int i, const ble_addr_t *addr) {
 }
 
 static int write_chr(Link &lk, const uint8_t *data, uint16_t len) {
-  if (lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.write_h) return BLE_HS_ENOTCONN;
+  if (lk.conn == BLE_HS_CONN_HANDLE_NONE) return BLE_HS_ENOTCONN;
+  if (lk.relay) return bluetti_relay_send(relay::H_WRITE, (uint8_t)(&lk - L), data, len) ? 0 : BLE_HS_ENOTCONN;
+  if (!lk.write_h) return BLE_HS_ENOTCONN;
   return ble_gattc_write_no_rsp_flat(lk.conn, lk.write_h, data, len);
 }
 
@@ -903,7 +991,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
     }
     case BluettiCrypto::Result::Error:
       ESP_LOGW(T, "[conn %u] handshake/decrypt error", lk.conn);
-      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
+      link_terminate(lk);
       break;
     default:
       break;
@@ -1107,7 +1195,7 @@ static void poll_one_v1(Link &lk) {
     if (lk.encrypted && lk.handshake_done && ++lk.fail_count >= 5) {
       ESP_LOGW(T, "[conn %u] %d poll fails — forcing reconnect", lk.conn, lk.fail_count);
       lk.fail_count = 0;
-      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
+      link_terminate(lk);
     }
     return;
   }
@@ -1394,7 +1482,7 @@ static bool pw_gate(Link &lk) {
     lk.pw_miss = 0;
     // Silent on R7 but answering normal reads = a model without these registers.
     if (!read_regs(lk, lk.layout_v1 ? 10 : 100, 1, p)) {
-      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);  // stale session: reconnect
+      link_terminate(lk);  // stale session: reconnect
       return true;
     }
     st = -1;
@@ -1518,7 +1606,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     if (lk.handshake_done && ++lk.fail_count >= 5) {
       ESP_LOGW(T, "[conn %u] %d poll fails — forcing reconnect", lk.conn, lk.fail_count);
       lk.fail_count = 0;
-      ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
+      link_terminate(lk);
     }
     return;
   }
@@ -2005,14 +2093,131 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
 
   const uint8_t *mac = event->disc.addr.val;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);
-  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi, inUse, devId);
+  nearby_update(mac, event->disc.addr.type, name, event->disc.rssi, inUse, devId, 0);
   int si = slot_of(mac);
   xSemaphoreGive(s_reg_lock);
+  int64_t now = esp_timer_get_time();
+  if (si >= 0) s_heard[si][0] = now;
 
   // only registered slots connect; skip if already connected/connecting
-  if (si >= 0 && !L[si].in_use && !s_connecting && !s_shutdown)
+  if (si >= 0 && !L[si].in_use && !s_connecting && !s_shutdown && route_allows(si, false, now) &&
+      route_claim(si, false))
     connect_slot(si, &event->disc.addr);
   return 0;
+}
+
+// ---- units behind the CoreS3 sub unit (called from the relay task) ----
+static int s_rconn = -1;         // slot the CoreS3 is connecting right now
+static int64_t s_rconn_at = 0;
+static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) {
+  int64_t now = esp_timer_get_time();
+  if (s_rconn >= 0 && now - s_rconn_at > 30000000) {  // no answer: give up on it
+    int i = s_rconn;
+    s_rconn = -1;
+    bluetti_relay_send(relay::H_DISCONNECT, (uint8_t)i, nullptr, 0);
+    if (L[i].in_use && L[i].relay && L[i].conn == BLE_HS_CONN_HANDLE_NONE) free_link(L[i]);
+  }
+  if (type == relay::R_ADV) {
+    if (len < 11) return;
+    char name[24] = {0};
+    size_t nl = len - 11 < sizeof(name) - 1 ? len - 11 : sizeof(name) - 1;
+    memcpy(name, d + 11, nl);
+    xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+    nearby_update(d, d[6], name, (int8_t)d[7], (int8_t)d[8], (uint16_t)(d[9] | (d[10] << 8)), 1);
+    int si = slot_of(d);
+    xSemaphoreGive(s_reg_lock);
+    if (si < 0) return;
+    s_heard[si][1] = now;
+    if (L[si].in_use || s_rconn >= 0 || s_shutdown || !route_allows(si, true, now) || !route_claim(si, true)) return;
+    ble_addr_t a;
+    a.type = d[6];
+    memcpy(a.val, d, 6);
+    link_prepare(si, &a);
+    conn_log("==== connect via CoreS3: slot %d [%s]", si, slots[si].name);
+    s_rconn = si;
+    s_rconn_at = now;
+    if (!bluetti_relay_send(relay::H_CONNECT, (uint8_t)si, d, 7)) {
+      s_rconn = -1;
+      free_link(L[si]);
+    }
+    return;
+  }
+  if (ch >= BLUETTI_MAX_UNITS) return;
+  Link &lk = L[ch];
+  bool mine = lk.in_use && lk.relay;
+  switch (type) {
+    case relay::R_CONNECTED:
+      if (s_rconn == ch) s_rconn = -1;
+      if (len < 8) return;
+      if (!mine || lk.conn != BLE_HS_CONN_HANDLE_NONE || memcmp(lk.addr.val, d, 6) != 0) {  // forgotten meanwhile
+        bluetti_relay_send(relay::H_DISCONNECT, ch, nullptr, 0);
+        return;
+      }
+      conn_log("CoreS3: connected, MTU=%u — waiting for crypto challenge", (unsigned)(d[6] | (d[7] << 8)));
+      lk.sub_us = now;
+      lk.conn = RELAY_CONN + ch;
+      set_live(lk, false, true);
+      break;
+    case relay::R_CONNECT_FAIL:
+    case relay::R_DISCONNECTED:
+      if (s_rconn == ch) s_rconn = -1;
+      conn_log("CoreS3: slot %d %s (reason=%d)", ch, type == relay::R_DISCONNECTED ? "disconnected" : "connect failed",
+               len ? d[0] : 0);
+      if (mine) free_link(lk);
+      break;
+    case relay::R_NOTIFY1:
+      if (mine && lk.conn != BLE_HS_CONN_HANDLE_NONE) handle_notify(lk, d, (uint16_t)len);
+      break;
+    case relay::R_NOTIFY3:
+      if (mine && lk.conn != BLE_HS_CONN_HANDLE_NONE) handle_notify_ff03(lk, d, (uint16_t)len);
+      break;
+    default:
+      break;
+  }
+}
+static void relay_state(bool up) {
+  s_rconn = -1;
+  conn_log("CoreS3 sub unit %s", up ? "ready" : "gone");
+  if (!up)
+    for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+      if (L[i].in_use && L[i].relay) free_link(L[i]);
+}
+
+bt_route_t bluetti_ble_slot_route(int slot) {
+  return slot >= 0 && slot < BLUETTI_MAX_UNITS ? (bt_route_t)s_route[slot] : BT_ROUTE_AUTO;
+}
+void bluetti_ble_slot_set_route(int slot, bt_route_t r) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS) return;
+  char k[8];
+  snprintf(k, sizeof(k), "r%d", slot);
+  s_route[slot] = (uint8_t)r;
+  save_route(k, r);
+  if (L[slot].in_use && r != BT_ROUTE_AUTO && L[slot].relay != (r == BT_ROUTE_CORES3)) bluetti_ble_disconnect(slot);
+}
+bool bluetti_ble_prefer_relay(void) { return s_prefer_relay; }
+void bluetti_ble_set_prefer_relay(bool on) {
+  s_prefer_relay = on;
+  save_route("pref", on ? 1 : 0);
+}
+int bluetti_ble_slot_via(int slot) {
+  if (slot < 0 || slot >= BLUETTI_MAX_UNITS || !L[slot].in_use) return 0;
+  return L[slot].relay ? 2 : 1;
+}
+int bluetti_ble_relay_links(void) {
+  int n = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) n += L[i].in_use && L[i].relay;
+  return n;
+}
+int bluetti_ble_nearby_via(int i) {
+  int v = 0;
+  if (!s_reg_lock) return 0;
+  int64_t now = esp_timer_get_time();
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  if (i >= 0 && i < nearby_n)
+    for (int k = 0; k < 2; k++)
+      if (nearby[i].seenBy[k] && now - nearby[i].seenBy[k] < 15000000) v |= 1 << k;
+  xSemaphoreGive(s_reg_lock);
+  return v;
 }
 
 static void on_sync(void) {
@@ -2058,8 +2263,9 @@ int bluetti_ble_register_nearby(int i) {
   int ex = slot_of(nearby[i].mac);
   if (ex >= 0) { xSemaphoreGive(s_reg_lock); return ex; }
   int s = -1;
-  for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
-    if (!slots[k].valid) { s = k; break; }
+  if (bluetti_ble_unit_count() < DIRECT_MAX + bluetti_relay_max_links())  // no sub unit: 3 units
+    for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
+      if (!slots[k].valid) { s = k; break; }
   if (s < 0) { xSemaphoreGive(s_reg_lock); return -1; }
   lock_save(s, true);  // before the slot becomes valid: ask for the password, if it has one
   slots[s].valid = true;
@@ -2085,8 +2291,9 @@ void bluetti_ble_unregister(int slot) {
   save_slots();
   lock_save(slot, false);
   xSemaphoreGive(s_reg_lock);
+  bluetti_ble_slot_set_route(slot, BT_ROUTE_AUTO);
   if (L[slot].in_use && L[slot].conn != BLE_HS_CONN_HANDLE_NONE)
-    ble_gap_terminate(L[slot].conn, BLE_ERR_REM_USER_CONN_TERM);
+    link_terminate(L[slot]);
   else if (L[slot].in_use)
     free_link(L[slot]);
 }
@@ -2157,7 +2364,9 @@ void bluetti_ble_start(void) {
     L[i].crypto = new BluettiCrypto();
     L[i].crypto_lock = xSemaphoreCreateMutex();
     L[i].live_lock = xSemaphoreCreateMutex();
-    L[i].resp_q = xQueueCreate(8, sizeof(Frame));
+    // the P4's internal RAM is tight: reply queues live in PSRAM
+    L[i].resp_q = xQueueCreateWithCaps(8, sizeof(Frame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!L[i].resp_q) L[i].resp_q = xQueueCreate(8, sizeof(Frame));
     L[i].cmd_q = xQueueCreate(8, sizeof(Cmd));
     memset(&L[i].live, 0, sizeof(L[i].live));
     L[i].live.tempC = -100;
@@ -2168,6 +2377,8 @@ void bluetti_ble_start(void) {
   s_flog_q = xQueueCreate(16, sizeof(Frame));
   load_slots();  // registered stations from flash
   load_locks();
+  load_routes();
+  s_boot_us = esp_timer_get_time();
   load_common();
   {
     int rc = 0;
@@ -2186,5 +2397,6 @@ void bluetti_ble_start(void) {
   // priority 1 == the LVGL/UI task: polling never preempts the UI, so touch and
   // screen transitions stay responsive while BLE runs in the background.
   xTaskCreate(poll_task, "bluetti_poll", 6144, nullptr, 1, nullptr);
+  bluetti_relay_start(relay_frame, relay_state);  // CoreS3 sub unit on USB-A, if there is one
   ESP_LOGI(T, "BLE client started (max %d units)", BLUETTI_MAX_UNITS);
 }

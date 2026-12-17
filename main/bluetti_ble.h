@@ -10,9 +10,9 @@
 extern "C" {
 #endif
 
-// Capped at 3: the Tab5's ESP32-C6 (esp-hosted factory fw) only holds ~3
-// concurrent BLE connections, so registration is limited to 3 slots to match.
-#define BLUETTI_MAX_UNITS 3
+// The Tab5's own ESP32-C6 (esp-hosted factory fw) holds 3 BLE connections. A
+// CoreS3 sub unit on the USB-A jack adds 5 more; without it registration stops at 3.
+#define BLUETTI_MAX_UNITS 8
 
 typedef struct {
   bool present;        // a slot is scanning/connecting/connected here
@@ -97,6 +97,15 @@ void bluetti_ble_prepare_reboot(void);  // drop BLE sessions cleanly before an O
 int bluetti_ble_nearby_count(void);
 bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, int *rssi, bool *registered,
                             int *inUse);  // *inUse: -1 unknown, 0 free, 1 already connected elsewhere
+int bluetti_ble_nearby_via(int i);  // who hears it now: bit0 Tab5, bit1 CoreS3 sub unit
+// ---- which radio carries a unit ----
+typedef enum { BT_ROUTE_AUTO = 0, BT_ROUTE_TAB5, BT_ROUTE_CORES3 } bt_route_t;
+bt_route_t bluetti_ble_slot_route(int slot);
+void bluetti_ble_slot_set_route(int slot, bt_route_t r);  // reconnects if it is on the other side
+bool bluetti_ble_prefer_relay(void);           // AUTO units: CoreS3 first instead of Tab5 first
+void bluetti_ble_set_prefer_relay(bool on);    // takes effect when a unit next connects
+int bluetti_ble_slot_via(int slot);            // 0 no link, 1 Tab5, 2 CoreS3
+int bluetti_ble_relay_links(void);             // links carried by the CoreS3 now
 int bluetti_ble_register_nearby(int i);  // -> slot index, or -1 if none free
 // ---- Bluetooth password (R7-R9, up to 6 characters) ----
 // A newly registered unit that has a password stays locked (no values, no

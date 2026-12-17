@@ -16,3 +16,5 @@ dependencies:
   # QR code: render the Siri shortcut install link on /shortcuts (on-device,
   # no external service needed).
   espressif/qrcode: "^0.1"
+  # USB host serial driver: the CoreS3 sub unit on the USB-A jack.
+  espressif/usb_host_cdc_acm: "^2.0"

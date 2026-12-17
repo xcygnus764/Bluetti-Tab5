@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "bluetti_ble.h"
+#include "bluetti_relay.h"
 #include "bluetti_crypto.h"
 #include "bluetti_light.h"
 #include "bluetti_modbus.h"
@@ -1003,15 +1004,18 @@ static void statusBar(lv_obj_t *scr) {
     bluetti_ble_get_live(i, &L);
     if (L.connected) connected++;
   }
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+  int dots = bluetti_ble_unit_count();  // one per registered unit, at least the usual 3
+  if (dots < 3) dots = 3;
+  const int dsz = dots > 4 ? 12 : 18, dgap = dots > 4 ? 16 : 26;
+  for (int i = 0; i < dots; i++) {
     bool on = i < connected;
-    lv_obj_t *d = panel(status, 0, 0, 18, 18, on ? C_GREEN : 0x24414F, on ? C_GREEN : 0x24414F);
-    lv_obj_set_style_radius(d, 9, 0);
+    lv_obj_t *d = panel(status, 0, 0, dsz, dsz, on ? C_GREEN : 0x24414F, on ? C_GREEN : 0x24414F);
+    lv_obj_set_style_radius(d, dsz / 2, 0);
     lv_obj_set_style_border_width(d, 0, 0);
-    lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -24 - (BLUETTI_MAX_UNITS - 1 - i) * 26, 18);
+    lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -24 - (dots - 1 - i) * dgap, 27 - dsz / 2);
   }
   lv_obj_t *bl = lbl(status, "BLE", connected > 0 ? C_LIGHT : C_DIM, &lv_font_montserrat_28, 0, 12);
-  lv_obj_align(bl, LV_ALIGN_TOP_RIGHT, -24 - BLUETTI_MAX_UNITS * 26 - 10, 12);
+  lv_obj_align(bl, LV_ALIGN_TOP_RIGHT, -24 - dots * dgap - 10, 12);
 }
 
 // left sidebar with station button (tap=cycle, long=overview) + nav
@@ -1529,6 +1533,10 @@ static void showOverview() {
     char t[64];
     snprintf(t, sizeof(t), "Unit %d  %.23s", i + 1, connected ? u.model : "...");
     lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
+    if (int via = bluetti_ble_slot_via(i)) {  // which radio carries it
+      lv_obj_t *vl = lbl(c, via == 2 ? "S3" : "T5", via == 2 ? C_SKY : C_DIM, &lv_font_montserrat_14, 0, 0);
+      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -24, 28);
+    }
     char soc[16];
     snprintf(soc, sizeof(soc), "%d%%", u.soc);
     uint32_t sc = u.charging ? C_GREEN : (u.soc <= 15 ? C_AMBER : C_LIGHT);
@@ -3213,6 +3221,10 @@ static void onDevScroll(lv_event_t *e) {
   lv_obj_t *box = (lv_obj_t *)lv_event_get_user_data(e);
   if (box) g_devScrollY = lv_obj_get_scroll_y(box);
 }
+static void onPreferRelay(lv_event_t *) {  // AUTO units: which side is tried first
+  bluetti_ble_set_prefer_relay(!bluetti_ble_prefer_relay());
+  showDevice();
+}
 static void onDeviceRefresh(lv_event_t *) { g_devScrollY = 0; showDevice(); }
 
 static void showDevice() {
@@ -3239,8 +3251,11 @@ static void showDevice() {
   lv_obj_set_scroll_dir(reg, LV_DIR_VER);
   lv_obj_set_scrollbar_mode(reg, LV_SCROLLBAR_MODE_AUTO);
   lv_obj_add_event_cb(reg, onDevScroll, LV_EVENT_SCROLL, reg);  // track the scroll position
+  int shownReg = 0;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    int y = i * 171;   // 3-unit cap: spread the three cards down the full column
+    // slots 4-8 exist only with the CoreS3 sub unit (or while still registered)
+    if (i >= 3 && !bluetti_relay_up() && !bluetti_ble_slot_valid(i)) continue;
+    int y = shownReg++ * 171;
     lv_obj_t *p = panel(reg, 0, y, 480, 158, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(p, i == cur ? 2 : 1, 0);
     char hdr[16];
@@ -3260,6 +3275,10 @@ static void showDevice() {
       char s[24];
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
       lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 290, 96);
+    }
+    if (int via = bluetti_ble_slot_via(i)) {
+      lv_obj_t *vl = lbl(p, via == 2 ? "via CoreS3" : "via Tab5", via == 2 ? C_SKY : C_DIM, &lv_font_montserrat_14, 0, 0);
+      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -16, 12);
     }
     lv_obj_t *gear = lbl(p, "SETTINGS >", C_SKY, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -14);
@@ -3289,8 +3308,9 @@ static void showDevice() {
     lv_obj_set_style_border_width(p, reg ? 1 : 2, 0);
     lbl(p, name, reg ? C_DIM : C_LIGHT, &lv_font_montserrat_28, 18, 10);
     lbl(p, mac, C_DIM, &lv_font_montserrat_14, 18, 52);
-    char rs[12];
-    snprintf(rs, sizeof(rs), "%d dBm", rssi);
+    char rs[24];
+    static const char *const by[4] = {"", "T5  ", "S3  ", "T5+S3  "};  // who hears it
+    snprintf(rs, sizeof(rs), "%s%d dBm", bluetti_relay_up() ? by[bluetti_ble_nearby_via(i) & 3] : "", rssi);
     lv_obj_t *rl = lbl(p, rs, C_DIM, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(rl, LV_ALIGN_BOTTOM_RIGHT, -18, -12);
     if (reg) {
@@ -3310,9 +3330,29 @@ static void showDevice() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+
+  // CoreS3 sub unit (USB-A): state, and which side AUTO units use first
+  {
+    bool up = bluetti_relay_up();
+    lv_obj_t *rb = panel(scr, 470, 668, 770, 50, 0x0C141B, up ? C_GREEN : C_PANEL_BD);
+    char t[80];
+    if (up) snprintf(t, sizeof(t), "CORES3 %d/%d", bluetti_ble_relay_links(), bluetti_relay_max_links());
+    else snprintf(t, sizeof(t), "%s", bluetti_relay_mismatch() ? "CORES3: UPDATE IT" : "CORES3: NONE");
+    lv_obj_t *sl = lbl(rb, t, up ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(sl, LV_ALIGN_LEFT_MID, 18, 0);
+    lv_obj_t *pl = lbl(rb, bluetti_ble_prefer_relay() ? "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
+                       &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(pl, LV_ALIGN_RIGHT_MID, -18, 0);
+    clk(rb, onPreferRelay, LV_EVENT_CLICKED, nullptr);
+  }
 }
 
 // ---- per-slot settings: capacity, standby power, relink, forget ----
+static void onRoute(lv_event_t *) {  // AUTO -> TAB5 -> CORES3
+  bt_route_t v = bluetti_ble_slot_route(g_slotEdit);
+  bluetti_ble_slot_set_route(g_slotEdit, v == BT_ROUTE_AUTO ? BT_ROUTE_TAB5 : v == BT_ROUTE_TAB5 ? BT_ROUTE_CORES3 : BT_ROUTE_AUTO);
+  showSlot();
+}
 static void onReconnect(lv_event_t *) {
   bluetti_ble_disconnect(g_slotEdit);
   showSlot();
@@ -3752,6 +3792,15 @@ static void showSlot() {
       lv_obj_center(lbl(pb, "PACKS  >", C_GREEN, &lv_font_montserrat_28, 0, 0));
       clk(pb, onPacksOpen, LV_EVENT_CLICKED, nullptr);
     }
+  }
+  if (bluetti_relay_up() || bluetti_ble_slot_route(g_slotEdit) != BT_ROUTE_AUTO) {  // which radio carries this unit
+    static const char *const rn[3] = {"LINK: AUTO", "LINK: TAB5", "LINK: CORES3"};
+    int via = bluetti_ble_slot_via(g_slotEdit);
+    lv_obj_t *vb = panel(scr, 840, 402, 300, 56, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(vb, 2, 0);
+    lv_obj_center(lbl(vb, rn[bluetti_ble_slot_route(g_slotEdit)], C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(vb, onRoute, LV_EVENT_CLICKED, nullptr);
+    lbl(scr, via == 2 ? "now via CoreS3" : via == 1 ? "now via Tab5" : "not linked", C_DIM, &lv_font_montserrat_14, 840, 464);
   }
   stepperRow(scr, 250, 258, "AC STANDBY POWER", bluetti_ble_slot_sb_ac(g_slotEdit), "W", 1, onSbAcDelta);
   stepperRow(scr, 250, 386, "DC STANDBY POWER", bluetti_ble_slot_sb_dc(g_slotEdit), "W", 1, onSbDcDelta);
@@ -4288,11 +4337,11 @@ extern "C" void app_main(void) {
     g_uiDirty = false;
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
     if (g_liveSub) {
-      int sig = bluetti_ble_nearby_count();
+      unsigned sig = bluetti_ble_nearby_count() * 8 + (bluetti_relay_up() ? 1 : 0) + (bluetti_relay_mismatch() ? 2 : 0);
       for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
         bluetti_live_t L;
         bluetti_ble_get_live(i, &L);
-        sig = sig * 16 + (L.locked ? 8 : 0) + (L.present ? 4 : 0) + (L.connected ? 2 : 0) + (L.handshaking ? 1 : 0);
+        sig = sig * 31 + bluetti_ble_slot_via(i) * 16 + (L.locked ? 8 : 0) + (L.present ? 4 : 0) + (L.connected ? 2 : 0) + (L.handshaking ? 1 : 0);
       }
       // On the DEVICE screen also fold in each nearby name, so the list redraws
       // itself the moment a device's model resolves from the plain "BLUETTI"
@@ -4307,8 +4356,8 @@ extern "C" void app_main(void) {
             for (const char *p = name; *p; p++) sig = sig * 31 + (unsigned char)*p;
         }
       }
-      if (sig != g_subSig) {
-        g_subSig = sig;
+      if ((int)sig != g_subSig) {
+        g_subSig = (int)sig;
         g_liveSub();  // resetScreen re-arms g_liveSub inside
       }
     }

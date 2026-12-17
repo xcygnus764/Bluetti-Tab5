@@ -3337,7 +3337,7 @@ static void showDevice() {
     lv_obj_t *rb = panel(scr, 470, 668, 770, 50, 0x0C141B, up ? C_GREEN : C_PANEL_BD);
     char t[80];
     if (up) snprintf(t, sizeof(t), "CORES3 %d/%d", bluetti_ble_relay_links(), bluetti_relay_max_links());
-    else snprintf(t, sizeof(t), "%s", bluetti_relay_mismatch() ? "CORES3: UPDATE IT" : "CORES3: NONE");
+    else bluetti_relay_status(t, sizeof(t));
     lv_obj_t *sl = lbl(rb, t, up ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(sl, LV_ALIGN_LEFT_MID, 18, 0);
     lv_obj_t *pl = lbl(rb, bluetti_ble_prefer_relay() ? "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
@@ -4347,6 +4347,7 @@ extern "C" void app_main(void) {
       // itself the moment a device's model resolves from the plain "BLUETTI"
       // advert to its real name (the model id arrives in a later advert).
       if (g_liveSub == showDevice) {
+        if (!bluetti_relay_up()) sig = sig * 31 + bluetti_relay_status(nullptr, 0);
         int nn = bluetti_ble_nearby_count();
         for (int k = 0; k < nn && k < 6; k++) {
           char mac[24], name[24];

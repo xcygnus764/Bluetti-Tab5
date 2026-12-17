@@ -13,4 +13,5 @@ void bluetti_relay_start(relay_frame_cb on_frame, relay_state_cb on_state);
 bool bluetti_relay_up(void);         // sub unit answered and is usable
 bool bluetti_relay_mismatch(void);   // it answered, but with another protocol version
 int bluetti_relay_max_links(void);   // 0 while not up
+int bluetti_relay_status(char *buf, int n);  // why it is not up (text; buf may be NULL)
 bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);

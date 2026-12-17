@@ -35,6 +35,13 @@
 #include "esp_heap_caps.h"  // heap diagnostics (reboot-on-AC-off investigation)
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_pm.h"  // raise the DFS idle floor so the first touch after idle isn't slow
+
+// DFS idle floor (MHz). The CPU still peaks at 360 under load; this is only how
+// low it drops when idle. 40 = max power saving but the first touch after a long
+// idle lags; 360 = always full speed (no saving). P4 accepts only certain steps,
+// so the boot log prints whether this value took (160 is a good middle try).
+#define CPU_MIN_MHZ 360
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -421,6 +428,12 @@ static void hmText(float h, char *b, size_t n) {  // 6.33 -> "6:20", 41.5 -> "1d
 // Called from the httpd task; these only touch plain globals, never LVGL.
 static volatile bool g_uiDirty = false;  // request a dashboard rebuild from the UI loop
 static volatile long g_pendingEpoch = 0;  // clock to apply (UTC epoch) from the UI loop
+// After an AC/DC tap, hold the optimistic button state until this time so a fast
+// read-back (focus polling is now ~0.6s) doesn't flip the button back before the
+// station has actually switched (it takes ~1-2s). Released early once the station
+// agrees, or when the grace expires (so a failed command still shows reality).
+static int64_t g_acHold[BLUETTI_MAX_UNITS] = {0};
+static int64_t g_dcHold[BLUETTI_MAX_UNITS] = {0};
 static bool g_webStarted = false;         // web / Siri server started once Wi-Fi is up
 // ---- heap diagnostics (reboot-on-AC-off investigation) ----
 // Internal RAM is the tight pool on the P4 (BLE x2 + LVGL + esp-hosted). If a
@@ -563,8 +576,13 @@ static bool applyLive() {
     u.acOutW = L.acOut;
     u.dcInW = L.dcIn;
     u.dcOutW = L.dcOut;
-    u.acOn = L.acOn;
-    u.dcOn = L.dcOn;
+    // Keep the optimistic AC/DC state during the post-tap grace window, unless the
+    // station already agrees — so the button doesn't blink while it switches.
+    int64_t nowh = esp_timer_get_time();
+    if (g_acHold[i] && nowh < g_acHold[i] && L.acOn != u.acOn) { /* hold optimistic */ }
+    else { g_acHold[i] = 0; u.acOn = L.acOn; }
+    if (g_dcHold[i] && nowh < g_dcHold[i] && L.dcOn != u.dcOn) { /* hold optimistic */ }
+    else { g_dcHold[i] = 0; u.dcOn = L.dcOn; }
     u.ledOn = L.ledOn;
     u.ledMode = L.ledMode;
     u.packV = L.packV;
@@ -695,6 +713,7 @@ static void onAC(lv_event_t *) {
   units[cur].acOn = nv;
   if (live) {
     bluetti_ble_set_output(cur, 0, nv);
+    g_acHold[cur] = esp_timer_get_time() + 3000000;  // hold optimistic ~3s
     ui_event_output(cur, 0, nv, "screen");
     bluetti_sound_ac();
   } else {
@@ -708,6 +727,7 @@ static void onDC(lv_event_t *) {
   units[cur].dcOn = nv;
   if (live) {
     bluetti_ble_set_output(cur, 1, nv);
+    g_dcHold[cur] = esp_timer_get_time() + 3000000;
     ui_event_output(cur, 1, nv, "screen");
     bluetti_sound_dc();
   } else {
@@ -737,6 +757,7 @@ static void onAcUnit(lv_event_t *e) {
   units[i].acOn = nv;
   if (live) {
     bluetti_ble_set_output(i, 0, nv);
+    g_acHold[i] = esp_timer_get_time() + 3000000;
     ui_event_output(i, 0, nv, "screen");
     bluetti_sound_ac();
   } else {
@@ -751,6 +772,7 @@ static void onDcUnit(lv_event_t *e) {
   units[i].dcOn = nv;
   if (live) {
     bluetti_ble_set_output(i, 1, nv);
+    g_dcHold[i] = esp_timer_get_time() + 3000000;
     ui_event_output(i, 1, nv, "screen");
     bluetti_sound_dc();
   } else {
@@ -3867,6 +3889,25 @@ static void sdLogTick() {
 
 extern "C" void app_main(void) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
+
+  // Keep the idle CPU clock from dropping to ~40 MHz (which made the first touch
+  // after a long idle lag). Overrides the auto DFS floor. The requested vs actual
+  // min and the result are recorded in boot.txt (viewable at bluetti.local) so no
+  // serial cable is needed; if P4 rejects CPU_MIN_MHZ, try 40, 240 or 360.
+  char pmInfo[48] = "";
+  {
+    esp_pm_config_t pm = {};
+    pm.max_freq_mhz = 360;
+    pm.min_freq_mhz = CPU_MIN_MHZ;
+    pm.light_sleep_enable = false;
+    esp_err_t pmerr = esp_pm_configure(&pm);
+    esp_pm_config_t got = {};
+    esp_pm_get_configuration(&got);
+    snprintf(pmInfo, sizeof pmInfo, " cpumin=%d->%d(%s)", CPU_MIN_MHZ, got.min_freq_mhz,
+             pmerr == ESP_OK ? "ok" : esp_err_to_name(pmerr));
+    ESP_LOGI(TAG, "pm:%s max=360", pmInfo);
+  }
+
   modbusSelfTest();
   cryptoSelfTest();
 
@@ -3946,8 +3987,8 @@ extern "C" void app_main(void) {
       char bts[24] = "no clock";
       if (nowTm(&bt)) strftime(bts, sizeof(bts), "%Y-%m-%d %H:%M:%S", &bt);
       unsigned fk, mk; heapInfo(fk, mk);
-      fprintf(tf, "boot %s reason=%s code=%d heap_free=%uK max=%uK ver=%s slot=%s%s\n", bts, rr, rrNum, fk, mk,
-              bluetti_ota_version(), bluetti_ota_slot(), bluetti_ota_rolled_back() ? " UPDATE-ROLLED-BACK" : "");
+      fprintf(tf, "boot %s reason=%s code=%d heap_free=%uK max=%uK ver=%s slot=%s%s%s\n", bts, rr, rrNum, fk, mk,
+              bluetti_ota_version(), bluetti_ota_slot(), bluetti_ota_rolled_back() ? " UPDATE-ROLLED-BACK" : "", pmInfo);
       fclose(tf);
       ESP_LOGI(TAG, "SD write test OK (/sdcard/boot.txt)");
     } else {

@@ -103,6 +103,12 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 
 使っていただくだけでも大歓迎です。開発の継続の励みになります。
 
+### サポートチャット（LINE オープンチャット）
+
+質問・不具合報告・情報交換は、LINE オープンチャット「**のんちゃんの Display Plus**」へどうぞ。下の QR を LINE の QR リーダーで読み取って参加できます。
+
+<img src="docs/line_openchat_qr.png" width="240" alt="LINE オープンチャット のんちゃんの Display Plus">
+
 ## クレジット
 
 - 通信と暗号化の処理は [nicpottier/bluetti-esp32-controller](https://github.com/nicpottier/bluetti-esp32-controller)（MIT License）を移植した CoreS3 版からの移植です。

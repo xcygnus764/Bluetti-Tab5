@@ -283,10 +283,11 @@ void bluetti_relay_start(relay_frame_cb on_frame, relay_state_cb on_state) {
     ESP_LOGE(T, "cdc_acm_host_install failed: %s", esp_err_to_name(e));
     return;
   }
-  s_rx = xStreamBufferCreateWithCaps(4096, 1, caps);
+  s_rx = xStreamBufferCreateWithCaps(16384, 1, caps);
   s_tx_lock = xSemaphoreCreateMutex();
   s_fl_done = xSemaphoreCreateBinary();
-  // Runs the key exchange of units behind the CoreS3, hence the stack.
+  // Runs the key exchange of units behind the CoreS3, hence the stack. Same low
+  // priority as the poll task: it must never hold up the touch screen (2).
   s_host_ok = s_rx && s_tx_lock;
-  if (s_host_ok) xTaskCreateWithCaps(relay_task, "relay", 8192, nullptr, 4, nullptr, caps);
+  if (s_host_ok) xTaskCreateWithCaps(relay_task, "relay", 8192, nullptr, 1, nullptr, caps);
 }

@@ -814,6 +814,12 @@ static bool uiBusy() {
   return false;
 }
 
+// A finger always slides a little. LVGL's default takes 10 px (under 1 mm here)
+// for a scroll and drops the tap on everything inside a scrollable area.
+static void touchTune() {
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) lv_indev_set_scroll_limit(in, 30);
+}
+
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
 static lv_obj_t *resetScreen() {
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
@@ -1525,8 +1531,30 @@ static void showCell() {
 }
 static void onCellOpen(lv_event_t *) { showCell(); }
 
+// Changes when something shown on ALL UNITS (status bar clock included) changes.
+static uint32_t g_ovSig = 0;
+static uint32_t overviewSig() {
+  uint32_t h = 2166136261u;
+  auto add = [&](int v) { h = (h ^ (uint32_t)v) * 16777619u; };
+  struct tm t;
+  add(nowTm(&t) ? t.tm_hour * 60 + t.tm_min : -1);
+  add(bluetti_wifi_state() == BW_CONNECTED);
+  add(cur);
+  add(roomForUnit());
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    const Unit &u = units[i];
+    add(bluetti_ble_slot_valid(i) * 8 + liveUnit(i) * 4 + bluetti_ble_slot_via(i));
+    add(u.soc);
+    add(u.charging * 4 + u.acOn * 2 + u.dcOn);
+    add(u.acInW + u.dcInW);
+    add(u.acOutW + u.dcOutW);
+    for (const char *p = u.model; *p; p++) add(*p);
+  }
+  return h;
+}
 static void showOverview() {
   g_screen = 1;
+  g_ovSig = overviewSig();
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
@@ -4394,6 +4422,7 @@ extern "C" void app_main(void) {
   if (!tab5.initialize_touch()) {
     ESP_LOGW(TAG, "touch init failed (continuing without touch)");
   }
+  touchTune();
 
   ESP_LOGI(TAG, "display %ux%u (landscape)", (unsigned)lv_display_get_horizontal_resolution(disp),
            (unsigned)lv_display_get_vertical_resolution(disp));
@@ -4532,12 +4561,23 @@ extern "C" void app_main(void) {
     // station's ~1s updates); overview/sub-screens clear it for fair rotation
     bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) ? cur : -1, g_screen == 3);
     bool moved = applyLive();
-    if ((moved || g_uiDirty) && g_screen == 0 && dashChanged()) showDashboard();
-    static bool ovStale = false;  // live data moved while the finger was busy
-    if (moved) ovStale = true;
-    if (ovStale && g_screen == 1 && !uiBusy()) { ovStale = false; showOverview(); }  // refresh the overview live
-    if (moved && g_screen == 3) showCell();      // refresh the CELL screen live
+    // Rebuilding a screen under a finger loses the tap, and no touch is read while
+    // it is drawn: wait for the finger, and draw only what really changed.
+    static bool stale = false;
+    if (moved || g_uiDirty) stale = true;
     g_uiDirty = false;
+    if (stale && !uiBusy()) {
+      static uint32_t ovAt = 0;
+      if (g_screen != 1) {
+        stale = false;
+        if (g_screen == 0 && dashChanged()) showDashboard();
+        else if (g_screen == 3) showCell();
+      } else if (lv_tick_elaps(ovAt) >= 1000) {  // ALL UNITS: at most once a second
+        stale = false;
+        ovAt = lv_tick_get();
+        if (overviewSig() != g_ovSig) showOverview();
+      }
+    }
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
     if (g_liveSub) {
       unsigned sig = bluetti_ble_nearby_count() * 8 + (bluetti_relay_up() ? 1 : 0) + (bluetti_relay_mismatch() ? 2 : 0);

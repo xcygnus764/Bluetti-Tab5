@@ -664,7 +664,7 @@ static lv_obj_t *lbl(lv_obj_t *parent, const char *t, uint32_t color, const lv_f
 // Screen speed, shown on the FIRMWARE screen: from touching a button until its
 // screen starts to build (the finger has to lift first), then until it is drawn.
 static struct {
-  int64_t press, build;                // us; 0 = none pending
+  int64_t press, build, refr;          // us; 0 = none pending. refr = drawing started
   int wait, draw, waitMax, drawMax;    // ms
   int otherMax;                        // longest pass of the main loop outside LVGL
   int rebuilds;
@@ -674,10 +674,14 @@ static void perfBuild() {  // a screen is being rebuilt
   g_perf.rebuilds++;
   if (g_perf.press) g_perf.build = esp_timer_get_time();
 }
+static void perfStart(lv_event_t *) { g_perf.refr = esp_timer_get_time(); }
 static void perfDrawn(lv_event_t *) {  // LVGL finished drawing
   if (!g_perf.build) return;
   g_perf.wait = (int)((g_perf.build - g_perf.press) / 1000);
   g_perf.draw = (int)((esp_timer_get_time() - g_perf.build) / 1000);
+  ESP_LOGI(TAG, "speed: touch %d + build %d + draw %d ms, other max %d, CoreS3 %s", g_perf.wait,
+           (int)((g_perf.refr - g_perf.build) / 1000), (int)((esp_timer_get_time() - g_perf.refr) / 1000), g_perf.otherMax,
+           bluetti_relay_up() ? "on" : "off");
   g_perf.press = g_perf.build = 0;
   if (g_perf.wait < 3000 && g_perf.wait > g_perf.waitMax) g_perf.waitMax = g_perf.wait;
   if (g_perf.draw > g_perf.drawMax) g_perf.drawMax = g_perf.draw;
@@ -692,6 +696,17 @@ static void clk(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data)
   lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(o, cb, code, data);
   lv_obj_add_event_cb(o, onTapSound, LV_EVENT_PRESSED, nullptr);
+}
+// Menu and BACK buttons: change the screen at the touch itself, without waiting
+// for the finger to lift. What appears under the finger is not pressed.
+static void onFastHold(lv_event_t *) {
+  if (lv_indev_t *in = lv_indev_active()) lv_indev_wait_release(in);
+}
+static void clkFast(lv_obj_t *o, lv_event_cb_t cb, void *data) {
+  lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(o, onTapSound, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(o, onFastHold, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(o, cb, LV_EVENT_PRESSED, data);  // last: it deletes the button
 }
 // clkq: clickable + handler only, no tap (for buttons that play their own sound)
 static void clkq(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data) {
@@ -1125,7 +1140,7 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
       lv_obj_t *h = lbl(nv, "NEW FW", 0xF5B53A, &lv_font_montserrat_14, 0, 0);
       lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
-    clk(nv, onNav, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    clkFast(nv, onNav, (void *)(intptr_t)i);
     (void)on;
   }
 }
@@ -1370,7 +1385,7 @@ static void showCell() {
   lv_obj_t *back = panel(scr, 24, 70, 170, 56, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onCellBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onCellBack, nullptr);
   lbl(scr, "CELL", C_CYAN, &lv_font_montserrat_28, 214, 82);
   snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
   lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 310, 82);
@@ -1787,7 +1802,7 @@ static void showLight() {
   lv_obj_t *back = panel(scr, 250, 586, 200, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onBack, nullptr);
 }
 
 // ---- settings: brightness slider + screen-sleep timeout (persisted) ----
@@ -1990,7 +2005,7 @@ static void showClock() {
   lv_obj_t *back = panel(scr, 530, 468, 260, 70, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onClockBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onClockBack, nullptr);
 }
 
 // ---- Wi-Fi screen: scan, pick an AP, type the password, connect ----
@@ -2188,7 +2203,7 @@ static void showWifi() {
     lv_obj_t *bk = panel(scr, 250, 320, 220, 64, 0x0C141B, C_PANEL_BD);
     lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(bl);
-    clk(bk, onWifiBack, LV_EVENT_CLICKED, nullptr);
+    clkFast(bk, onWifiBack, nullptr);
     return;
   }
 
@@ -2206,7 +2221,7 @@ static void showWifi() {
   lv_obj_t *bk = panel(scr, 1130, 108, 120, 56, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(bk, "BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(bk, onWifiBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(bk, onWifiBack, nullptr);
 
   // left: scrollable AP list
   g_wifiListBox = panel(scr, 250, 166, 468, 200, 0x0A1119, C_PANEL_BD);
@@ -2438,7 +2453,7 @@ static void showUpdate() {
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onUpdBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onUpdBack, nullptr);
 
   // VERSIONS / DOWNGRADE - beta channel only, pick an older recent build
   if (wconn && !busy && st != OTA_DONE && strcmp(bluetti_ota_channel(), "beta") == 0) {
@@ -2535,7 +2550,7 @@ static void showVersions() {
 
   lv_obj_t *back = panel(scr, 250, 658, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-  clk(back, onVerBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onVerBack, nullptr);
 }
 // Tap the SETTINGS title 3x (within 1.5s) to reveal the support-chat QR.
 static uint32_t g_setTapT = 0;
@@ -2796,7 +2811,7 @@ static void showDim() {
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onDimBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onDimBack, nullptr);
 }
 
 // ---- statistics screen (today / month / year energy) ----
@@ -3474,7 +3489,7 @@ static void showSubFw() {
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-  clk(back, onSubFwBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onSubFwBack, nullptr);
 }
 
 static void showDevice() {
@@ -3595,7 +3610,7 @@ static void showDevice() {
   lv_obj_t *back = panel(scr, 250, 668, 200, 50, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onBack, nullptr);
 
   // CoreS3 sub unit (USB-A): state, and which side AUTO units use first
   {
@@ -3880,7 +3895,7 @@ static void showEco() {
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onEcoBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onEcoBack, nullptr);
 }
 // ---- CONFIG: V2 (AORA/Elite) charge settings for the edited slot ----
 // ---- CONFIG: V2 (AORA/Elite) charge settings for the edited slot ----
@@ -3986,7 +4001,7 @@ static void showConfig() {
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onCfgBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onCfgBack, nullptr);
 }
 
 static void showSlot() {
@@ -4130,7 +4145,7 @@ static void showSlot() {
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
-  clk(back, onSlotBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onSlotBack, nullptr);
 }
 
 
@@ -4241,7 +4256,7 @@ static void showPacks() {
 
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-  clk(back, onPacksBack, LV_EVENT_CLICKED, nullptr);
+  clkFast(back, onPacksBack, nullptr);
 }
 
 // 0-9 keypad for entering the rated capacity by hand
@@ -4292,7 +4307,7 @@ static void showCapPad() {
     else if (i == 10)
       clk(k, onCapDigit, LV_EVENT_CLICKED, (void *)(intptr_t)0);
     else
-      clk(k, onCapBack, LV_EVENT_CLICKED, nullptr);
+      clkFast(k, onCapBack, nullptr);
   }
   // CLR moved out of the keypad grid (the . key took its slot)
   lv_obj_t *cl = panel(scr, 720, 610, 460, 70, 0x0C141B, C_GRAY);
@@ -4460,6 +4475,7 @@ extern "C" void app_main(void) {
     ESP_LOGW(TAG, "touch init failed (continuing without touch)");
   }
   touchTune();
+  lv_display_add_event_cb(disp, perfStart, LV_EVENT_REFR_START, nullptr);
   lv_display_add_event_cb(disp, perfDrawn, LV_EVENT_REFR_READY, nullptr);
   g_perf.since = esp_timer_get_time();
 

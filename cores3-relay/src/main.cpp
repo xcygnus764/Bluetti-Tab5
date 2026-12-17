@@ -321,6 +321,35 @@ static void usbTask(void *) {
 }
 
 // ---- status screen ----
+// The CoreS3's own battery: icon, level and what it is doing.
+static void drawBattery(M5Canvas &cv, int y) {
+  static int level = -1;
+  static bool charging = false, usb = false;
+  static uint32_t at = 0;
+  if (!at || millis() - at > 2000) {
+    at = millis();
+    level = M5.Power.getBatteryLevel();
+    charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
+    usb = M5.Power.getVBUSVoltage() > 4000;
+  }
+  bool known = level >= 0;
+  int pct = constrain(level, 0, 100);
+  const char *what = charging ? "Charging" : !usb ? "On battery" : pct >= 95 ? "Full" : "USB power";
+  uint16_t col = charging ? 0x07E0 : !usb && pct <= 20 ? 0xF800 : !usb ? 0xFD20 : 0xC618;
+  char t[32];
+  if (known) snprintf(t, sizeof(t), "%d%%  %s", pct, what);
+  else snprintf(t, sizeof(t), "No battery reading");
+  cv.setFont(&fonts::FreeSans9pt7b);
+  const int iw = 34, ih = 16, gap = 10;
+  int x = 160 - (iw + gap + cv.textWidth(t)) / 2;
+  cv.drawRoundRect(x, y, iw - 3, ih, 3, col);
+  cv.fillRect(x + iw - 3, y + 5, 3, ih - 10, col);
+  if (known && pct) cv.fillRect(x + 2, y + 2, (iw - 7) * pct / 100, ih - 4, col);
+  cv.setTextDatum(middle_left);
+  cv.setTextColor(col);
+  cv.drawString(t, x + iw + gap, y + ih / 2);
+  cv.setTextDatum(top_center);
+}
 static void draw() {
   static M5Canvas cv(&M5.Display);
   if (!cv.width()) {
@@ -333,25 +362,26 @@ static void draw() {
   cv.setTextDatum(top_center);
   cv.setFont(&fonts::FreeSansBold12pt7b);
   cv.setTextColor(0x07FF);
-  cv.drawString("Display Plus", 160, 16);
+  cv.drawString("Display Plus", 160, 10);
   cv.setFont(&fonts::FreeSans9pt7b);
   cv.setTextColor(0x7BEF);
-  cv.drawString("SUB UNIT", 160, 46);
+  cv.drawString("SUB UNIT", 160, 38);
   cv.setFont(&fonts::FreeSansBold18pt7b);
   bool ok = hostOn && linked;
   cv.setTextColor(ok ? 0x07E0 : 0xFD20);
-  cv.drawString(ok ? "TAB5 OK" : hostOn ? "NO REPLY" : "NO TAB5", 160, 84);
+  cv.drawString(ok ? "TAB5 OK" : hostOn ? "NO REPLY" : "NO TAB5", 160, 70);
   for (int i = 0; i < MAX_LINKS; i++) {
     int x = 160 + (i - 2) * 46;
-    if (i < live) cv.fillCircle(x, 160, 14, 0x07E0);
-    else cv.drawCircle(x, 160, 14, i < used ? 0xFD20 : 0x39E7);
+    if (i < live) cv.fillCircle(x, 142, 14, 0x07E0);
+    else cv.drawCircle(x, 142, 14, i < used ? 0xFD20 : 0x39E7);
   }
   cv.setFont(&fonts::FreeSans9pt7b);
   cv.setTextColor(0xC618);
   char t[40];
-  if (hostOn) snprintf(t, sizeof(t), "%d / %d links   v2", live, MAX_LINKS);
-  else snprintf(t, sizeof(t), "Connect to the Tab5 USB-A   v2");
-  cv.drawString(t, 160, 196);
+  if (hostOn) snprintf(t, sizeof(t), "%d / %d links   v3", live, MAX_LINKS);
+  else snprintf(t, sizeof(t), "Connect to the Tab5 USB-A   v3");
+  cv.drawString(t, 160, 172);
+  drawBattery(cv, 208);
   cv.pushSprite(0, 0);
 }
 

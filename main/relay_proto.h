@@ -1,5 +1,6 @@
 // Wire format between the Tab5 (USB host) and the CoreS3 sub unit (USB CDC).
-// The SAME file is used by both programs: main/ (Tab5) and cores3-relay/src/.
+// The SAME file is used by both programs: Bluetti-Tab5 (main/) and
+// Display_Plus_Sub_Unit_CoreS3 (src/). Change both together.
 //
 //   A5 5A | type | ch | len lo | len hi | payload (len bytes) | crc lo | crc hi
 //

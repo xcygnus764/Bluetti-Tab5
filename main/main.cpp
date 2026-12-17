@@ -661,7 +661,32 @@ static lv_obj_t *lbl(lv_obj_t *parent, const char *t, uint32_t color, const lv_f
   return l;
 }
 // make an object tappable and attach a handler
-static void onTapSound(lv_event_t *) { bluetti_sound_tap(); }
+// Screen speed, shown on the FIRMWARE screen: from touching a button until its
+// screen starts to build (the finger has to lift first), then until it is drawn.
+static struct {
+  int64_t press, build;                // us; 0 = none pending
+  int wait, draw, waitMax, drawMax;    // ms
+  int otherMax;                        // longest pass of the main loop outside LVGL
+  int rebuilds;
+  int64_t since;
+} g_perf;
+static void perfBuild() {  // a screen is being rebuilt
+  g_perf.rebuilds++;
+  if (g_perf.press) g_perf.build = esp_timer_get_time();
+}
+static void perfDrawn(lv_event_t *) {  // LVGL finished drawing
+  if (!g_perf.build) return;
+  g_perf.wait = (int)((g_perf.build - g_perf.press) / 1000);
+  g_perf.draw = (int)((esp_timer_get_time() - g_perf.build) / 1000);
+  g_perf.press = g_perf.build = 0;
+  if (g_perf.wait < 3000 && g_perf.wait > g_perf.waitMax) g_perf.waitMax = g_perf.wait;
+  if (g_perf.draw > g_perf.drawMax) g_perf.drawMax = g_perf.draw;
+}
+static void onTapSound(lv_event_t *) {
+  g_perf.press = esp_timer_get_time();
+  g_perf.build = 0;
+  bluetti_sound_tap();
+}
 // clk: clickable + handler, PLUS a press-down tap beep (general button feedback)
 static void clk(lv_obj_t *o, lv_event_cb_t cb, lv_event_code_t code, void *data) {
   lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
@@ -822,6 +847,7 @@ static void touchTune() {
 
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
 static lv_obj_t *resetScreen() {
+  perfBuild();
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
   g_screenTick = nullptr;
   g_settingsActive = false;
@@ -2397,6 +2423,17 @@ static void showUpdate() {
 
   lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_14, 250, 470);
   lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_14, 250, 496);
+
+  if (st != OTA_UPDATING) {  // for speed reports: one photo of this screen tells where the time goes
+    unsigned fk, mk;
+    heapInfo(fk, mk);
+    int mins = (int)((esp_timer_get_time() - g_perf.since) / 60000000) + 1;
+    char pf[160];
+    snprintf(pf, sizeof(pf), "SPEED  touch %d + draw %d ms   max %d + %d   other %d   redraws %d/min   RAM %u/%uK   S3 %s %d",
+             g_perf.wait, g_perf.draw, g_perf.waitMax, g_perf.drawMax, g_perf.otherMax, g_perf.rebuilds / mins, fk, mk,
+             bluetti_relay_up() ? "on" : "off", bluetti_ble_relay_links());
+    lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 250, 550);
+  }
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
@@ -4423,6 +4460,8 @@ extern "C" void app_main(void) {
     ESP_LOGW(TAG, "touch init failed (continuing without touch)");
   }
   touchTune();
+  lv_display_add_event_cb(disp, perfDrawn, LV_EVENT_REFR_READY, nullptr);
+  g_perf.since = esp_timer_get_time();
 
   ESP_LOGI(TAG, "display %ux%u (landscape)", (unsigned)lv_display_get_horizontal_resolution(disp),
            (unsigned)lv_display_get_vertical_resolution(disp));
@@ -4513,6 +4552,8 @@ extern "C" void app_main(void) {
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
+    const int64_t loopAt = esp_timer_get_time();
+    if (!g_perf.build && !uiBusy()) g_perf.press = 0;  // that tap changed no screen
     donateTick();
     supportTick();
     // screen sleep: dark after N min idle, wake on touch
@@ -4624,6 +4665,8 @@ extern "C" void app_main(void) {
       else if (os == OTA_UPTODATE) g_fwNew = false;
       if (g_fwNew != was && g_screen == 0) showDashboard();  // show/clear the SETUP badge now
     }
+    int other = (int)((esp_timer_get_time() - loopAt) / 1000);
+    if (other > g_perf.otherMax && beat > 500) g_perf.otherMax = other;
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }

@@ -6,10 +6,12 @@
 #include <cstdio>
 
 #include "bluetti_ble.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
@@ -40,7 +42,11 @@ int bluetti_relay_status(char *buf, int n) {
   if (buf) switch (st) {
       case 1: snprintf(buf, n, "CORES3: USB FAIL"); break;
       case 2: snprintf(buf, n, "CORES3: UPDATE IT"); break;
-      case 3: snprintf(buf, n, "CORES3: OPEN ERR %X", s_open_err); break;
+      case 3:  // error code, then free / largest internal block in KB
+        snprintf(buf, n, "CORES3: ERR %X %u/%uK", s_open_err,
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+        break;
       case 4: snprintf(buf, n, "CORES3: NO USB"); break;
       case 5: snprintf(buf, n, "CORES3: BAD DATA E%d", s_errs); break;
       default: snprintf(buf, n, "CORES3: NO DATA E%d", s_errs); break;
@@ -178,15 +184,18 @@ void bluetti_relay_start(relay_frame_cb on_frame, relay_state_cb on_state) {
     ESP_LOGE(T, "usb_host_install failed: %s", esp_err_to_name(e));
     return;
   }
-  xTaskCreate(usb_lib_task, "usb_lib", 4096, nullptr, 5, nullptr);
+  // Stacks in PSRAM: internal RAM is tight. Safe here even during flash writes,
+  // the program runs from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM).
+  const UBaseType_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  xTaskCreateWithCaps(usb_lib_task, "usb_lib", 4096, nullptr, 5, nullptr, caps);
   e = cdc_acm_host_install(nullptr);
   if (e != ESP_OK) {
     ESP_LOGE(T, "cdc_acm_host_install failed: %s", esp_err_to_name(e));
     return;
   }
-  s_rx = xStreamBufferCreate(4096, 1);
+  s_rx = xStreamBufferCreateWithCaps(4096, 1, caps);
   s_tx_lock = xSemaphoreCreateMutex();
   // Runs the key exchange of units behind the CoreS3, hence the stack.
   s_host_ok = s_rx && s_tx_lock;
-  if (s_host_ok) xTaskCreate(relay_task, "relay", 8192, nullptr, 4, nullptr);
+  if (s_host_ok) xTaskCreateWithCaps(relay_task, "relay", 8192, nullptr, 4, nullptr, caps);
 }

@@ -29,6 +29,16 @@ idf_component_register(
     REQUIRES usb espressif__usb_host_cdc_acm esp_pm app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
 )
 
+# ---- USB host buffers in PSRAM ----
+# The USB driver needs several 512-byte aligned DMA blocks; internal RAM is too
+# full and fragmented for them (opening the CoreS3 failed with ESP_ERR_NO_MEM).
+# Same as menuconfig "Allocate USB_DWC DMA capable memory in PSRAM", set here so
+# that it also applies to an existing sdkconfig.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND NOT CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM)
+    idf_component_get_property(usb_lib usb COMPONENT_LIB)
+    target_compile_definitions(${usb_lib} PRIVATE CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=1)
+endif()
+
 # ---- automatic firmware version (date+time of each build) ----
 # Generate fw_build_version.h ("YYYY-MM-DD.HHMMSS") on EVERY build so the OTA
 # version always advances without a manual bump and never goes stale under

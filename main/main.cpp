@@ -96,7 +96,7 @@ static Unit units[BLUETTI_MAX_UNITS] = {  // one per BLE slot (was [4]: slots 5-
     {"AORA300", 61, false, 1.83f, 25, 0, 240, 0, 12, false, true, false, 0, 190, 0, 1260, 980, 15400, 73, 96},
     {"AC180", 44, false, 0.53f, 22, 0, 0, 0, 0, false, false, false, 0, 0, 0, 0, 0, 0, 20, 99},
 };
-static int numUnits = 2;  // units currently "paired"
+static int numUnits = 2;  // highest registered slot + 1 (slots in between may be empty)
 static int cur = 0;
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT 3=CELL
 
@@ -547,13 +547,16 @@ extern "C" void ui_set_clock_epoch(long epoch) { g_pendingEpoch = epoch; }
 // Pull every slot's BLE snapshot into units[]. Returns true if anything changed.
 static bool applyLive() {
   bool changed = false;
-  int count = 0, totalIn = 0, totalOut = 0;
+  int count = 0, first = -1, totalIn = 0, totalOut = 0;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     bool d = bluetti_ble_dirty_take(i);
     if (d) changed = true;
     bluetti_live_t L;
     bluetti_ble_get_live(i, &L);
-    if (L.present) count++;
+    if (L.present) {
+      count = i + 1;
+      if (first < 0) first = i;
+    }
     eventsObserve(i, L);
     if (L.connected) {
       // standby power (per slot) is counted in the totals while AC / DC is on
@@ -615,6 +618,7 @@ static bool applyLive() {
     }
   }
   numUnits = count > 0 ? count : 1;
+  if (first >= 0 && !bluetti_ble_slot_valid(cur)) cur = first;
   if (cur >= numUnits) cur = 0;
   bluetti_live_t cl;
   bluetti_ble_get_live(cur, &cl);
@@ -698,7 +702,11 @@ static void showSiri();
 static void onStationTap(lv_event_t *) {
   // On the dashboard the station button cycles to the next unit. From a
   // sub-screen it is "back to this unit", so return without advancing.
-  if (g_screen == 0) cur = (cur + 1) % numUnits;
+  if (g_screen == 0)
+    for (int n = 1; n <= numUnits; n++) {
+      int i = (cur + n) % numUnits;
+      if (bluetti_ble_slot_valid(i)) { cur = i; break; }
+    }
   showDashboard();
 }
 static void onStationLong(lv_event_t *) { showOverview(); }
@@ -794,6 +802,16 @@ static void onBack(lv_event_t *) { showDashboard(); }
 static void onPickUnit(lv_event_t *e) {
   cur = (int)(intptr_t)lv_event_get_user_data(e);
   showDashboard();
+}
+
+// True while a finger is down or a list is still gliding: rebuilding the screen
+// then would break the scroll (or swallow the tap).
+static uint32_t g_scrollAt = 0;
+static bool uiBusy() {
+  if (g_scrollAt && lv_tick_elaps(g_scrollAt) < 250) return true;
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in))
+    if (lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) return true;
+  return false;
 }
 
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
@@ -1269,27 +1287,27 @@ static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, b
   lv_obj_center(t);
   clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);  // overview AC/DC play their own sound
 }
+// Overview: 2 pages of 4 units, side by side in one box that scrolls sideways.
+static const int OV_W = 1050, OV_PAGES = (BLUETTI_MAX_UNITS + 3) / 4;
 static int g_ovPage = 0;
-static void onOvPrev(lv_event_t *) { int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1; g_ovPage = (g_ovPage + pages - 1) % pages; showOverview(); }
-static void onOvNext(lv_event_t *) { int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1; g_ovPage = (g_ovPage + 1) % pages; showOverview(); }
-static void onOvGesture(lv_event_t *) {
-  lv_indev_t *in = lv_indev_active();
-  if (!in) return;
-  // One swipe reaches this handler twice: from the card under the finger and
-  // again from the screen (gestures bubble to the parent). With 2 pages the
-  // second call flipped straight back to page 1. Handle one per swipe.
-  static uint32_t last = 0;
-  if (lv_tick_elaps(last) < 500) return;
-  last = lv_tick_get();
-  lv_dir_t d = lv_indev_get_gesture_dir(in);
-  int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1;
-  if (pages < 2) return;
-  if (d == LV_DIR_LEFT) g_ovPage = (g_ovPage + 1) % pages;
-  else if (d == LV_DIR_RIGHT) g_ovPage = (g_ovPage + pages - 1) % pages;
-  else return;
-  lv_indev_wait_release(in);  // no further gesture events until the finger lifts
-  showOverview();
+static lv_obj_t *g_ovBox = nullptr, *g_ovPageLbl = nullptr;
+static void ovPageText() {
+  char t[24];
+  snprintf(t, sizeof(t), "%d/%d", g_ovPage + 1, OV_PAGES);
+  lv_label_set_text(g_ovPageLbl, t);
 }
+static void onOvScroll(lv_event_t *) {
+  g_scrollAt = lv_tick_get();
+  int pg = (lv_obj_get_scroll_x(g_ovBox) + OV_W / 2) / OV_W;
+  if (pg < 0) pg = 0;
+  if (pg >= OV_PAGES) pg = OV_PAGES - 1;
+  if (pg != g_ovPage) { g_ovPage = pg; ovPageText(); }
+}
+static void onOvPrev(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage > 0 ? g_ovPage - 1 : 0) * OV_W, LV_ANIM_ON); }
+static void onOvNext(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage < OV_PAGES - 1 ? g_ovPage + 1 : g_ovPage) * OV_W, LV_ANIM_ON); }
+static void onOvAdd(lv_event_t *) { showDevice(); }
+// Can one more unit be registered? The Tab5 alone takes 3, the rest need the CoreS3.
+static bool roomForUnit() { return bluetti_ble_unit_count() < 3 + bluetti_relay_max_links(); }
 // ---- CELL: per-cell voltages + battery figures of the current unit ----
 // Opened from the "CELL >" button on the dashboard panel (CELL mode), or by
 // holding that panel.
@@ -1526,43 +1544,61 @@ static void showOverview() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_48, 250, 66);
-  lbl(scr, "tap a card to switch", C_DIM, &lv_font_montserrat_14, 560, 84);
-  clk(scr, onOvGesture, LV_EVENT_GESTURE, nullptr);
-  int pages = (numUnits + 3) / 4; if (pages < 1) pages = 1;
-  if (g_ovPage >= pages) g_ovPage = 0;
-  if (pages > 1) {
-    lv_obj_t *pp = panel(scr, 980, 60, 56, 54, 0x082630, C_CYAN); lv_obj_set_style_border_width(pp, 2, 0);
-    lv_obj_t *ppl = lbl(pp, "<", C_CYAN, &lv_font_montserrat_28, 0, 0); lv_obj_center(ppl);
-    clk(pp, onOvPrev, LV_EVENT_CLICKED, nullptr);
-    char pi[24]; snprintf(pi, sizeof(pi), "%d/%d", g_ovPage + 1, pages);
-    lbl(scr, pi, C_LIGHT, &lv_font_montserrat_28, 1048, 70);
-    lv_obj_t *pn = panel(scr, 1130, 60, 56, 54, 0x082630, C_CYAN); lv_obj_set_style_border_width(pn, 2, 0);
-    lv_obj_t *pnl = lbl(pn, ">", C_CYAN, &lv_font_montserrat_28, 0, 0); lv_obj_center(pnl);
-    clk(pn, onOvNext, LV_EVENT_CLICKED, nullptr);
+  lbl(scr, "tap a card to switch, swipe for the other page", C_DIM, &lv_font_montserrat_14, 560, 84);
+  lv_obj_t *pp = panel(scr, 1000, 60, 72, 54, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(pp, 2, 0);
+  lv_obj_center(lbl(pp, "<", C_CYAN, &lv_font_montserrat_28, 0, 0));
+  clk(pp, onOvPrev, LV_EVENT_CLICKED, nullptr);
+  g_ovPageLbl = lbl(scr, "", C_LIGHT, &lv_font_montserrat_28, 1096, 70);
+  lv_obj_t *pn = panel(scr, 1172, 60, 72, 54, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(pn, 2, 0);
+  lv_obj_center(lbl(pn, ">", C_CYAN, &lv_font_montserrat_28, 0, 0));
+  clk(pn, onOvNext, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t *box = g_ovBox = lv_obj_create(scr);
+  lv_obj_set_pos(box, 230, 122);
+  lv_obj_set_size(box, OV_W, 590);
+  lv_obj_set_style_bg_opa(box, 0, 0);
+  lv_obj_set_style_border_width(box, 0, 0);
+  lv_obj_set_style_pad_all(box, 0, 0);
+  lv_obj_set_style_radius(box, 0, 0);
+  lv_obj_set_scroll_dir(box, LV_DIR_HOR);
+  lv_obj_set_scroll_snap_x(box, LV_SCROLL_SNAP_START);  // always stops on a whole page
+  lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLL_ONE);
+  lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_t *pageObj[OV_PAGES];
+  for (int g = 0; g < OV_PAGES; g++) {
+    pageObj[g] = panel(box, g * OV_W, 0, OV_W, 590, C_BG, C_BG);
+    lv_obj_set_style_border_width(pageObj[g], 0, 0);
+    lv_obj_set_style_bg_opa(pageObj[g], 0, 0);
   }
 
-  const int ox = 250, oy = 128, ow = 497, oh = 274, og = 20;
-  for (int k = 0; k < 4; k++) {
-    int i = g_ovPage * 4 + k;
-    if (i >= BLUETTI_MAX_UNITS) break;
-    int cx = ox + (k % 2) * (ow + og);
-    int cy = oy + (k / 2) * (oh + og);
-    bool present = (i < numUnits);
-    if (!present) {  // empty slot
-      lv_obj_t *c = panel(scr, cx, cy, ow, oh, 0x070C11, C_PANEL_BD);
-      clk(c, onOvGesture, LV_EVENT_GESTURE, nullptr);
-      lv_obj_t *p = lbl(c, "+ ADD UNIT", C_DIM, &lv_font_montserrat_28, 0, 0);
-      lv_obj_align(p, LV_ALIGN_CENTER, 0, -14);
-      lv_obj_t *s = lbl(c, "(empty slot)", C_DIM, &lv_font_montserrat_14, 0, 0);
-      lv_obj_align(s, LV_ALIGN_CENTER, 0, 24);
+  const int ow = 497, oh = 274, og = 20;
+  const bool room = roomForUnit();
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    lv_obj_t *pg = pageObj[i / 4];
+    int k = i % 4;
+    int cx = 20 + (k % 2) * (ow + og);
+    int cy = 6 + (k / 2) * (oh + og);
+    if (!bluetti_ble_slot_valid(i)) {  // empty slot
+      lv_obj_t *c = panel(pg, cx, cy, ow, oh, 0x070C11, C_PANEL_BD);
+      char n[16];
+      snprintf(n, sizeof(n), "Unit %d", i + 1);
+      lbl(c, n, C_DIM, &lv_font_montserrat_28, 24, 20);
+      lv_obj_t *p = lbl(c, room ? "+ ADD UNIT" : "(empty)", C_DIM, &lv_font_montserrat_28, 0, 0);
+      lv_obj_align(p, LV_ALIGN_CENTER, 0, 0);
+      if (!room) {
+        lv_obj_t *q = lbl(c, "needs the CoreS3 sub unit", C_DIM, &lv_font_montserrat_14, 0, 0);
+        lv_obj_align(q, LV_ALIGN_CENTER, 0, 38);
+      }
+      clk(c, onOvAdd, LV_EVENT_SHORT_CLICKED, nullptr);
       continue;
     }
     Unit &u = units[i];
     bool connected = liveUnit(i);
-    lv_obj_t *c = panel(scr, cx, cy, ow, oh, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
+    lv_obj_t *c = panel(pg, cx, cy, ow, oh, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(c, i == cur ? 3 : 1, 0);
     clk(c, onPickUnit, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
-    clk(c, onOvGesture, LV_EVENT_GESTURE, nullptr);
     char t[64];
     snprintf(t, sizeof(t), "Unit %d  %.23s", i + 1, connected ? u.model : "...");
     lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
@@ -1590,6 +1626,10 @@ static void showOverview() {
     ovBtn(c, 24, oh - 98, 215, 78, ac, u.acOn, onAcUnit, i);
     ovBtn(c, 258, oh - 98, 215, 78, dc, u.dcOn, onDcUnit, i);
   }
+  ovPageText();
+  lv_obj_update_layout(box);
+  lv_obj_scroll_to_x(box, g_ovPage * OV_W, LV_ANIM_OFF);  // stay on the page across redraws
+  lv_obj_add_event_cb(box, onOvScroll, LV_EVENT_SCROLL, nullptr);
 }
 
 // ---- light screen: external Grove-MOSFET light + station built-in LED ----
@@ -3242,8 +3282,11 @@ static void onSlotOpen(lv_event_t *e) {
   if (bluetti_ble_slot_locked(g_slotEdit)) { openPw(); return; }
   showSlot();
 }
+static bool g_devFull = false;  // the last ADD was refused: no room
 static void onRegisterNearby(lv_event_t *e) {
   g_pwAsk = bluetti_ble_register_nearby((int)(intptr_t)lv_event_get_user_data(e));
+  g_devFull = g_pwAsk < 0;
+  if (g_devFull) bluetti_sound_error();
   showDevice();
 }
 // Remember how far the registered list is scrolled, so a background redraw (a
@@ -3253,12 +3296,18 @@ static int g_devScrollY = 0;
 static void onDevScroll(lv_event_t *e) {
   lv_obj_t *box = (lv_obj_t *)lv_event_get_user_data(e);
   if (box) g_devScrollY = lv_obj_get_scroll_y(box);
+  g_scrollAt = lv_tick_get();
+}
+static int g_nearScrollY = 0;  // same for the NEARBY list
+static void onNearScroll(lv_event_t *e) {
+  g_nearScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_user_data(e));
+  g_scrollAt = lv_tick_get();
 }
 static void onPreferRelay(lv_event_t *) {  // AUTO units: which side is tried first
   bluetti_ble_set_prefer_relay(!bluetti_ble_prefer_relay());
   showDevice();
 }
-static void onDeviceRefresh(lv_event_t *) { g_devScrollY = 0; showDevice(); }
+static void onDeviceRefresh(lv_event_t *) { g_devScrollY = g_nearScrollY = 0; g_devFull = false; showDevice(); }
 
 static void showDevice() {
   if (g_pwAsk >= 0) {  // just registered: go straight to the password entry when it needs one
@@ -3273,7 +3322,9 @@ static void showDevice() {
   lbl(scr, "DEVICE", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   // left column: registered slots (tap to configure)
-  lbl(scr, "REGISTERED", C_DIM, &lv_font_montserrat_14, 250, 118);
+  char rt[40];
+  snprintf(rt, sizeof(rt), "REGISTERED  %d / %d   (scroll for more)", bluetti_ble_unit_count(), BLUETTI_MAX_UNITS);
+  lbl(scr, rt, C_DIM, &lv_font_montserrat_14, 250, 118);
   lv_obj_t *reg = lv_obj_create(scr);
   lv_obj_set_pos(reg, 250, 140);
   lv_obj_set_size(reg, 500, 514);
@@ -3284,37 +3335,35 @@ static void showDevice() {
   lv_obj_set_scroll_dir(reg, LV_DIR_VER);
   lv_obj_set_scrollbar_mode(reg, LV_SCROLLBAR_MODE_AUTO);
   lv_obj_add_event_cb(reg, onDevScroll, LV_EVENT_SCROLL, reg);  // track the scroll position
-  int shownReg = 0;
+  const bool room = roomForUnit();
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    // slots 4-8 exist only with the CoreS3 sub unit (or while still registered)
-    if (i >= 3 && !bluetti_relay_up() && !bluetti_ble_slot_valid(i)) continue;
-    int y = shownReg++ * 171;
-    lv_obj_t *p = panel(reg, 0, y, 480, 158, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
+    lv_obj_t *p = panel(reg, 0, i * 129, 480, 118, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(p, i == cur ? 2 : 1, 0);
     char hdr[16];
     snprintf(hdr, sizeof(hdr), "Unit %d", i + 1);
-    lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 34);
+    lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 18);
     if (!bluetti_ble_slot_valid(i)) {
-      lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 34);
+      lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 18);
+      lbl(p, room ? "tap a unit on the right to add it" : "needs the CoreS3 sub unit", C_DIM, &lv_font_montserrat_14, 20, 74);
       continue;
     }
     bluetti_live_t L;
     bluetti_ble_get_live(i, &L);
     char md[24];
     snprintf(md, sizeof(md), "%.20s", L.model[0] ? L.model : "...");
-    lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 34);
-    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 96);
+    lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 18);
+    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 64);
     if (L.connected) {
       char s[24];
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
-      lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 290, 96);
+      lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 222, 64);
     }
     if (int via = bluetti_ble_slot_via(i)) {
       lv_obj_t *vl = lbl(p, via == 2 ? "via CoreS3" : "via Tab5", via == 2 ? C_SKY : C_DIM, &lv_font_montserrat_14, 0, 0);
-      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -16, 12);
+      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -16, 8);
     }
     lv_obj_t *gear = lbl(p, "SETTINGS >", C_SKY, &lv_font_montserrat_14, 0, 0);
-    lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -14);
+    lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -10);
     clk(p, onSlotOpen, LV_EVENT_CLICKED, (void *)(intptr_t)i);
   }
   lv_obj_update_layout(reg);                      // content height known
@@ -3328,16 +3377,29 @@ static void showDevice() {
   lv_obj_center(rfl);
   clk(rf, onDeviceRefresh, LV_EVENT_CLICKED, nullptr);
 
+  if (g_devFull)
+    lbl(scr, bluetti_relay_up() ? "All slots are in use. Forget a unit first." : "Full. Units 4-8 need the CoreS3 sub unit on USB-A.",
+        C_AMBER, &lv_font_montserrat_14, 470, 84);
+  lv_obj_t *near = lv_obj_create(scr);
+  lv_obj_set_pos(near, 770, 162);
+  lv_obj_set_size(near, 486, 494);
+  lv_obj_set_style_bg_opa(near, 0, 0);
+  lv_obj_set_style_border_width(near, 0, 0);
+  lv_obj_set_style_pad_all(near, 0, 0);
+  lv_obj_set_style_radius(near, 0, 0);
+  lv_obj_set_scroll_dir(near, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(near, LV_SCROLLBAR_MODE_AUTO);
   int n = bluetti_ble_nearby_count();
   if (n == 0) lbl(scr, "scanning...", C_DIM, &lv_font_montserrat_28, 770, 210);
   int shown = 0;
-  for (int i = 0; i < n && shown < 5; i++) {
+  for (int pass = 0; pass < 2; pass++)  // units that can be added first
+  for (int i = 0; i < n; i++) {
     char mac[24], name[24];
     int rssi = 0, inUse = -1;
     bool reg = false;
     if (!bluetti_ble_nearby_get(i, mac, sizeof(mac), name, sizeof(name), &rssi, &reg, &inUse)) continue;
-    int y = 142 + shown * 100;
-    lv_obj_t *p = panel(scr, 770, y, 470, 88, reg ? 0x0A1016 : C_TILE, reg ? C_TILE_BD : C_CYAN);
+    if (reg != (pass == 1)) continue;
+    lv_obj_t *p = panel(near, 0, shown * 100, 470, 88, reg ? 0x0A1016 : C_TILE, reg ? C_TILE_BD : C_CYAN);
     lv_obj_set_style_border_width(p, reg ? 1 : 2, 0);
     lbl(p, name, reg ? C_DIM : C_LIGHT, &lv_font_montserrat_28, 18, 10);
     lbl(p, mac, C_DIM, &lv_font_montserrat_14, 18, 52);
@@ -3358,6 +3420,9 @@ static void showDevice() {
     }
     shown++;
   }
+  lv_obj_update_layout(near);
+  lv_obj_scroll_to_y(near, g_nearScrollY, LV_ANIM_OFF);
+  lv_obj_add_event_cb(near, onNearScroll, LV_EVENT_SCROLL, near);
 
   lv_obj_t *back = panel(scr, 250, 668, 200, 50, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
@@ -4365,7 +4430,9 @@ extern "C" void app_main(void) {
     bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) ? cur : -1, g_screen == 3);
     bool moved = applyLive();
     if ((moved || g_uiDirty) && g_screen == 0 && dashChanged()) showDashboard();
-    if (moved && g_screen == 1) showOverview();  // refresh the 4-up overview live
+    static bool ovStale = false;  // live data moved while the finger was busy
+    if (moved) ovStale = true;
+    if (ovStale && g_screen == 1 && !uiBusy()) { ovStale = false; showOverview(); }  // refresh the overview live
     if (moved && g_screen == 3) showCell();      // refresh the CELL screen live
     g_uiDirty = false;
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
@@ -4390,7 +4457,7 @@ extern "C" void app_main(void) {
             for (const char *p = name; *p; p++) sig = sig * 31 + (unsigned char)*p;
         }
       }
-      if ((int)sig != g_subSig) {
+      if ((int)sig != g_subSig && !uiBusy()) {
         g_subSig = (int)sig;
         g_liveSub();  // resetScreen re-arms g_liveSub inside
       }

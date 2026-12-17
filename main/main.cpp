@@ -3214,26 +3214,26 @@ static void showDevice() {
   lv_obj_set_scrollbar_mode(reg, LV_SCROLLBAR_MODE_AUTO);
   lv_obj_add_event_cb(reg, onDevScroll, LV_EVENT_SCROLL, reg);  // track the scroll position
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    int y = i * 128;
-    lv_obj_t *p = panel(reg, 0, y, 480, 116, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
+    int y = i * 171;   // 3-unit cap: spread the three cards down the full column
+    lv_obj_t *p = panel(reg, 0, y, 480, 158, C_TILE, i == cur ? C_CYAN : C_TILE_BD);
     lv_obj_set_style_border_width(p, i == cur ? 2 : 1, 0);
     char hdr[16];
     snprintf(hdr, sizeof(hdr), "Unit %d", i + 1);
-    lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 16);
+    lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 34);
     if (!bluetti_ble_slot_valid(i)) {
-      lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 16);
+      lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 34);
       continue;
     }
     bluetti_live_t L;
     bluetti_ble_get_live(i, &L);
     char md[24];
     snprintf(md, sizeof(md), "%.20s", L.model[0] ? L.model : "...");
-    lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 16);
-    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 62);
+    lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 34);
+    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 96);
     if (L.connected) {
       char s[24];
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
-      lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 290, 62);
+      lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 290, 96);
     }
     lv_obj_t *gear = lbl(p, "SETTINGS >", C_SKY, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -14);

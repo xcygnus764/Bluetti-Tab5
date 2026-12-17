@@ -48,6 +48,7 @@
 #define CPU_MIN_MHZ 360
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "lvgl.h"
 #include "m5stack-tab5.hpp"
@@ -4425,6 +4426,12 @@ static void perfTest(const char *when) {
   int t = now();
   uint32_t c = esp_cpu_get_cycle_count();
   volatile uint32_t x = 1;
+  ESP_LOGW(TAG, "PERF %s: stack at %p, fast RAM free %u, largest %u, LP RAM free %u, stack left %u", when, (void *)&x,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_RTCRAM), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  t = now();
+  c = esp_cpu_get_cycle_count();
   for (int i = 0; i < 2000000; i++) x = x * 1664525u + 1013904223u;
   int us = now() - t;
   c = esp_cpu_get_cycle_count() - c;
@@ -4474,7 +4481,7 @@ static void perfTest(const char *when) {
   }
 }
 
-extern "C" void app_main(void) {
+static void uiMain(void *) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
 
   // Keep the idle CPU clock from dropping to ~40 MHz (which made the first touch
@@ -4749,5 +4756,20 @@ extern "C" void app_main(void) {
     if (other > g_perf.otherMax && beat > 500) g_perf.otherMax = other;
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
+  }
+}
+
+// ESP-IDF creates the main task while only part of the internal RAM is open. Once
+// the program grew (USB host), its stack no longer fitted there and landed in the
+// LP RAM: uncached, some 200 CPU clocks per access, so every screen took a second.
+// Run everything in a task of our own, with its stack in the fast RAM (the only
+// internal RAM with DMA). The main task ends; its stack becomes free memory.
+extern "C" void app_main(void) {
+  int sp = 0;
+  ESP_LOGW(TAG, "main stack at %p, LP RAM free %u", (void *)&sp, (unsigned)heap_caps_get_free_size(MALLOC_CAP_RTCRAM));
+  const uint32_t fast = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+  if (xTaskCreatePinnedToCoreWithCaps(uiMain, "ui", 16384, nullptr, 1, nullptr, 0, fast) != pdPASS) {
+    ESP_LOGE(TAG, "no fast RAM for the screen task");
+    uiMain(nullptr);
   }
 }

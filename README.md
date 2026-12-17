@@ -2,7 +2,7 @@
 
 **Display Plus** は、BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
 AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のソフトウェアです。
-最大8号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
+最大3号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
 一度書き込めば、以降は Wi-Fi 経由の OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で本体だけで更新できます。初回書き込みも、PC の Chrome / Edge からブラウザだけで行えます（ESP Web Tools）。
 microSD カードを挿すと設定を自動でバックアップし、新しい版にしても設定が自動で戻ります。1分ごとの記録（CSV）も残します。
 
@@ -18,7 +18,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 書き込み中にポート選択が **2回** 出ることがありますが、どちらも **同じ Tab5 のポート** を選べば大丈夫です（ESP32-P4 の仕様で、書き込み中に USB がつなぎ直されるため）。
 
-**動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AORA100 ／ AORA100mini ／ AC60 ／ AC60P ／ AC200L ／ AC50B ／ Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）。最大8号機まで同時接続できます。
+**動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AORA100 ／ AORA100mini ／ AC60 ／ AC60P ／ AC200L ／ AC50B ／ Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）。最大3号機まで同時接続できます（ESP32-C6 の BLE 同時接続数の制約）。
 
 ## どのガイドを読めばいい？
 
@@ -42,7 +42,8 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 - 書き込み：ブラウザ書き込み（ESP Web Tools、GitHub Pages の `flash.html` / `flash-beta.html`、検証版は合言葉で保護）。ビルドごとにマージ bin を自動生成（自分で配布用 .exe を作りたい開発者向け）
 - OTA（Wi-Fi 経由のファームウェア更新）：GitHub の版情報を確認し、本体の FIRMWARE 画面から更新。2スロット＋ロールバックで文鎮化を回避、新しい版のときだけ提案、設定は保持。release / beta の2チャンネル
 - microSD カード：設定の自動バックアップと、書き込み後の自動復元（欠けたキーのみ補完）、設定画面の BACKUP NOW / RESTORE、1分ごとの CSV 記録、`/stats` の統計グラフ（日・月・年）
-- 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態の表示、ビープ音と音量調整
+- 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態・実測電流（mA、INA226）の表示、ビープ音と音量調整
+- Tab5 本体の充電 ON/OFF スイッチ（SETTINGS 画面、長押しで切替・既定オン）。急速充電の入力電流を上げても動作中は本体消費のぶん純充電が少なめになります
 - 調査用の記録：レジスタ調査（REG DUMP → `REGDUMPn.TXT`）、操作の履歴（`EVENTS.TXT`）、再起動の時刻と理由（`BOOT.TXT`）。`bluetti.local/sd` から取り出し
 - 残り時間（LEFT / FULL、本体計算値＋自前推定）、電池の電圧と W（CELL）、電池温度、機種からの定格容量の自動設定（AUTO）、拡張バッテリー容量の加算
 - 拡張バッテリー（B300 / B300K / B500K など）対応：CELL 画面で内蔵・拡張パックを切り替えて個別のセル・型番を表示。容量設定の「AUTO SUM」で接続中の拡張パックを自動合計して EXP に入力（AC200L など V1 系の拡張対応機）

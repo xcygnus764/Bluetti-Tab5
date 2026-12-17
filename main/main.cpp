@@ -862,13 +862,29 @@ static void showDonate() {
   if (g_donate) { lv_obj_delete(g_donate); g_donate = nullptr; }
   if (!g_donateDsc.data) {
     g_donateDsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    g_donateDsc.header.w = 640;
-    g_donateDsc.header.h = 480;
-    g_donateDsc.header.stride = 640 * 2;
+    g_donateDsc.header.w = 800;  // drawn by scripts/make_opening.py
+    g_donateDsc.header.h = 384;
+    g_donateDsc.header.stride = 800 * 2;
     g_donateDsc.data = donate_bin_start;
-    g_donateDsc.data_size = (uint32_t)640 * 480 * 2;
+    g_donateDsc.data_size = (uint32_t)800 * 384 * 2;
   }
   g_donate = overlayCard(&g_donateDsc, onDonateTap);
+  lv_obj_align(lv_obj_get_child(g_donate, 0), LV_ALIGN_TOP_MID, 0, 250);
+  // the name, in place of the former splash picture
+  auto mid = [](const char *t, uint32_t c, const lv_font_t *f, int y) {
+    lv_obj_align(lbl(g_donate, t, c, f, 0, 0), LV_ALIGN_TOP_MID, 0, y);
+  };
+  mid("Display Plus", C_CYAN, &lv_font_montserrat_48, 62);
+  mid("for M5Stack Tab5", C_LIGHT, &lv_font_montserrat_28, 126);
+  mid("Produced by Nonchan", C_SKY, &lv_font_montserrat_28, 166);
+  mid("tap to close", C_DIM, &lv_font_montserrat_14, 680);
+  lv_obj_t *ln = panel(g_donate, 440, 222, 400, 2, C_CYAN, C_CYAN);
+  lv_obj_set_style_border_width(ln, 0, 0);
+  for (int k = 0; k < 4; k++) {  // corner marks: one horizontal and one vertical bar each
+    int x = k & 1 ? 1280 - 24 : 24, y = k & 2 ? 720 - 24 : 24;
+    lv_obj_set_style_radius(panel(g_donate, k & 1 ? x - 90 : x, k & 2 ? y - 3 : y, 90, 3, C_CYAN, C_CYAN), 0, 0);
+    lv_obj_set_style_radius(panel(g_donate, k & 1 ? x - 3 : x, k & 2 ? y - 60 : y, 3, 60, C_CYAN, C_CYAN), 0, 0);
+  }
   g_donateUntil = lv_tick_get() + 6000;  // ~6 s
 }
 static void donateTick() {

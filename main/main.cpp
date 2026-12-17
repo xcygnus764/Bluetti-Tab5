@@ -965,6 +965,57 @@ static void battRefresh() {
   lv_obj_set_style_text_color(g_battLbl, lv_color_hex(col), 0);
 }
 
+// Bluetooth links in the status bar: "S" + 5 dots = carried by the CoreS3 sub
+// unit (shown only while it is there), "B" + 3 dots = the Tab5's own links.
+// Green = connected, amber = connecting or waiting for its password.
+static const int BLE_OWN = 3, BLE_SUB = 5;
+static lv_obj_t *g_bleDot[2][BLE_SUB], *g_bleTag[2];  // [0] Tab5, [1] CoreS3
+static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
+  if (!g_bleTag[0]) return;
+  int on[2] = {0, 0}, busy[2] = {0, 0};
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    int via = bluetti_ble_slot_via(i);
+    if (!via) continue;
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    (L.connected ? on : busy)[via - 1]++;
+  }
+  for (int s = 0; s < 2; s++) {
+    bool show = s == 0 || bluetti_relay_up();
+    int n = s == 0 ? BLE_OWN : BLE_SUB;
+    if (lv_obj_has_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN) == show) {
+      for (int i = -1; i < n; i++) {
+        lv_obj_t *o = i < 0 ? g_bleTag[s] : g_bleDot[s][i];
+        if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+      }
+    }
+    if (!show) continue;
+    for (int i = 0; i < n; i++) {
+      lv_color_t c = lv_color_hex(i < on[s] ? C_GREEN : i < on[s] + busy[s] ? C_AMBER : 0x24414F);
+      if (!lv_color_eq(lv_obj_get_style_bg_color(g_bleDot[s][i], LV_PART_MAIN), c))
+        lv_obj_set_style_bg_color(g_bleDot[s][i], c, 0);  // only on a change: no needless redraws
+    }
+  }
+}
+static void bleDotsCreate(lv_obj_t *status) {
+  const int sz = 12, gap = 18;
+  int x = 1280 - 24;  // right to left: B group, then S group
+  for (int s = 0; s < 2; s++) {
+    int n = s == 0 ? BLE_OWN : BLE_SUB;
+    x -= n * gap;
+    for (int i = 0; i < n; i++) {
+      lv_obj_t *d = g_bleDot[s][i] = panel(status, x + i * gap + gap - sz, 21, sz, sz, 0x24414F, 0x24414F);
+      lv_obj_set_style_radius(d, sz / 2, 0);
+      lv_obj_set_style_border_width(d, 0, 0);
+    }
+    x -= 22;
+    g_bleTag[s] = lbl(status, s == 0 ? "B" : "S", C_LIGHT, &lv_font_montserrat_28, x, 12);
+    x -= 12;
+  }
+  bleDotsRefresh();
+}
+
 static void statusBar(lv_obj_t *scr) {
   lv_obj_t *status = panel(scr, 0, 0, 1280, 56, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
@@ -997,25 +1048,7 @@ static void statusBar(lv_obj_t *scr) {
     g_battLbl = lbl(status, "", C_LIGHT, &lv_font_montserrat_28, 740, 12);
     battRefresh();
   }
-  // "BLE" + one dot per connected unit, right-aligned
-  int connected = 0;
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    bluetti_live_t L;
-    bluetti_ble_get_live(i, &L);
-    if (L.connected) connected++;
-  }
-  int dots = bluetti_ble_unit_count();  // one per registered unit, at least the usual 3
-  if (dots < 3) dots = 3;
-  const int dsz = dots > 4 ? 12 : 18, dgap = dots > 4 ? 16 : 26;
-  for (int i = 0; i < dots; i++) {
-    bool on = i < connected;
-    lv_obj_t *d = panel(status, 0, 0, dsz, dsz, on ? C_GREEN : 0x24414F, on ? C_GREEN : 0x24414F);
-    lv_obj_set_style_radius(d, dsz / 2, 0);
-    lv_obj_set_style_border_width(d, 0, 0);
-    lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -24 - (dots - 1 - i) * dgap, 27 - dsz / 2);
-  }
-  lv_obj_t *bl = lbl(status, "BLE", connected > 0 ? C_LIGHT : C_DIM, &lv_font_montserrat_28, 0, 12);
-  lv_obj_align(bl, LV_ALIGN_TOP_RIGHT, -24 - dots * dgap - 10, 12);
+  bleDotsCreate(status);
 }
 
 // left sidebar with station button (tap=cycle, long=overview) + nav
@@ -4363,6 +4396,7 @@ extern "C" void app_main(void) {
       }
     }
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
+    if (beat % 50 == 0) bleDotsRefresh();
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     // Background firmware check so the dashboard can flag a new version without a
     // manual CHECK: ~20s after boot, then every 3h. Skipped on sub-screens (the

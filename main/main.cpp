@@ -1674,7 +1674,7 @@ static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
 static int g_volume = 80;      // beep volume %
 // auto night-dim (time-based, 1-hour granularity)
 static int g_dimEnable = 0;    // 0 = off, 1 = on
-static int g_qcEnable = 1;     // Tab5 charge switch: 0 = off (CHG_EN low), 1 = fast 1000mA (default), 2 = slow 500mA.
+static int g_qcEnable = 1;     // Tab5 charge switch: 1 = on (1000mA), 0 = off (CHG_EN low). Default on.
 static int g_dimBright = 25;   // brightness % during the dim window
 static int g_dimStart = 22;    // dim from this hour (0-23)
 static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
@@ -1713,7 +1713,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmbr", &v) == ESP_OK && v >= BRI_MIN && v <= 100) g_dimBright = v;
   if (nvs_get_i32(h, "dmst", &v) == ESP_OK && v >= 0 && v <= 23) g_dimStart = v;
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
-  if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = (v >= 0 && v <= 2) ? (int)v : 1;
+  if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   nvs_close(h);
 }
 // --- auto night-dim (time-based) ---
@@ -2415,22 +2415,22 @@ static void onSettingsTap3(lv_event_t *) {
 }
 // Tab5 charge switch. IO expander PI4IOE5V6408 (0x44):
 //   P7 CHG_EN      active-high: 1 = charger on
-//   P5 N_CHG_QC_EN active-low:  0 = 1000mA, 1 = 500mA
-// FAST = 1000mA, SLOW = 500mA. P5 is set first and CHG_EN raised 50ms later, the order M5Stack's
+//   P5 N_CHG_QC_EN active-low:  0 = 1000mA. 1 is documented as 500mA, but on
+//                  hardware the battery current read 0mA, so it is not offered.
+// ON  = 1000mA. P5 is set first and CHG_EN raised 50ms later, the order M5Stack's
 //       own firmware uses.
-// OFF = CHG_EN low. (P5 high alone only selects 500mA, which the running Tab5
-//       uses up, so the pack current just looks like 0mA.)
+// OFF = CHG_EN low: the charger itself is stopped.
 // No battery = CHG_EN low too: into an empty bay the charger pulses up to 8.4V.
 static void qc_apply() {
   auto &t = espp::M5StackTab5::get();
   t.set_charging_enabled(false);
   if (!g_qcEnable || !g_battPresent) return;
-  t.set_io_expander_output(0x44, 5, g_qcEnable == 2);  // high = 500mA, low = 1000mA
+  t.set_io_expander_output(0x44, 5, false);  // low = 1000mA
   vTaskDelay(pdMS_TO_TICKS(50));
   t.set_charging_enabled(true);
 }
 static void onQuickCharge(lv_event_t *) {
-  g_qcEnable = g_qcEnable == 1 ? 2 : g_qcEnable == 2 ? 0 : 1;  // FAST -> SLOW -> OFF -> FAST
+  g_qcEnable = !g_qcEnable;
   qc_apply();
   ui_settings_save();
   showSettings();  // redraw to refresh the toggle label / colour
@@ -2548,15 +2548,15 @@ static void showSettings() {
   lv_obj_align(srl, LV_ALIGN_TOP_MID, 0, 64);
   clk(srb, [](lv_event_t *) { showSiri(); }, LV_EVENT_CLICKED, nullptr);
 
-  // Tab5 CHARGE switch FAST/SLOW/OFF (replaces BACK; default FAST, LONG-PRESS to change so a
+  // Tab5 CHARGE on/off switch (replaces BACK; default on, LONG-PRESS to toggle so a
   // stray tap can't stop charging). Sidebar nav still leaves this screen.
-  uint32_t qcol = g_qcEnable == 1 ? C_GREEN : g_qcEnable == 2 ? C_AMBER : C_GRAY;
+  uint32_t qcol = g_qcEnable ? C_GREEN : C_GRAY;
   lv_obj_t *qcb = panel(scr, 250, 600, 240, 72, 0x0C141B, qcol);
   lv_obj_set_style_border_width(qcb, 2, 0);
-  lv_obj_t *qcl = lbl(qcb, g_qcEnable == 1 ? "CHG FAST" : g_qcEnable == 2 ? "CHG SLOW" : "CHG OFF",
-                      g_qcEnable ? qcol : C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_t *qcl = lbl(qcb, g_qcEnable ? "CHG ON" : "CHG OFF",
+                      g_qcEnable ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(qcl, LV_ALIGN_TOP_MID, 0, 8);
-  lv_obj_t *qch = lbl(qcb, "hold to change", C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_t *qch = lbl(qcb, "hold to toggle", C_DIM, &lv_font_montserrat_14, 0, 0);
   lv_obj_align(qch, LV_ALIGN_BOTTOM_MID, 0, -8);
   clk(qcb, onQuickCharge, LV_EVENT_LONG_PRESSED, nullptr);
 

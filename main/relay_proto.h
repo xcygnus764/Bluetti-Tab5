@@ -25,7 +25,7 @@ enum Type : uint8_t {
   H_DISCONNECT = 0x11,  // always answered with R_DISCONNECTED
   H_WRITE = 0x12,       // bytes for FF02
   // CoreS3 -> Tab5
-  R_HELLO = 0x81,         // ver, max links, firmware number (from v4 on)
+  R_HELLO = 0x81,         // ver, max links
   R_PONG = 0x82,          // links in use, free heap / 1024 (u16)
   R_ADV = 0x90,           // mac[6], type, rssi (i8), inUse (i8), devId (u16), name...
   R_CONNECTED = 0x91,     // mac[6], mtu (u16); sent before subscribing

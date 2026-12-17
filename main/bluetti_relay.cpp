@@ -27,7 +27,7 @@ static StreamBufferHandle_t s_rx;
 static SemaphoreHandle_t s_tx_lock;  // guards s_dev
 static cdc_acm_dev_hdl_t s_dev;
 static volatile bool s_gone, s_up, s_mismatch;
-static volatile int s_max, s_fw;
+static volatile int s_max;
 static volatile bool s_retry;    // receiving stopped on a USB error: open the port again
 static volatile bool s_host_ok, s_open;
 static volatile int s_errs, s_open_err;
@@ -46,7 +46,6 @@ static SemaphoreHandle_t s_fl_done;
 bool bluetti_relay_up(void) { return s_up; }
 bool bluetti_relay_mismatch(void) { return s_mismatch; }
 int bluetti_relay_max_links(void) { return s_up ? s_max : 0; }
-int bluetti_relay_fw(void) { return s_up ? s_fw : 0; }
 // What is wrong while it is not up, for the DEVICE screen. Returns a number that
 // changes with the text.
 int bluetti_relay_status(char *buf, int n) {
@@ -225,7 +224,6 @@ static void relay_task(void *) {
           if (type == relay::R_HELLO && len >= 2) {
             s_mismatch = d[0] != relay::PROTO_VER;
             s_max = d[1];
-            s_fw = len >= 3 ? d[2] : 0;
             if (!s_mismatch) {
               set_up(false);  // it restarted: its links are gone
               set_up(true);

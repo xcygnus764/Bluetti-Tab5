@@ -19,7 +19,7 @@
 
 // latest.txt holds one line: <number> <size> <md5 of sub_unit_v<number>.bin>
 // The number is part of the .bin name, so a cached older file is never mixed up.
-#define SUB_BASE "https://raw.githubusercontent.com/xcygnus764/Display_Plus_Sub_Unit_CoreS3/main/firmware/"
+#define SUB_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/cores3/"
 
 static const char *T = "subfw";
 static volatile subfw_state_t s_state = SUBFW_IDLE;

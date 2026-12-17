@@ -2404,7 +2404,12 @@ static void onSettingsTap3(lv_event_t *) {
 // so "on" = drive P5 low. Uses the BSP per-pin setter, which touches only P5
 // (never the poweroff / wifi_power / usb_5v bits on the same expander).
 static void qc_apply() {
-  espp::M5StackTab5::get().set_io_expander_output(0x44, 5, g_qcEnable ? false : true);
+  auto &t = espp::M5StackTab5::get();
+  // CHG_EN (P7) must stay high for charging in BOTH modes (ESPHome holds it ALWAYS_ON).
+  // Without this, turning quick-charge off (P5 high) stopped charging entirely.
+  t.set_charging_enabled(true);
+  // N_CHG_QC_EN (P5) is active-low: on = fast charge (P5 low), off = normal charge (P5 high).
+  t.set_io_expander_output(0x44, 5, g_qcEnable ? false : true);
 }
 static void onQuickCharge(lv_event_t *) {
   g_qcEnable = !g_qcEnable;

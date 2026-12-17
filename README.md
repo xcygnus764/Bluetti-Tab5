@@ -41,6 +41,25 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 
 **動作確認済み機種：** AORA300（Elite 300）／ AORA10 ／ AORA100 ／ AORA100mini ／ AC60 ／ AC60P ／ AC200L ／ AC240 ／ AC50B ／ Pioneer Na（AC180 はおそらく対応・未確認、暗号化前の旧世代機にも自動対応）。最大3号機まで同時接続できます（ESP32-C6 の BLE 同時接続数の制約）。
 
+## 4台以上つなぐ：CoreS3 子機（検証版のみ）
+
+M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使える号機が **最大8台**（Tab5 直結 3 ＋ 子機 5）に増えます。
+設定はすべて Tab5 で行います。8台は設計上の上限で、同時接続の安定性は確認中です。
+
+> **検証版（beta）だけの機能です。** 公開版（release）は最大3号機までです。
+
+**PC がなくても、Tab5 だけで子機を作れます**（beta 2026-12-18.000429 以降、試験中）：
+
+1. CoreS3 を Tab5 の USB-A に、**データ通信対応の** USB A–C ケーブルでつなぐ
+2. Tab5 を Wi-Fi につなぎ、DEVICE 画面の下の **CORES3** の欄を押す
+3. **WRITE V3** → **YES, WRITE** を押す（CoreS3 に入っている今のプログラムは消えます）
+4. `Done. The sub unit is running.` と出たら完了
+
+- `CoreS3 not found` と出たら、CoreS3 のリセットボタンを緑の LED がつくまで約3秒長押しして、もう一度書き込みます。
+- 途中で失敗しても、もう一度書き込めばやり直せます。
+- CoreS3 SE は対応見込みです（未確認）。
+- PC から書き込む方法とソースは [Display_Plus_Sub_Unit_CoreS3](https://github.com/xcygnus764/Display_Plus_Sub_Unit_CoreS3) にあります。
+
 ## どのガイドを読めばいい？
 
 | あなた | 読むもの | 書き込み方法 |
@@ -87,6 +106,8 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |
 | `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き |
 | `main/bluetti_ota.*` | OTA（版の確認・ダウンロード・書き込み・ロールバック確定） |
+| `main/bluetti_relay.*` / `relay_proto.h` | CoreS3 子機との USB 通信 |
+| `main/bluetti_subfw.*` / `rom_flash.h` / `ota/cores3/` | Tab5 から CoreS3 への子機プログラムの書き込みと、その配信ファイル |
 | `main/bluetti_web.*` | Wi-Fi 時の HTTP サーバー・Siri API・QR |
 | `main/bluetti_sound.*` / `bluetti_backup.*` / `bluetti_wifi.*` | 音／SD バックアップ・復元／Wi-Fi・NTP |
 | `flash.html` / `flash-beta.html` / `manifest-*.json` / `ota/` | ブラウザ書き込みページと OTA 配信ファイル |

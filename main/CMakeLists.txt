@@ -13,7 +13,7 @@ idf_component_register(
         "bluetti_sound.cpp"
         "bluetti_backup.cpp"
         "bluetti_ota.cpp"
-    EMBED_FILES "splash.bin" "donate.bin" "support.bin"   # 1280x720 RGB565 splash + donation + support-chat QR
+    EMBED_FILES "donate.bin" "support.bin"   # 640x480 RGB565: opening screen (donation) + support-chat QR
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.
     # esp_hw_support: esp_fill_random().

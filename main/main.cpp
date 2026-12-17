@@ -66,7 +66,6 @@ using bluetti::Bytes;
 #define C_GRAY 0x2B3B47
 #define C_GRAYTX 0x4A6675
 #define C_DIM 0x5B7A8C
-#define FW_VERSION "v1.1"   // shown on the boot / wake splash
 #define C_LABEL 0x3B5A6B
 #define C_LIGHT 0xD6F3F0
 #define C_SKY 0x9FD4DF
@@ -832,42 +831,13 @@ static lv_obj_t *resetScreen() {
   return scr;
 }
 
-// ---- boot / wake splash: full-screen embedded RGB565 image on the top layer ----
-extern const uint8_t splash_bin_start[] asm("_binary_splash_bin_start");
-static lv_image_dsc_t g_splashDsc;
-static lv_obj_t *g_splash = nullptr;
-static uint32_t g_splashUntil = 0;
-static void showSplash() {
-  if (g_splash) { lv_obj_delete(g_splash); g_splash = nullptr; }
-  if (!g_splashDsc.data) {  // build the descriptor once (same pattern as the QR image)
-    g_splashDsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    g_splashDsc.header.w = 1280;
-    g_splashDsc.header.h = 720;
-    g_splashDsc.header.stride = 1280 * 2;
-    g_splashDsc.data = splash_bin_start;
-    g_splashDsc.data_size = (uint32_t)1280 * 720 * 2;
-  }
-  lv_obj_t *img = lv_image_create(lv_layer_top());
-  g_splash = img;
-  lv_image_set_src(img, &g_splashDsc);
-  lv_obj_set_pos(img, 0, 0);
-  g_splashUntil = lv_tick_get() + 2500;  // ~2.5 s
-}
-static void splashTick() {  // non-blocking removal, called from the UI loop
-  if (g_splash && (int32_t)(lv_tick_get() - g_splashUntil) >= 0) {
-    lv_obj_delete(g_splash);
-    g_splash = nullptr;
-  }
-}
-
-// ---- donation notice: a Japanese full-screen image shown once, right after the
-// boot splash (the LVGL UI has no CJK font, so the message is baked into an image
-// like the splash). Auto-dismisses after a few seconds, or tap to skip. ----
+// ---- opening screen = the donation notice: a Japanese image shown once at boot
+// (the LVGL UI has no CJK font, so the message is baked into an image; there is no
+// separate splash picture, to save flash). Auto-dismisses after a few seconds, or tap to skip. ----
 extern const uint8_t donate_bin_start[] asm("_binary_donate_bin_start");
 static lv_image_dsc_t g_donateDsc;
 static lv_obj_t *g_donate = nullptr;
 static uint32_t g_donateUntil = 0;
-static bool g_donatePending = false;  // boot splash finished -> show the notice once
 static void onDonateTap(lv_event_t *) { if (g_donate) { lv_obj_delete(g_donate); g_donate = nullptr; } }
 static lv_obj_t *overlayCard(const lv_image_dsc_t *dsc, lv_event_cb_t onTap) {
   // full-screen dark backdrop + the (small, native-res) image centered on it, so
@@ -4373,13 +4343,10 @@ extern "C" void app_main(void) {
   // events are handled promptly.
   vTaskPrioritySet(nullptr, 2);
 
-  showSplash();  // boot branding over the freshly built dashboard
-  g_donatePending = true;  // show the donation notice once the boot splash clears
+  showDonate();  // opening screen over the freshly built dashboard
   uint32_t beat = 0;
   while (true) {
     lv_timer_handler();
-    splashTick();  // remove the boot/wake splash once its time is up
-    if (g_donatePending && !g_splash) { g_donatePending = false; showDonate(); }  // then the donation notice
     donateTick();
     supportTick();
     // screen sleep: dark after N min idle, wake on touch
@@ -4391,7 +4358,6 @@ extern "C" void app_main(void) {
       } else if (g_slept && idle < 500) {
         tab5.brightness((float)g_brightness);
         g_slept = false;
-        showSplash();  // brief branding on wake from sleep
       }
     }
     sdLogTick();  // CSV logging to SD, once a minute

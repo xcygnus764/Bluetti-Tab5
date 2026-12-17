@@ -105,9 +105,12 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 
 ### サポートチャット（LINE オープンチャット）
 
-質問・不具合報告・情報交換は、LINE オープンチャット「**のんちゃんの Display Plus**」へどうぞ。下の QR を LINE の QR リーダーで読み取って参加できます。
+質問・不具合報告・情報交換は、LINE オープンチャット「**のんちゃんの Display Plus**」へどうぞ。
 
-<img src="docs/line_openchat_qr.png" width="240" alt="LINE オープンチャット のんちゃんの Display Plus">
+- 参加リンク: **[のんちゃんの Display Plus に参加する](https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default)**
+- または下の QR を LINE の QR リーダーで読み取ってください（画像をクリックでも開けます）。
+
+<a href="https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default"><img src="docs/line_openchat_qr.png" width="240" alt="LINE オープンチャット のんちゃんの Display Plus に参加する"></a>
 
 ## クレジット
 

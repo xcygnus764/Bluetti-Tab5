@@ -19,6 +19,7 @@
 
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
+#include "bluetti_subfw.h"
 #include "bluetti_crypto.h"
 #include "bluetti_light.h"
 #include "bluetti_modbus.h"
@@ -3295,6 +3296,125 @@ static void onPreferRelay(lv_event_t *) {  // AUTO units: which side is tried fi
 }
 static void onDeviceRefresh(lv_event_t *) { g_devScrollY = g_nearScrollY = 0; g_devFull = false; showDevice(); }
 
+// ---- CORES3 SUB UNIT: state, and writing its firmware over the USB-A cable ----
+static bool g_subAsk = false;  // "write it?" is on screen
+static void showSubFw();
+static unsigned subFwSig() {
+  return (unsigned)bluetti_subfw_state() * 101 + bluetti_relay_fw() * 7919 + (bluetti_relay_up() ? 50021 : 0) +
+         (bluetti_wifi_state() == BW_CONNECTED ? 70001 : 0);
+}
+static unsigned g_subFwSig;
+static lv_obj_t *g_subBar, *g_subPct;
+static void subFwProgress() {  // moves the bar without rebuilding the screen
+  int p = bluetti_subfw_progress();
+  if (g_subBar) lv_obj_set_width(g_subBar, p < 1 ? 4 : 960 * p / 100);
+  if (g_subPct) lv_label_set_text_fmt(g_subPct, "%d%%", p);
+}
+static void subFwTick() {
+  if (subFwSig() != g_subFwSig) showSubFw();
+  else subFwProgress();
+}
+static void onSubFwOpen(lv_event_t *) {
+  g_subAsk = false;
+  if (!bluetti_subfw_busy()) bluetti_subfw_check();
+  showSubFw();
+}
+static void onSubFwCheck(lv_event_t *) { bluetti_subfw_check(); showSubFw(); }
+static void onSubFwAsk(lv_event_t *) { g_subAsk = true; showSubFw(); }
+static void onSubFwNo(lv_event_t *) { g_subAsk = false; showSubFw(); }
+static void onSubFwYes(lv_event_t *) {
+  g_subAsk = false;
+  bluetti_subfw_install();
+  showSubFw();
+}
+static void onSubFwBack(lv_event_t *) { g_subAsk = false; showDevice(); }
+static void showSubFw() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = subFwTick;
+  g_subFwSig = subFwSig();
+  g_subBar = g_subPct = nullptr;
+  const subfw_state_t st = bluetti_subfw_state();
+  const bool busy = bluetti_subfw_busy(), up = bluetti_relay_up(), wconn = bluetti_wifi_state() == BW_CONNECTED;
+  const int have = bluetti_relay_fw(), latest = bluetti_subfw_latest();
+  statusBar(scr);
+  if (!busy) sidebar(scr, true);  // stay here while writing
+  lbl(scr, "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  char t[96];
+  if (busy) snprintf(t, sizeof(t), "On the CoreS3: -");
+  else if (!up) snprintf(t, sizeof(t), "On the CoreS3: no answer");
+  else if (have) snprintf(t, sizeof(t), "On the CoreS3: v%d", have);
+  else snprintf(t, sizeof(t), "On the CoreS3: v3 or older");
+  lbl(scr, t, up && !busy ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 140);
+  if (latest) {
+    snprintf(t, sizeof(t), "Newest: v%d", latest);
+    lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 720, 140);
+  }
+
+  uint32_t lc = C_SKY;
+  switch (st) {
+    case SUBFW_CHECKING: snprintf(t, sizeof(t), "Checking GitHub..."); break;
+    case SUBFW_DOWNLOAD: snprintf(t, sizeof(t), "1/4  Downloading..."); break;
+    case SUBFW_CONNECT: snprintf(t, sizeof(t), "2/4  Switching the CoreS3 to write mode..."); break;
+    case SUBFW_ERASE: snprintf(t, sizeof(t), "3/4  Erasing...  (do not unplug)"); break;
+    case SUBFW_WRITE: snprintf(t, sizeof(t), "3/4  Writing...  (do not unplug)"); break;
+    case SUBFW_VERIFY: snprintf(t, sizeof(t), "4/4  Checking what was written..."); break;
+    case SUBFW_DONE:
+      if (up) snprintf(t, sizeof(t), "Done. The sub unit is running.");
+      else snprintf(t, sizeof(t), "Written. Waiting for the CoreS3 to start...");
+      lc = C_GREEN;
+      break;
+    case SUBFW_ERROR: snprintf(t, sizeof(t), "Error: %s", bluetti_subfw_error()); lc = C_AMBER; break;
+    default:
+      if (!wconn) { snprintf(t, sizeof(t), "Wi-Fi not connected (SETTINGS -> WI-FI)"); lc = C_AMBER; }
+      else if (have && have >= latest) { snprintf(t, sizeof(t), "Up to date."); lc = C_GREEN; }
+      else { snprintf(t, sizeof(t), "Ready to write v%d.", latest); lc = C_GREEN; }
+      break;
+  }
+  lbl(scr, t, lc, &lv_font_montserrat_28, 250, 205);
+
+  if (busy) {
+    lv_obj_t *track = panel(scr, 250, 265, 960, 40, C_TILE, C_TILE_BD);
+    if (st == SUBFW_DOWNLOAD || st == SUBFW_WRITE) {
+      g_subBar = panel(track, 0, 0, 4, 40, C_GREEN, C_GREEN);
+      lv_obj_set_style_radius(g_subBar, 8, 0);
+      g_subPct = lbl(scr, "0%", C_LIGHT, &lv_font_montserrat_28, 250, 320);
+      subFwProgress();
+    }
+    lbl(scr, "If it is interrupted, just start again: the write mode cannot be erased.", C_DIM, &lv_font_montserrat_28, 250, 400);
+    return;
+  }
+
+  auto button = [&](int x, int w, const char *text, uint32_t c, lv_event_cb_t cb) {
+    lv_obj_t *b = panel(scr, x, 300, w, 90, 0x0C141B, cb ? c : C_GRAY);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_center(lbl(b, text, cb ? c : C_DIM, &lv_font_montserrat_28, 0, 0));
+    if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
+  };
+  if (g_subAsk) {
+    lbl(scr, "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
+    button(250, 360, "YES, WRITE", C_AMBER, onSubFwYes);
+    button(640, 300, "CANCEL", C_SKY, onSubFwNo);
+  } else if (st != SUBFW_CHECKING) {
+    button(250, 300, "CHECK", C_CYAN, wconn ? onSubFwCheck : nullptr);
+    if (latest) {
+      snprintf(t, sizeof(t), have && have >= latest ? "WRITE AGAIN" : "WRITE V%d", latest);
+      button(580, 360, t, C_GREEN, wconn ? onSubFwAsk : nullptr);
+    }
+  }
+  static const char *const help[] = {
+      "Connect the CoreS3 to the Tab5 USB-A with a data cable. Any CoreS3 can be used.",
+      "If it is not found: hold its reset button about 3 s until the green light comes on,",
+      "then write again. If it does not start afterwards, press the reset button once.",
+      "Units on the CoreS3 disconnect while it is being written."};
+  for (int i = 0; i < 4; i++) lbl(scr, help[i], C_DIM, &lv_font_montserrat_20, 250, 430 + i * 34);
+
+  lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clk(back, onSubFwBack, LV_EVENT_CLICKED, nullptr);
+}
+
 static void showDevice() {
   if (g_pwAsk >= 0) {  // just registered: go straight to the password entry when it needs one
     if (!bluetti_ble_slot_valid(g_pwAsk)) g_pwAsk = -1;
@@ -3418,16 +3538,20 @@ static void showDevice() {
   // CoreS3 sub unit (USB-A): state, and which side AUTO units use first
   {
     bool up = bluetti_relay_up();
-    lv_obj_t *rb = panel(scr, 470, 668, 770, 50, 0x0C141B, up ? C_GREEN : C_PANEL_BD);
+    lv_obj_t *rb = panel(scr, 470, 668, 420, 50, 0x0C141B, up ? C_GREEN : C_PANEL_BD);
     char t[80];
     if (up) snprintf(t, sizeof(t), "CORES3 %d/%d", bluetti_ble_relay_links(), bluetti_relay_max_links());
     else bluetti_relay_status(t, sizeof(t));
     lv_obj_t *sl = lbl(rb, t, up ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(sl, LV_ALIGN_LEFT_MID, 18, 0);
-    lv_obj_t *pl = lbl(rb, bluetti_ble_prefer_relay() ? "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
+    lv_obj_align(sl, LV_ALIGN_LEFT_MID, 14, 0);
+    lv_obj_t *go = lbl(rb, ">", C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(go, LV_ALIGN_RIGHT_MID, -12, 0);
+    clk(rb, onSubFwOpen, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *pb = panel(scr, 900, 668, 340, 50, 0x0C141B, C_PANEL_BD);
+    lv_obj_t *pl = lbl(pb, bluetti_ble_prefer_relay() ? "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
                        &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(pl, LV_ALIGN_RIGHT_MID, -18, 0);
-    clk(rb, onPreferRelay, LV_EVENT_CLICKED, nullptr);
+    lv_obj_center(pl);
+    clk(pb, onPreferRelay, LV_EVENT_CLICKED, nullptr);
   }
 }
 

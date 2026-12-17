@@ -1,6 +1,6 @@
 // See bluetti_relay.h. USB host (P4 high-speed port = USB-A jack) + CDC-ACM.
 // The CoreS3 shows up as Espressif's built-in "USB Serial/JTAG" (303A:1001).
-// DTR/RTS are never touched: on that device they mean reset / download mode.
+// DTR/RTS mean reset / download mode on that device: only flash_now() uses them.
 #include "bluetti_relay.h"
 
 #include <cstdio>
@@ -16,6 +16,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "relay_proto.h"
+#include "rom_flash.h"
 #include "usb/cdc_acm_host.h"
 #include "usb/usb_host.h"
 
@@ -26,15 +27,26 @@ static StreamBufferHandle_t s_rx;
 static SemaphoreHandle_t s_tx_lock;  // guards s_dev
 static cdc_acm_dev_hdl_t s_dev;
 static volatile bool s_gone, s_up, s_mismatch;
-static volatile int s_max;
+static volatile int s_max, s_fw;
 static volatile bool s_retry;    // receiving stopped on a USB error: open the port again
 static volatile bool s_host_ok, s_open;
 static volatile int s_errs, s_open_err;
 static volatile uint32_t s_rx_bytes;  // since the port was opened
+static struct {  // firmware to write, handed to the relay task (it owns the port)
+  const uint8_t *img;
+  size_t len, errn;
+  const char *md5;
+  void (*on_stage)(int, int);
+  char *err;
+  bool ok;
+} s_fl;
+static volatile bool s_fl_req;
+static SemaphoreHandle_t s_fl_done;
 
 bool bluetti_relay_up(void) { return s_up; }
 bool bluetti_relay_mismatch(void) { return s_mismatch; }
 int bluetti_relay_max_links(void) { return s_up ? s_max : 0; }
+int bluetti_relay_fw(void) { return s_up ? s_fw : 0; }
 // What is wrong while it is not up, for the DEVICE screen. Returns a number that
 // changes with the text.
 int bluetti_relay_status(char *buf, int n) {
@@ -93,18 +105,97 @@ static void set_up(bool up) {
   s_on_state(up);
 }
 
+static cdc_acm_host_device_config_t port_cfg(void) {
+  cdc_acm_host_device_config_t cfg = {};
+  cfg.connection_timeout_ms = 1000;
+  cfg.out_buffer_size = 512;
+  cfg.in_buffer_size = 0;  // one packet per transfer: replies are never held back
+  cfg.event_cb = on_event;
+  cfg.data_cb = on_rx;
+  return cfg;
+}
+
+// ---- writing the CoreS3's firmware ----
+struct FlashIo : romflash::Io {
+  cdc_acm_dev_hdl_t dev = nullptr;
+  bool dead() { return s_gone || s_retry; }
+  bool write(const uint8_t *d, size_t n) override {
+    return !dead() && cdc_acm_host_data_tx_blocking(dev, d, n, 2000) == ESP_OK;
+  }
+  size_t read(uint8_t *d, size_t n, uint32_t ms) override {
+    uint32_t until = now() + ms;
+    for (;;) {  // short waits, to notice a lost device
+      size_t k = xStreamBufferReceive(s_rx, d, n, pdMS_TO_TICKS(20));
+      if (k || dead() || (int32_t)(until - now()) <= 0) return k;
+    }
+  }
+  void lines(bool dtr, bool rts) override {
+    if (!s_gone) cdc_acm_host_set_control_line_state(dev, dtr, rts);
+  }
+  void delay(uint32_t ms) override { vTaskDelay(pdMS_TO_TICKS(ms)); }
+  uint32_t now() override { return (uint32_t)(esp_timer_get_time() / 1000); }
+  void drop_input() override {
+    uint8_t b[64];
+    while (xStreamBufferReceive(s_rx, b, sizeof(b), 0)) {}
+  }
+  void stage(int st, int pct) override { s_fl.on_stage(st, pct); }
+};
+static bool flash_now(void) {
+  static FlashIo io;
+  static romflash::Flasher fl(io);
+  bool seen = false;
+  romflash::Result r = romflash::NO_CONNECT;
+  // The device may drop off the bus while it restarts: start over then.
+  for (int t = 0; t < 4; t++) {
+    if (t) vTaskDelay(pdMS_TO_TICKS(1000));
+    s_fl.on_stage(romflash::ST_CONNECT, 0);
+    s_gone = false;
+    s_retry = false;
+    xStreamBufferReset(s_rx);
+    cdc_acm_host_device_config_t cfg = port_cfg();
+    cfg.connection_timeout_ms = 2000;
+    if (cdc_acm_host_open(0x303A, 0x1001, 0, &cfg, &io.dev) != ESP_OK) continue;
+    seen = true;
+    r = fl.run(s_fl.img, s_fl.len, s_fl.md5);
+    ESP_LOGI(T, "flash try %d: result %d, last %04X", t + 1, r, fl.last_error());
+    cdc_acm_host_close(io.dev);
+    if (r == romflash::OK || r == romflash::WRONG_CHIP) break;
+  }
+  if (r == romflash::OK) return true;
+  if (!seen) snprintf(s_fl.err, s_fl.errn, "CoreS3 not found on USB-A");
+  else if (r == romflash::WRONG_CHIP) snprintf(s_fl.err, s_fl.errn, "this device is not an ESP32-S3");
+  else if (r == romflash::NO_CONNECT) snprintf(s_fl.err, s_fl.errn, "CoreS3 does not enter write mode");
+  else if (r == romflash::BAD_MD5) snprintf(s_fl.err, s_fl.errn, "check after writing failed");
+  else snprintf(s_fl.err, s_fl.errn, "writing failed (%04X)", fl.last_error());
+  return false;
+}
+bool bluetti_relay_flash(const uint8_t *img, size_t len, const char *md5hex, void (*on_stage)(int, int), char *err,
+                         size_t errn) {
+  if (!s_host_ok || !s_fl_done) {
+    snprintf(err, errn, "USB is not available - restart the Tab5");
+    return false;
+  }
+  s_fl = {img, len, errn, md5hex, on_stage, err, false};
+  s_fl_req = true;
+  xSemaphoreTake(s_fl_done, portMAX_DELAY);
+  return s_fl.ok;
+}
+
 static void relay_task(void *) {
   static relay::Parser parser;
   esp_pm_lock_handle_t pm = nullptr;  // keep the bus clock steady while USB is in use
   esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "relay_usb", &pm);
   int fails = 0;  // opened but never answered, in a row
   for (;;) {
-    cdc_acm_host_device_config_t cfg = {};
-    cfg.connection_timeout_ms = 1000;
-    cfg.out_buffer_size = 512;
-    cfg.in_buffer_size = 0;  // one packet per transfer: replies are never held back
-    cfg.event_cb = on_event;
-    cfg.data_cb = on_rx;
+    if (s_fl_req) {
+      if (pm) esp_pm_lock_acquire(pm);
+      s_fl.ok = flash_now();
+      if (pm) esp_pm_lock_release(pm);
+      fails = 0;
+      s_fl_req = false;
+      xSemaphoreGive(s_fl_done);
+    }
+    cdc_acm_host_device_config_t cfg = port_cfg();
     s_gone = false;
     s_retry = false;
     s_rx_bytes = 0;
@@ -125,7 +216,7 @@ static void relay_task(void *) {
     xSemaphoreGive(s_tx_lock);
 
     int64_t last_rx = 0, last_tx = 0, down_since = esp_timer_get_time();
-    while (!s_gone && !s_retry) {
+    while (!s_gone && !s_retry && !s_fl_req) {
       uint8_t buf[256];
       size_t n = xStreamBufferReceive(s_rx, buf, sizeof(buf), pdMS_TO_TICKS(100));
       if (n)
@@ -134,6 +225,7 @@ static void relay_task(void *) {
           if (type == relay::R_HELLO && len >= 2) {
             s_mismatch = d[0] != relay::PROTO_VER;
             s_max = d[1];
+            s_fw = len >= 3 ? d[2] : 0;
             if (!s_mismatch) {
               set_up(false);  // it restarted: its links are gone
               set_up(true);
@@ -160,7 +252,7 @@ static void relay_task(void *) {
     xSemaphoreGive(s_tx_lock);
     s_open = false;
     cdc_acm_host_close(dev);
-    if (!s_gone && ++fails % 2 == 0) {  // reopening did not help: restart the USB port
+    if (!s_gone && !s_fl_req && ++fails % 2 == 0) {  // reopening did not help: restart the USB port
       ESP_LOGW(T, "no answer, restarting the USB port");
       usb_host_lib_set_root_port_power(false);
       vTaskDelay(pdMS_TO_TICKS(500));
@@ -195,6 +287,7 @@ void bluetti_relay_start(relay_frame_cb on_frame, relay_state_cb on_state) {
   }
   s_rx = xStreamBufferCreateWithCaps(4096, 1, caps);
   s_tx_lock = xSemaphoreCreateMutex();
+  s_fl_done = xSemaphoreCreateBinary();
   // Runs the key exchange of units behind the CoreS3, hence the stack.
   s_host_ok = s_rx && s_tx_lock;
   if (s_host_ok) xTaskCreateWithCaps(relay_task, "relay", 8192, nullptr, 4, nullptr, caps);

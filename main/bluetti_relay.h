@@ -14,4 +14,10 @@ bool bluetti_relay_up(void);         // sub unit answered and is usable
 bool bluetti_relay_mismatch(void);   // it answered, but with another protocol version
 int bluetti_relay_max_links(void);   // 0 while not up
 int bluetti_relay_status(char *buf, int n);  // why it is not up (text; buf may be NULL)
+int bluetti_relay_fw(void);          // sub unit firmware number, 0 = not told (v3 and older) or not up
+// Write firmware to the device on the USB-A port (blocks, takes about half a
+// minute). img: complete image for address 0, must stay valid until it returns.
+// on_stage(romflash::ST_*, percent). False: err holds a short English reason.
+bool bluetti_relay_flash(const uint8_t *img, size_t len, const char *md5hex, void (*on_stage)(int st, int pct),
+                         char *err, size_t errn);
 bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);

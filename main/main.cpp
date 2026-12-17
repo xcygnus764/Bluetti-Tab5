@@ -434,6 +434,8 @@ static volatile long g_pendingEpoch = 0;  // clock to apply (UTC epoch) from the
 // agrees, or when the grace expires (so a failed command still shows reality).
 static int64_t g_acHold[BLUETTI_MAX_UNITS] = {0};
 static int64_t g_dcHold[BLUETTI_MAX_UNITS] = {0};
+static int g_statsPeriod = 0;  // stats screen: 0 day, 1 month, 2 year
+static int g_statsOffset = 0;  // stats screen: 0 = current period, -1 = previous day/month/year
 static bool g_webStarted = false;         // web / Siri server started once Wi-Fi is up
 // ---- heap diagnostics (reboot-on-AC-off investigation) ----
 // Internal RAM is the tight pool on the P4 (BLE x2 + LVGL + esp-hosted). If a
@@ -786,7 +788,7 @@ static void onNav(lv_event_t *e) {
   if (i == 3) showDevice();
   else if (i == 2) showLight();
   else if (i == 1) { if (g_settingsActive) showUpdate(); else showSettings(); }  // SETUP again -> FIRMWARE
-  else showStats();
+  else { g_statsOffset = 0; g_statsPeriod = 0; showStats(); }  // STATS button = back to default view
 }
 static void onBack(lv_event_t *) { showDashboard(); }
 static void onPickUnit(lv_event_t *e) {
@@ -2542,20 +2544,72 @@ static void fmtEnergyF(char *b, size_t n, float wh) {
   else
     snprintf(b, n, "%.0f Wh", wh);
 }
-static void onStatsReset(lv_event_t *) {
-  bluetti_stats_reset();
-  showStats();
+// Calendar date for the current period+offset: now shifted by offset day/month/year.
+static void statTarget(int period, int offset, int *Y, int *Mo, int *D) {
+  struct tm t;
+  if (!nowTm(&t)) { *Y = *Mo = *D = 0; return; }
+  if (period == 0) t.tm_mday += offset;
+  else if (period == 1) t.tm_mon += offset;
+  else t.tm_year += offset;
+  t.tm_isdst = -1;
+  mktime(&t);  // normalise the shifted date
+  *Y = t.tm_year + 1900; *Mo = t.tm_mon + 1; *D = t.tm_mday;
 }
-static int g_statsPeriod = 0;  // 0 day, 1 month, 2 year
 static void onStatsPeriod(lv_event_t *e) {
-  g_statsPeriod = (int)(intptr_t)lv_event_get_user_data(e);
+  int newp = (int)(intptr_t)lv_event_get_user_data(e);
+  if (newp == g_statsPeriod) { showStats(); return; }  // same granularity: keep the current view
+  // Keep the viewed time context when changing granularity (don't jump to today),
+  // landing on the FIRST sub-period of the viewed range, never in the future:
+  //   MONTH(Nov) -> DAY = Nov 1;  YEAR(2025) -> DAY = 2025-01-01 / MONTH = Jan 2025;
+  //   DAY -> its month / year;  MONTH -> its year. Step right to walk forward (<= today).
+  int vY, vMo, vD;
+  statTarget(g_statsPeriod, g_statsOffset, &vY, &vMo, &vD);  // date currently shown
+  struct tm now;
+  if (vY == 0 || !nowTm(&now)) { g_statsPeriod = newp; g_statsOffset = 0; showStats(); return; }
+  int nowY = now.tm_year + 1900, nowMo = now.tm_mon + 1, oldp = g_statsPeriod;
+  int off = 0;
+  if (newp == 2) {                   // -> YEAR: the viewed year
+    off = vY - nowY;
+  } else if (newp == 1) {            // -> MONTH: first month of the viewed range
+    int mo = (oldp == 2) ? 1 : vMo;  // from YEAR -> January; from DAY -> that day's month
+    off = (vY * 12 + (mo - 1)) - (nowY * 12 + (nowMo - 1));
+  } else {                           // -> DAY: first day of the viewed range (never future)
+    int mo = (oldp == 2) ? 1 : vMo;  // from YEAR -> Jan 1; from MONTH -> 1st of that month
+    struct tm t = {};
+    t.tm_year = vY - 1900; t.tm_mon = mo - 1; t.tm_mday = 1; t.tm_isdst = -1;
+    time_t tt = mktime(&t);
+    struct tm td = now; td.tm_hour = td.tm_min = td.tm_sec = 0; td.tm_isdst = -1;
+    time_t tnow = mktime(&td);
+    if (tt > tnow) tt = tnow;         // never show a future day
+    off = (int)((tt - tnow) / 86400);
+  }
+  g_statsPeriod = newp;
+  g_statsOffset = off;
   showStats();
 }
-// tap a graph to cycle DAY -> MONTH -> YEAR -> DAY
-static void onStatsCycle(lv_event_t *) {
-  g_statsPeriod = (g_statsPeriod + 1) % 3;
+// Tap the left half of the stats screen = previous day/month/year, right half = next
+// (capped at the current period — no future). Period TYPE is switched only by the
+// three DAY/MONTH/YEAR buttons at the top; the STATS nav button resets to default.
+// Step the stats date. dir<0 = older (left), dir>0 = newer (right); mag = 1 for a
+// tap, 5 for a long press ("jump 5" — 5 days in DAY view, 5 months/years otherwise).
+static void statsStep(int dir, int mag) {
+  int lo = g_statsPeriod == 0 ? -366 : g_statsPeriod == 1 ? -36 : -10;
+  if (dir < 0) { g_statsOffset -= mag; if (g_statsOffset < lo) g_statsOffset = lo; }
+  else { g_statsOffset += mag; if (g_statsOffset > 0) g_statsOffset = 0; }  // never future
   showStats();
 }
+// Which side was tapped: -1 left, +1 right, 0 = dead zone (centre band, or the top
+// row where the DAY/MONTH/YEAR buttons live, so those are never hit by mistake).
+static int statsTapSide(void) {
+  lv_indev_t *dev = lv_indev_active();
+  lv_point_t p = {0, 0};
+  if (dev) lv_indev_get_point(dev, &p);
+  if (p.y < 120) return 0;
+  if (p.x >= 560 && p.x <= 720) return 0;
+  return p.x < 560 ? -1 : 1;
+}
+static void onStatsNav(lv_event_t *) { int s = statsTapSide(); if (s) statsStep(s, 1); }
+static void onStatsNavFast(lv_event_t *) { int s = statsTapSide(); if (s) statsStep(s, 5); }
 
 // Per-bucket accumulators used while reading the CSV logs.
 struct StatAcc {
@@ -2587,17 +2641,17 @@ static void accFile(int unit, const char *path, StatAcc *a, int b) {
 //   period 2 YEAR -> 12 monthly buckets of THIS YEAR  (x = month 1..12)
 // Fills energy (Wh) and, for buckets with data, average SOC / IN / OUT watts;
 // empty buckets get soc = -1 (so the line charts can skip them).
-static int statBuckets(int unit, int period, float *inWh, float *outWh, float *soc, float *inW, float *outW) {
+static int statBuckets(int unit, int period, int offset, float *inWh, float *outWh, float *soc, float *inW, float *outW) {
   int nb = period == 0 ? 24 : period == 1 ? 31 : 12;
   static StatAcc acc[31];
   for (int i = 0; i < nb; i++) acc[i] = StatAcc{};
-  struct tm now;
-  bool haveNow = nowTm(&now);
-  int Y = now.tm_year + 1900, Mo = now.tm_mon + 1;
+  int Y, Mo, D;
+  statTarget(period, offset, &Y, &Mo, &D);  // date for this period+offset
+  bool haveNow = (Y != 0);
 
-  if (haveNow && period == 0) {  // hourly, today's file, bucket by HH
+  if (haveNow && period == 0) {  // hourly, the selected day's file, bucket by HH
     char full[48];
-    snprintf(full, sizeof(full), "/sdcard/%04d%02d%02d.csv", Y, Mo, now.tm_mday);
+    snprintf(full, sizeof(full), "/sdcard/%04d%02d%02d.csv", Y, Mo, D);
     FILE *f = fopen(full, "rb");
     if (f) {
       char line[200];
@@ -2679,15 +2733,25 @@ static void showStats() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  char title[40];
-  snprintf(title, sizeof(title), "STATISTICS  -  Unit %d", cur + 1);
-  lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
+  // date currently shown on the graphs (period + offset)
+  int tY, tMo, tD;
+  statTarget(g_statsPeriod, g_statsOffset, &tY, &tMo, &tD);
+  char datestr[16];
+  if (g_statsPeriod == 0) snprintf(datestr, sizeof(datestr), "%04d-%02d-%02d", tY, tMo, tD);
+  else if (g_statsPeriod == 1) snprintf(datestr, sizeof(datestr), "%04d-%02d", tY, tMo);
+  else snprintf(datestr, sizeof(datestr), "%04d", tY);
+  const char *gran = g_statsPeriod == 0 ? "by hour" : g_statsPeriod == 1 ? "by day" : "by month";
+
+  lbl(scr, "STATS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char sub[40];
+  snprintf(sub, sizeof(sub), "Unit %d    %s", cur + 1, datestr);  // unit + the viewed date
+  lbl(scr, sub, C_SKY, &lv_font_montserrat_28, 440, 66);
 
   // period tabs (group the energy history below by day / month / year)
   const char *pn[3] = {"DAY", "MONTH", "YEAR"};
   for (int i = 0; i < 3; i++) {
     bool on = g_statsPeriod == i;
-    lv_obj_t *b = panel(scr, 912 + i * 110, 60, 100, 48, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_t *b = panel(scr, 828 + i * 146, 60, 126, 48, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
     lv_obj_t *l = lbl(b, pn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
@@ -2697,15 +2761,17 @@ static void showStats() {
   // energy/SOC/power per time bucket of the selected period, from the SD logs:
   // DAY -> 24 hours (0..23), MONTH -> 31 days (1..31), YEAR -> 12 months
   static float binIn[31], binOut[31], binSoc[31], binInW[31], binOutW[31];
-  int nb = statBuckets(cur, g_statsPeriod, binIn, binOut, binSoc, binInW, binOutW);
-  const char *xperiod = g_statsPeriod == 0 ? "by hour" : g_statsPeriod == 1 ? "by day" : "by month";
+  int nb = statBuckets(cur, g_statsPeriod, g_statsOffset, binIn, binOut, binSoc, binInW, binOutW);
+  char xperiod[40];
+  snprintf(xperiod, sizeof(xperiod), "%s  -  %s", datestr, gran);
 
   // top line charts share the period's time axis (empty buckets are skipped)
-  char soclbl[40];
+  char soclbl[64];
   snprintf(soclbl, sizeof(soclbl), "SOC (%%)  -  %s", xperiod);
   lbl(scr, soclbl, C_DIM, &lv_font_montserrat_14, 250, 112);
   lv_obj_t *c1 = makeChart(scr, 250, 132, 990, 156, 0, 100);
-  clk(c1, onStatsCycle, LV_EVENT_CLICKED, nullptr);  // tap graph = next period
+  clk(c1, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
+  lv_obj_add_event_cb(c1, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lv_obj_set_style_width(c1, 6, LV_PART_INDICATOR);  // show data-point dots
   lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
   lv_obj_set_style_radius(c1, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
@@ -2714,7 +2780,7 @@ static void showStats() {
   for (int i = 0; i < nb; i++)
     lv_chart_set_next_value(c1, ss, binSoc[i] < 0 ? LV_CHART_POINT_NONE : (int)(binSoc[i] + 0.5f));
 
-  char pwlbl[40];
+  char pwlbl[96];
   snprintf(pwlbl, sizeof(pwlbl), "POWER  IN / OUT (avg W)  -  %s", xperiod);
   lbl(scr, pwlbl, C_DIM, &lv_font_montserrat_14, 250, 300);
   lbl(scr, "IN", C_GREEN, &lv_font_montserrat_14, 1150, 300);
@@ -2725,7 +2791,8 @@ static void showStats() {
     if ((int)binOutW[i] > pmax) pmax = (int)binOutW[i];
   }
   lv_obj_t *c2 = makeChart(scr, 250, 320, 990, 156, 0, pmax);
-  clk(c2, onStatsCycle, LV_EVENT_CLICKED, nullptr);  // tap graph = next period
+  clk(c2, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
+  lv_obj_add_event_cb(c2, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lv_obj_set_style_width(c2, 6, LV_PART_INDICATOR);  // show data-point dots
   lv_obj_set_style_height(c2, 6, LV_PART_INDICATOR);
   lv_obj_set_style_radius(c2, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
@@ -2740,16 +2807,24 @@ static void showStats() {
 
   bluetti_stats_t st;
   bluetti_stats_get(&st);
-  float pin = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
-  float pout = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
-  const char *plab = g_statsPeriod == 0 ? "today (hourly)" : g_statsPeriod == 1 ? "this month (daily)" : "this year (monthly)";
+  float pin, pout;
+  if (g_statsOffset == 0) {  // current period: use the live running totals
+    pin = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
+    pout = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
+  } else {  // a past day/month/year: sum the reconstructed buckets
+    pin = pout = 0;
+    for (int i = 0; i < nb; i++) { pin += binIn[i]; pout += binOut[i]; }
+  }
+  char plab[32];
+  snprintf(plab, sizeof(plab), "%s  (%s)", datestr, gran);
 
   lv_obj_t *ep = panel(scr, 250, 486, 990, 150, C_TILE, C_TILE_BD);
-  clk(ep, onStatsCycle, LV_EVENT_CLICKED, nullptr);  // tap graph = next period
+  clk(ep, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
+  lv_obj_add_event_cb(ep, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lbl(ep, "ENERGY (Wh)", C_DIM, &lv_font_montserrat_14, 16, 8);
   lbl(ep, "IN", C_GREEN, &lv_font_montserrat_14, 180, 8);
   lbl(ep, "OUT", C_SKY, &lv_font_montserrat_14, 230, 8);
-  char tt[80], ea[24], eb[24];
+  char tt[128], ea[24], eb[24];
   fmtEnergyF(ea, sizeof(ea), pin);
   fmtEnergyF(eb, sizeof(eb), pout);
   snprintf(tt, sizeof(tt), "%s  IN %s  OUT %s", plab, ea, eb);
@@ -2790,20 +2865,11 @@ static void showStats() {
   // session peaks
   int pi = 0, po = 0, ms = 0;
   bluetti_trend_peaks(cur, &pi, &po, &ms);
-  lv_obj_t *pp = panel(scr, 688, 638, 552, 60, C_TILE, C_TILE_BD);
+  lv_obj_t *pp = panel(scr, 250, 638, 990, 60, C_TILE, C_TILE_BD);
   char pk[56];
   snprintf(pk, sizeof(pk), "PEAK IN %dW  OUT %dW  MIN SOC %d%%", pi, po, ms);
   lbl(pp, pk, C_LIGHT, &lv_font_montserrat_28, 18, 14);
 
-  lv_obj_t *rst = panel(scr, 250, 638, 200, 60, 0x2A1012, 0x6B2630);
-  lv_obj_set_style_border_width(rst, 2, 0);
-  lv_obj_t *rl = lbl(rst, "RESET", 0xF08080, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(rl);
-  clk(rst, onStatsReset, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *back = panel(scr, 468, 638, 200, 60, 0x0C141B, C_PANEL_BD);
-  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(bl);
-  clk(back, onBack, LV_EVENT_CLICKED, nullptr);
 }
 
 // ---- device setup: registered slots (left) + nearby devices (right) ----

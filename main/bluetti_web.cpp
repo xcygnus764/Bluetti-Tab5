@@ -10,6 +10,8 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <algorithm>
+#include <vector>
 
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -475,9 +477,10 @@ static esp_err_t h_sd(httpd_req_t *req) {
   if (!d) {
     h += "<p>SD カードがありません。</p>";
   } else {
-    h += "<ul>";
+    // Grouped by kind, each group in name order (dates / numbers ascending).
+    struct Ent { int kind; std::string name; long kb; };
+    std::vector<Ent> ents;
     struct dirent *e;
-    int count = 0;
     while ((e = readdir(d)) != nullptr) {
       size_t L = strlen(e->d_name);
       bool isCsv = L >= 5 && strcasecmp(e->d_name + L - 4, ".csv") == 0;  // *.csv (any case)
@@ -489,17 +492,33 @@ static esp_err_t h_sd(httpd_req_t *req) {
                     strcasecmp(e->d_name + L - 4, ".txt") == 0;           // frame-logger diagnostic
       bool isShot = strncasecmp(e->d_name, "scr", 3) == 0 && L >= 5 &&
                     strcasecmp(e->d_name + L - 4, ".bmp") == 0;           // screenshot (status bar hold)
-      if (!isCsv && !isBoot && !isDump && !isFlog && !isShot) continue;
+      bool isDay = isCsv && L == 12 && isdigit((unsigned char)e->d_name[0]);  // YYYYMMDD.CSV
+      int kind = isDay ? 0 : isCsv ? 1 : isShot ? 2 : isBoot ? 3 : isDump ? 4 : isFlog ? 5 : -1;
+      if (kind < 0) continue;
       char full[300];
       snprintf(full, sizeof(full), "/sdcard/%s", e->d_name);
       struct stat st;
       long kb = (stat(full, &st) == 0) ? (long)(st.st_size / 1024) : 0;
-      h += "<li><a href='/sd/file?name=" + std::string(e->d_name) + "'>" + e->d_name + "</a>  (" +
-           std::to_string(kb) + " KB)</li>";
-      count++;
+      ents.push_back({kind, e->d_name, kb});
     }
     closedir(d);
-    h += "</ul>";
+    std::sort(ents.begin(), ents.end(), [](const Ent &x, const Ent &y) {
+      if (x.kind != y.kind) return x.kind < y.kind;
+      return strcasecmp(x.name.c_str(), y.name.c_str()) < 0;
+    });
+    static const char *const title[6] = {"1分ごとの記録（日付順）", "その他の記録（CSV）", "スクリーンショット",
+                                         "起動・操作の履歴", "レジスタ調査", "通信の記録（FLOG）"};
+    int count = 0, cur = -1;
+    for (const Ent &x : ents) {
+      if (x.kind != cur) {
+        if (cur >= 0) h += "</ul>";
+        cur = x.kind;
+        h += std::string("<h3>") + title[cur] + "</h3><ul>";
+      }
+      h += "<li><a href='/sd/file?name=" + x.name + "'>" + x.name + "</a>  (" + std::to_string(x.kb) + " KB)</li>";
+      count++;
+    }
+    if (cur >= 0) h += "</ul>";
     if (!count) h += "<p>ログファイルはまだありません。</p>";
   }
   // register survey: start it from here, then download REGDUMPn.TXT above

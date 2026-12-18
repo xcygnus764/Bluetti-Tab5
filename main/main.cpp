@@ -3699,12 +3699,13 @@ static void showDevice() {
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
       lbl(p, s, C_LIGHT, &lv_font_montserrat_28, 222, 64);
     }
+    // which radio carries it: large, on the status row (was a small note top right)
     if (int via = bluetti_ble_slot_via(i)) {
-      lv_obj_t *vl = lbl(p, via == 2 ? "via CoreS3" : "via Tab5", via == 2 ? C_SKY : C_DIM, &lv_font_montserrat_14, 0, 0);
-      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -16, 8);
+      lv_obj_t *vl = lbl(p, via == 2 ? "CoreS3" : "Tab5", via == 2 ? C_SKY : C_LIGHT, &lv_font_montserrat_28, 0, 0);
+      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -16, 64);
     }
     lv_obj_t *gear = lbl(p, "SETTINGS >", C_SKY, &lv_font_montserrat_14, 0, 0);
-    lv_obj_align(gear, LV_ALIGN_BOTTOM_RIGHT, -16, -10);
+    lv_obj_align(gear, LV_ALIGN_TOP_RIGHT, -16, 8);
     clk(p, onSlotOpen, LV_EVENT_CLICKED, (void *)(intptr_t)i);
   }
   lv_obj_update_layout(reg);                      // content height known

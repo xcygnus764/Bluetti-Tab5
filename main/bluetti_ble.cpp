@@ -146,6 +146,8 @@ static volatile int s_packs_n[BLUETTI_MAX_UNITS];          // networked battery 
 static uint8_t s_own_addr_type = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_connecting = false;  // one connect attempt at a time
+static volatile int64_t s_connect_at = 0;    // when it started
+static volatile int s_connect_slot = -1;
 static volatile bool s_shutdown = false;    // set before an OTA reboot: stop (re)connecting
 static SemaphoreHandle_t s_wake[2] = {nullptr, nullptr};  // wakes the poll loops ([0] Tab5 C6, [1] CoreS3)
 static void wake_polls(void) {
@@ -666,9 +668,34 @@ static void link_prepare(int i, const ble_addr_t *addr) {  // after route_claim(
   xSemaphoreGive(lk.live_lock);
   set_live(lk, false, true);
 }
+// A connect that never reports back (seen with 13 units: the 5th Tab5 unit sat
+// on CONNECTING and the Tab5 stopped scanning for good) blocks every later
+// connect on the Tab5's own radio. Its own timeout is 8 s: past 15 s cancel it,
+// past 20 s give up on it and start scanning again.
+static void connect_watchdog(void) {
+  if (!s_connecting) return;
+  int64_t age = esp_timer_get_time() - s_connect_at;
+  if (age < 15000000) return;
+  static int64_t cancelled_for = -1;
+  if (cancelled_for != s_connect_at) {
+    cancelled_for = s_connect_at;
+    int rc = ble_gap_conn_cancel();
+    conn_log("connect slot %d: no answer in 15 s - cancel (rc=%d)", s_connect_slot, rc);
+    return;
+  }
+  if (age < 20000000) return;
+  int i = s_connect_slot;
+  conn_log("connect slot %d: still no answer - dropped, scanning again", i);
+  if (i >= 0 && i < BLUETTI_MAX_UNITS && L[i].in_use && !L[i].relay && L[i].conn == BLE_HS_CONN_HANDLE_NONE)
+    free_link(L[i]);
+  s_connecting = false;
+  maybe_scan();
+}
 static void connect_slot(int i, const ble_addr_t *addr) {
   Link &lk = L[i];
   link_prepare(i, addr);
+  s_connect_at = esp_timer_get_time();
+  s_connect_slot = i;
   s_connecting = true;
   ble_gap_disc_cancel();
   s_scanning = false;
@@ -2127,6 +2154,7 @@ static void poll_task(void *arg) {
     if (sd == 0) {  // SD-card logs: one task is enough
       tlog_service();
       flog_service();
+      connect_watchdog();
     }
     cmd_service(sd, nullptr);
 

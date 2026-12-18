@@ -33,6 +33,7 @@
 #include "host/ble_att.h"
 #include "host/ble_uuid.h"
 
+#include "bluetti_c6.h"
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
 #include "bluetti_relay.h"
@@ -512,7 +513,8 @@ static void free_link(Link &lk) {
 }
 
 // ---- which radio carries a unit: the Tab5's own C6 or the CoreS3 sub unit ----
-static const int DIRECT_MAX = 3;                  // the C6 factory firmware holds 3 links
+// Links the Tab5's own C6 holds: 3 with the factory firmware, 8 with ours.
+#define DIRECT_MAX (bluetti_c6_links())
 static const int64_t ROUTE_WAIT_US = 10000000;    // AUTO: the preferred side gets this long first
 static uint8_t s_route[BLUETTI_MAX_UNITS];        // bt_route_t per slot
 static bool s_prefer_relay = false;
@@ -2302,9 +2304,20 @@ static void on_sync(void) {
   ble_hs_util_ensure_addr(0);
   ble_att_set_preferred_mtu(256);
   ESP_LOGI(T, "NimBLE synced with controller (C6 link OK)");
+  bluetti_c6_probe();  // how many links the C6 firmware holds (3 factory, 8 our build)
   start_scan();
 }
-static void on_reset(int reason) { ESP_LOGW(T, "NimBLE reset, reason=%d", reason); }
+static void on_reset(int reason) {
+  ESP_LOGW(T, "NimBLE reset, reason=%d", reason);
+  // No answer from the controller (BLE_HS_ETIMEOUT_HCI): a C6 with esp-hosted
+  // 2.5.2+ (our 2.13 build) starts with Bluetooth off. Ask it once to switch on;
+  // NimBLE keeps retrying the sync every 2 s and gets through after that.
+  // The factory C6 firmware answers at once, so it never comes here.
+  // Asked again every 5th try (~10 s): right after a C6 firmware update the C6
+  // may still be restarting when the first request goes out.
+  static int misses = 0;
+  if (reason == BLE_HS_ETIMEOUT_HCI && misses++ % 5 == 0) bluetti_c6_bt_on();
+}
 
 static void host_task(void *param) {
   ESP_LOGI(T, "NimBLE host task running");
@@ -2341,7 +2354,7 @@ int bluetti_ble_register_nearby(int i) {
   int ex = slot_of(nearby[i].mac);
   if (ex >= 0) { xSemaphoreGive(s_reg_lock); return ex; }
   int s = -1;
-  if (bluetti_ble_unit_count() < DIRECT_MAX + bluetti_relay_max_links())  // no sub unit: 3 units
+  if (bluetti_ble_unit_count() < DIRECT_MAX + bluetti_relay_max_links())  // no sub unit: 3 units (8 with our C6 firmware)
     for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
       if (!slots[k].valid) { s = k; break; }
   if (s < 0) { xSemaphoreGive(s_reg_lock); return -1; }

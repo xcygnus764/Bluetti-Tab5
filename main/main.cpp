@@ -20,6 +20,7 @@
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
 #include "bluetti_subfw.h"
+#include "bluetti_c6.h"
 #include "bluetti_crypto.h"
 #include "bluetti_light.h"
 #include "bluetti_modbus.h"
@@ -381,11 +382,6 @@ struct TimeEst {
   bool ok, station, charging, idle;
   float hours;
 };
-static double hrSum(const double *b) {
-  double s = 0;
-  for (int k = 0; k < 60; k++) s += b[k];
-  return s;
-}
 static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
   TimeEst t = {false, false, false, false, 0};
   int stMin = L.chgState == 1 ? L.minFull : L.minEmpty;  // station's own figure
@@ -404,7 +400,18 @@ static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
   float rem = en[i].remValid ? (float)en[i].remWh : (L.soc >= 0 ? L.soc * cap / 100.0f : -1);
   if (rem < 0) return t;
   if (rem > cap) rem = cap;
-  float netW = (float)(hrSum(en[i].hrOut) - hrSum(en[i].hrIn)) * 60.0f / mins;  // +ve = discharging
+  // Average over the last 10 minutes, not the hour: with a whole hour, a load
+  // switched on 20 min ago still showed less than half its weight (EB3A:
+  // station 0.9 h, Tab5 2:32). The current minute counts by how far it has run.
+  int n = mins < 10 ? mins : 10;
+  double eOut = 0, eIn = 0;
+  for (int k = 0; k <= n; k++) {
+    int b = (en[i].bucket - k + 60) % 60;
+    eOut += en[i].hrOut[b];
+    eIn += en[i].hrIn[b];
+  }
+  float spanMin = n + (float)((now - en[i].bucketStart) % 60000000LL) / 60000000.0f;
+  float netW = (float)(eOut - eIn) * 60.0f / spanMin;  // +ve = discharging
   t.ok = true;
   if (netW > 1.0f) {
     t.hours = rem / netW;  // discharging: time to empty
@@ -1030,11 +1037,11 @@ static void battRefresh() {
   lv_obj_set_style_text_color(g_battLbl, lv_color_hex(col), 0);
 }
 
-// Bluetooth links in the status bar: "S" + 5 dots = carried by the CoreS3 sub
-// unit (shown only while it is there), "B" + 3 dots = the Tab5's own links.
-// Green = connected, amber = connecting or waiting for its password.
-static const int BLE_OWN = 3, BLE_SUB = 5;
-static lv_obj_t *g_bleDot[2][BLE_SUB], *g_bleTag[2];  // [0] Tab5, [1] CoreS3
+// Bluetooth links in the status bar, as numbers: "B 2/8" = the Tab5's own C6
+// (3 with the factory firmware, 8 with ours), "S 3/5" = the CoreS3 sub unit
+// (shown only while it is there). Green = all connected, amber = one is
+// connecting or waiting for its password, grey = none.
+static lv_obj_t *g_bleTag[2];  // [0] Tab5, [1] CoreS3
 static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
   if (!g_bleTag[0]) return;
   int on[2] = {0, 0}, busy[2] = {0, 0};
@@ -1047,36 +1054,23 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
   }
   for (int s = 0; s < 2; s++) {
     bool show = s == 0 || bluetti_relay_up();
-    int n = s == 0 ? BLE_OWN : BLE_SUB;
     if (lv_obj_has_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN) == show) {
-      for (int i = -1; i < n; i++) {
-        lv_obj_t *o = i < 0 ? g_bleTag[s] : g_bleDot[s][i];
-        if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
-      }
+      if (show) lv_obj_remove_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN);
+      else lv_obj_add_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN);
     }
     if (!show) continue;
-    for (int i = 0; i < n; i++) {
-      lv_color_t c = lv_color_hex(i < on[s] ? C_GREEN : i < on[s] + busy[s] ? C_AMBER : 0x24414F);
-      if (!lv_color_eq(lv_obj_get_style_bg_color(g_bleDot[s][i], LV_PART_MAIN), c))
-        lv_obj_set_style_bg_color(g_bleDot[s][i], c, 0);  // only on a change: no needless redraws
-    }
+    char t[16];
+    snprintf(t, sizeof(t), "%s %d/%d", s == 0 ? "B" : "S", on[s], s == 0 ? bluetti_c6_links() : bluetti_relay_max_links());
+    if (strcmp(lv_label_get_text(g_bleTag[s]), t) != 0) lv_label_set_text(g_bleTag[s], t);  // only on a change
+    lv_color_t c = lv_color_hex(busy[s] ? C_AMBER : on[s] ? C_GREEN : 0x7FA6BA);
+    if (!lv_color_eq(lv_obj_get_style_text_color(g_bleTag[s], LV_PART_MAIN), c)) lv_obj_set_style_text_color(g_bleTag[s], c, 0);
   }
 }
 static void bleDotsCreate(lv_obj_t *status) {
-  const int sz = 12, gap = 18;
-  int x = 1280 - 24;  // right to left: B group, then S group
+  // right to left: B, then S; each label is right-aligned in a fixed slot
   for (int s = 0; s < 2; s++) {
-    int n = s == 0 ? BLE_OWN : BLE_SUB;
-    x -= n * gap;
-    for (int i = 0; i < n; i++) {
-      lv_obj_t *d = g_bleDot[s][i] = panel(status, x + i * gap + gap - sz, 21, sz, sz, 0x24414F, 0x24414F);
-      lv_obj_set_style_radius(d, sz / 2, 0);
-      lv_obj_set_style_border_width(d, 0, 0);
-    }
-    x -= 22;
-    g_bleTag[s] = lbl(status, s == 0 ? "B" : "S", C_LIGHT, &lv_font_montserrat_28, x, 12);
-    x -= 12;
+    g_bleTag[s] = lbl(status, s == 0 ? "B 0/3" : "S 0/5", C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(g_bleTag[s], LV_ALIGN_RIGHT_MID, s == 0 ? -24 : -150, 0);
   }
   bleDotsRefresh();
 }
@@ -1364,8 +1358,9 @@ static void onOvScroll(lv_event_t *) {
 static void onOvPrev(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage > 0 ? g_ovPage - 1 : 0) * OV_W, LV_ANIM_ON); }
 static void onOvNext(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage < OV_PAGES - 1 ? g_ovPage + 1 : g_ovPage) * OV_W, LV_ANIM_ON); }
 static void onOvAdd(lv_event_t *) { showDevice(); }
-// Can one more unit be registered? The Tab5 alone takes 3, the rest need the CoreS3.
-static bool roomForUnit() { return bluetti_ble_unit_count() < 3 + bluetti_relay_max_links(); }
+// Can one more unit be registered? The Tab5's own C6 takes 3 (factory firmware)
+// or 8 (our C6 build, read from its version); the rest need the CoreS3.
+static bool roomForUnit() { return bluetti_ble_unit_count() < bluetti_c6_links() + bluetti_relay_max_links(); }
 // ---- CELL: per-cell voltages + battery figures of the current unit ----
 // Opened from the "CELL >" button on the dashboard panel (CELL mode), or by
 // holding that panel.
@@ -1668,7 +1663,7 @@ static void showOverview() {
       lv_obj_t *p = lbl(c, room ? "+ ADD UNIT" : "(empty)", C_DIM, &lv_font_montserrat_28, 0, 0);
       lv_obj_align(p, LV_ALIGN_CENTER, 0, 0);
       if (!room) {
-        lv_obj_t *q = lbl(c, "needs the CoreS3 sub unit", C_DIM, &lv_font_montserrat_14, 0, 0);
+        lv_obj_t *q = lbl(c, bluetti_c6_links() < 8 ? "needs the CoreS3 sub unit or the C6 update" : "all 8 in use", C_DIM, &lv_font_montserrat_14, 0, 0);
         lv_obj_align(q, LV_ALIGN_CENTER, 0, 38);
       }
       clk(c, onOvAdd, LV_EVENT_SHORT_CLICKED, nullptr);
@@ -2398,6 +2393,7 @@ static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is op
   int pr = bluetti_ota_progress();
   if (st != g_otaLastState || pr != g_otaLastProg) showUpdate();  // state moved -> redraw
 }
+static void onC6FwOpen(lv_event_t *);
 static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
 static void onUpdApply(lv_event_t *) { bluetti_ota_apply(); showUpdate(); }
 static void onUpdBack(lv_event_t *) { showSettings(); }
@@ -2487,8 +2483,128 @@ static void showUpdate() {
     lv_obj_center(vl);
     clk(vb, onOpenVersions, LV_EVENT_CLICKED, nullptr);
   }
+  // the C6 radio chip's own firmware (Wi-Fi + Bluetooth)
+  if (!busy && st != OTA_DONE) {
+    lv_obj_t *cb6 = panel(scr, 960, 610, 280, 64, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(cb6, 2, 0);
+    lv_obj_center(lbl(cb6, "C6 RADIO", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(cb6, onC6FwOpen, LV_EVENT_CLICKED, nullptr);
+  }
   g_otaLastState = st;  // the tick redraws when this next changes
   g_otaLastProg = bluetti_ota_progress();
+}
+
+// ---- C6 RADIO: the Wi-Fi / Bluetooth chip's firmware, written over SDIO ----
+static bool g_c6Ask = false;
+static void showC6Fw();
+static unsigned c6FwSig() {
+  return (unsigned)bluetti_c6_state() * 101 + (bluetti_wifi_state() == BW_CONNECTED ? 70001 : 0) +
+         (unsigned)strlen(bluetti_c6_version()) * 7 + (unsigned)strlen(bluetti_c6_latest()) * 13;
+}
+static unsigned g_c6FwSig;
+static lv_obj_t *g_c6Bar, *g_c6Pct;
+static void c6FwProgress() {
+  int p = bluetti_c6_progress();
+  if (g_c6Bar) lv_obj_set_width(g_c6Bar, p < 1 ? 4 : 960 * p / 100);
+  if (g_c6Pct) lv_label_set_text_fmt(g_c6Pct, "%d%%", p);
+}
+static void c6FwTick() {
+  if (c6FwSig() != g_c6FwSig) showC6Fw();
+  else c6FwProgress();
+}
+static void onC6FwOpen(lv_event_t *) {
+  g_c6Ask = false;
+  if (!bluetti_c6_version()[0]) bluetti_c6_probe();  // Bluetooth may not have started
+  if (!bluetti_c6_busy() && bluetti_wifi_state() == BW_CONNECTED) bluetti_c6_check();
+  showC6Fw();
+}
+static void onC6FwCheck(lv_event_t *) { bluetti_c6_check(); showC6Fw(); }
+static void onC6FwAsk(lv_event_t *) { g_c6Ask = true; showC6Fw(); }
+static void onC6FwNo(lv_event_t *) { g_c6Ask = false; showC6Fw(); }
+static void onC6FwYes(lv_event_t *) {
+  g_c6Ask = false;
+  bluetti_c6_install();
+  showC6Fw();
+}
+static void onC6FwBack(lv_event_t *) { g_c6Ask = false; showUpdate(); }
+static void showC6Fw() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = c6FwTick;
+  g_c6FwSig = c6FwSig();
+  g_c6Bar = g_c6Pct = nullptr;
+  const c6fw_state_t st = bluetti_c6_state();
+  const bool busy = bluetti_c6_busy(), wconn = bluetti_wifi_state() == BW_CONNECTED;
+  const char *cur = bluetti_c6_version(), *latest = bluetti_c6_latest();
+  statusBar(scr);
+  if (!busy) sidebar(scr, true);  // stay here while writing
+  lbl(scr, "C6 RADIO", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  char t[120];
+  snprintf(t, sizeof(t), "Now: %s   Bluetooth links: %d", cur[0] ? (strcmp(cur, "old") == 0 ? "factory" : cur) : "...",
+           bluetti_c6_links());
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 140);
+  if (latest[0]) {
+    snprintf(t, sizeof(t), "GitHub: %s", latest);
+    lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 860, 140);
+  }
+
+  uint32_t lc = C_SKY;
+  const bool same = latest[0] && strcmp(cur, latest) == 0;
+  switch (st) {
+    case C6FW_CHECKING: snprintf(t, sizeof(t), "Checking GitHub..."); break;
+    case C6FW_DOWNLOAD: snprintf(t, sizeof(t), "1/2  Downloading..."); break;
+    case C6FW_WRITE: snprintf(t, sizeof(t), "2/2  Writing to the C6...  (do not power off)"); break;
+    case C6FW_RESTART: snprintf(t, sizeof(t), "Done. Restarting the Tab5..."); lc = C_GREEN; break;
+    case C6FW_ERROR: snprintf(t, sizeof(t), "Error: %s", bluetti_c6_error()); lc = C_AMBER; break;
+    default:
+      if (!wconn) { snprintf(t, sizeof(t), "Wi-Fi not connected (SETTINGS -> WI-FI)"); lc = C_AMBER; }
+      else if (!latest[0]) snprintf(t, sizeof(t), "Press CHECK.");
+      else if (same) { snprintf(t, sizeof(t), "Up to date."); lc = C_GREEN; }
+      else { snprintf(t, sizeof(t), "Ready to write %s.", latest); lc = C_GREEN; }
+      break;
+  }
+  lbl(scr, t, lc, &lv_font_montserrat_28, 250, 205);
+
+  if (busy) {
+    lv_obj_t *track = panel(scr, 250, 265, 960, 40, C_TILE, C_TILE_BD);
+    if (st == C6FW_DOWNLOAD || st == C6FW_WRITE) {
+      g_c6Bar = panel(track, 0, 0, 4, 40, C_GREEN, C_GREEN);
+      lv_obj_set_style_radius(g_c6Bar, 8, 0);
+      g_c6Pct = lbl(scr, "0%", C_LIGHT, &lv_font_montserrat_28, 250, 320);
+      c6FwProgress();
+    }
+    lbl(scr, "Units disconnect now. The Tab5 restarts by itself when it is done.", C_DIM, &lv_font_montserrat_28, 250, 400);
+    return;
+  }
+
+  auto button = [&](int x, int w, const char *text, uint32_t c, lv_event_cb_t cb) {
+    lv_obj_t *b = panel(scr, x, 300, w, 90, 0x0C141B, cb ? c : C_GRAY);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_center(lbl(b, text, cb ? c : C_DIM, &lv_font_montserrat_28, 0, 0));
+    if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
+  };
+  if (g_c6Ask) {
+    lbl(scr, "Write the C6 firmware? Keep a USB downloader at hand the first time.", C_AMBER, &lv_font_montserrat_28, 250, 250);
+    button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);
+    button(640, 300, "CANCEL", C_SKY, onC6FwNo);
+  } else if (st != C6FW_CHECKING) {
+    button(250, 300, "CHECK", C_CYAN, wconn ? onC6FwCheck : nullptr);
+    if (latest[0]) {
+      snprintf(t, sizeof(t), same ? "WRITE AGAIN" : "WRITE %s", latest);
+      button(580, 420, t, C_GREEN, wconn ? onC6FwAsk : nullptr);
+    }
+  }
+  static const char *const help[] = {
+      "The C6 chip carries Wi-Fi and Bluetooth. Factory firmware: 3 units, this one: 8.",
+      "Registered units and settings stay. Units reconnect after the restart.",
+      "If the C6 does not start afterwards, write it again with a USB downloader",
+      "(M5Stack ESP32 Downloader), or put the factory firmware back the same way."};
+  for (int i = 0; i < 4; i++) lbl(scr, help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
+
+  lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onC6FwBack, nullptr);
 }
 
 // ---- FIRMWARE VERSIONS (beta downgrade picker) ----
@@ -3551,7 +3667,7 @@ static void showDevice() {
     lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 18);
     if (!bluetti_ble_slot_valid(i)) {
       lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 18);
-      lbl(p, room ? "tap a unit on the right to add it" : "needs the CoreS3 sub unit", C_DIM, &lv_font_montserrat_14, 20, 74);
+      lbl(p, room ? "tap a unit on the right to add it" : bluetti_c6_links() < 8 ? "needs the CoreS3 sub unit or the C6 update" : "all 8 in use", C_DIM, &lv_font_montserrat_14, 20, 74);
       continue;
     }
     bluetti_live_t L;

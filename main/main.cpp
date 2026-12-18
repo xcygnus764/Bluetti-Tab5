@@ -1371,8 +1371,9 @@ static void onOvScroll(lv_event_t *) {
 static void onOvPrev(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage > 0 ? g_ovPage - 1 : 0) * OV_W, LV_ANIM_ON); }
 static void onOvNext(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage < OV_PAGES - 1 ? g_ovPage + 1 : g_ovPage) * OV_W, LV_ANIM_ON); }
 static void onOvAdd(lv_event_t *) { showDevice(); }
-// Can one more unit be registered? The Tab5 alone takes 3, the rest need the CoreS3.
-static bool roomForUnit() { return bluetti_ble_unit_count() < 3 + bluetti_relay_max_links(); }
+// Can one more unit be registered? The Tab5's own C6 takes 3 (factory firmware)
+// or 8 (our C6 build, read from its version); the rest need the CoreS3.
+static bool roomForUnit() { return bluetti_ble_unit_count() < bluetti_c6_links() + bluetti_relay_max_links(); }
 // ---- CELL: per-cell voltages + battery figures of the current unit ----
 // Opened from the "CELL >" button on the dashboard panel (CELL mode), or by
 // holding that panel.
@@ -1675,7 +1676,7 @@ static void showOverview() {
       lv_obj_t *p = lbl(c, room ? "+ ADD UNIT" : "(empty)", C_DIM, &lv_font_montserrat_28, 0, 0);
       lv_obj_align(p, LV_ALIGN_CENTER, 0, 0);
       if (!room) {
-        lv_obj_t *q = lbl(c, "needs the CoreS3 sub unit", C_DIM, &lv_font_montserrat_14, 0, 0);
+        lv_obj_t *q = lbl(c, bluetti_c6_links() < 8 ? "needs the CoreS3 sub unit or the C6 update" : "all 8 in use", C_DIM, &lv_font_montserrat_14, 0, 0);
         lv_obj_align(q, LV_ALIGN_CENTER, 0, 38);
       }
       clk(c, onOvAdd, LV_EVENT_SHORT_CLICKED, nullptr);
@@ -3679,7 +3680,7 @@ static void showDevice() {
     lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 18);
     if (!bluetti_ble_slot_valid(i)) {
       lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 18);
-      lbl(p, room ? "tap a unit on the right to add it" : "needs the CoreS3 sub unit", C_DIM, &lv_font_montserrat_14, 20, 74);
+      lbl(p, room ? "tap a unit on the right to add it" : bluetti_c6_links() < 8 ? "needs the CoreS3 sub unit or the C6 update" : "all 8 in use", C_DIM, &lv_font_montserrat_14, 20, 74);
       continue;
     }
     bluetti_live_t L;

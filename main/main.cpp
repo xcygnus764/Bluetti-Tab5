@@ -469,14 +469,25 @@ extern "C" void ui_event(int unit, const char *text, const char *src) {
   snprintf(e.src, sizeof(e.src), "%s", src ? src : "");
   xQueueSend(g_evQ, &e, 0);
 }
+// Light mode names: EB3A has low / high instead of cool / warm.
+static const char *ledName(int unit, int mode) {
+  static const char *const std4[4] = {"OFF", "COOL", "WARM", "SOS"};
+  static const char *const eb3a[4] = {"OFF", "LOW", "HIGH", "SOS"};
+  bool lh = false;
+  if (unit >= 0 && unit < BLUETTI_MAX_UNITS) {
+    char nm[24] = {0};
+    bluetti_ble_slot_name(unit, nm, sizeof(nm));
+    lh = strncmp(nm, "EB3A", 4) == 0;
+  }
+  return (lh ? eb3a : std4)[mode & 3];
+}
 // which: 0 AC, 1 DC, 2 built-in light (value = mode 0-3)
 extern "C" void ui_event_output(int unit, int which, int value, const char *src) {
   if (unit < 0 || unit >= BLUETTI_MAX_UNITS || which < 0 || which > 2) return;
   g_cmdAt[unit][which] = xTaskGetTickCount();
   g_cmdSet[unit][which] = true;
-  static const char *lm[4] = {"OFF", "COOL", "WARM", "SOS"};
   char t[40];
-  if (which == 2) snprintf(t, sizeof(t), "LIGHT %s request", lm[value & 3]);
+  if (which == 2) snprintf(t, sizeof(t), "LIGHT %s request", ledName(unit, value));
   else snprintf(t, sizeof(t), "%s %s request", which == 0 ? "AC" : "DC", value ? "ON" : "OFF");
   ui_event(unit, t, src);
 }
@@ -489,7 +500,6 @@ static bool evOurs(int unit, int which) {
 static void eventsObserve(int i, const bluetti_live_t &L) {
   static int8_t pConn[BLUETTI_MAX_UNITS] = {0};
   static int8_t pAc[BLUETTI_MAX_UNITS], pDc[BLUETTI_MAX_UNITS], pLed[BLUETTI_MAX_UNITS];
-  static const char *lm[4] = {"OFF", "COOL", "WARM", "SOS"};
   bool have = L.connected && L.model[0];  // first poll done, so the states are real
   char t[40];
   if (!have) {
@@ -518,7 +528,7 @@ static void eventsObserve(int i, const bluetti_live_t &L) {
   }
   if (pLed[i] != (int8_t)L.ledMode) {
     pLed[i] = (int8_t)L.ledMode;
-    snprintf(t, sizeof(t), "LIGHT is %s", lm[L.ledMode & 3]);
+    snprintf(t, sizeof(t), "LIGHT is %s", ledName(i, L.ledMode));
     ui_event(i, t, evOurs(i, 2) ? "" : "station");
   }
 }
@@ -1304,7 +1314,7 @@ static void showDashboard() {
   } btns[3] = {
       {"AC", "ON", "OFF", u.acOn, 0x06261B, C_GREEN, C_GREEN, onAC},
       {"DC", "ON", "OFF", u.dcOn, 0x06261B, C_GREEN, C_GREEN, onDC},
-      {"LED", "COOL", "OFF", u.ledOn, 0x231A06, C_AMBER, C_AMBER, onLED},
+      {"LED", ledName(cur, 1), "OFF", u.ledOn, 0x231A06, C_AMBER, C_AMBER, onLED},
   };
   for (int i = 0; i < 3; i++) {
     uint32_t bg = btns[i].state ? btns[i].onBg : 0x0C141B;
@@ -1314,8 +1324,7 @@ static void showDashboard() {
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_t *n = lbl(bt, btns[i].name, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 58);
-    static const char *ledNm[4] = {"OFF", "COOL", "WARM", "SOS"};
-    const char *sub = (i == 2) ? ledNm[u.ledMode & 3] : (btns[i].state ? btns[i].on : btns[i].off);
+    const char *sub = (i == 2) ? ledName(cur, u.ledMode) : (btns[i].state ? btns[i].on : btns[i].off);
     lv_obj_t *s = lbl(bt, sub, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 118);
     clkq(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);  // AC/DC/LED play their own sound
@@ -1799,7 +1808,7 @@ static void showLight() {
   char lh[40];
   snprintf(lh, sizeof(lh), "BUILT-IN LED  -  Unit %d", cur + 1);
   lbl(scr, lh, C_DIM, &lv_font_montserrat_14, 250, 420);
-  const char *lnm[4] = {"OFF", "COOL", "WARM", "SOS"};
+  const char *lnm[4] = {ledName(cur, 0), ledName(cur, 1), ledName(cur, 2), ledName(cur, 3)};
   int mode = units[cur].ledMode & 3;
   for (int i = 0; i < 4; i++) {
     bool on = mode == i;

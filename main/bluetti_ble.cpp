@@ -730,11 +730,14 @@ static bool starts_ci(const char *s, const char *p) {
 
 // Recognize a BLUETTI power station by its advertised name. BLUETTI names are a
 // model code followed by a numeric serial (e.g. AC60xxxxxxxx, AC180xxxx, EB3Axxxx,
-// EP500xxxx, PR30xxxx), plus the AORA series and the Elite / Apex lines.
+// EP500xxxx, PR30xxxx), plus the AORA series, the Elite / Apex lines and Handsfree.
 static bool looks_like_bluetti(const char *n) {
   if (!n || !n[0]) return false;
   if (std::strstr(n, "AORA") || std::strstr(n, "BLUETTI")) return true;
   if (starts_ci(n, "ELITE") || starts_ci(n, "APEX")) return true;
+  // Handsfree 1 / 2 advertise "Handsfree 1<serial>" with neither the FF00 service
+  // nor the 0x424C maker data in the advert, so only the name gives them away.
+  if (starts_ci(n, "HANDSFREE")) return true;
   static const char *pfx[] = {"AC", "EB", "EP", "PR"};
   for (const char *p : pfx) {
     size_t l = std::strlen(p);

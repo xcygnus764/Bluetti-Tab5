@@ -1197,7 +1197,7 @@ static void showDashboard() {
   lv_obj_t *socl = lbl(scr, buf, socCol, &lv_font_montserrat_48, hx, hy);
   lv_obj_update_layout(socl);
   hx += lv_obj_get_width(socl) + 24;
-  lbl(scr, dstate, dcol, &lv_font_montserrat_48, hx, hy);
+  lv_obj_t *dstl = lbl(scr, dstate, dcol, &lv_font_montserrat_48, hx, hy);
 
   // time to full / empty — CoreS3 style: one figure, station estimate or our own
   bluetti_live_t Lc;
@@ -1220,6 +1220,18 @@ static void showDashboard() {
   }
   lv_obj_t *lft = lbl(scr, lf, tcol, &lv_font_montserrat_48, 0, 0);
   lv_obj_align(lft, LV_ALIGN_TOP_RIGHT, -24, hy);
+  // long model names: the state ran into LEFT / FULL. Then the model goes to
+  // 28 pt (same baseline) and the percent and state move left with it.
+  lv_obj_update_layout(scr);
+  if (lv_obj_get_x(dstl) + lv_obj_get_width(dstl) + 16 > lv_obj_get_x(lft)) {
+    int w0 = lv_obj_get_width(uml);
+    lv_obj_set_style_text_font(uml, &lv_font_montserrat_28, 0);
+    lv_obj_set_y(uml, hy + 14);
+    lv_obj_update_layout(uml);
+    int dx = w0 - lv_obj_get_width(uml);
+    lv_obj_set_x(socl, lv_obj_get_x(socl) - dx);
+    lv_obj_set_x(dstl, lv_obj_get_x(dstl) - dx);
+  }
 
   // tiles: col1 battery, col2 AC, col3 DC / row1 in-side, row2 out-side
   int ty1 = 142, ty2 = ty1 + th + 14;  // compacted up; header is one line now
@@ -3377,7 +3389,7 @@ static void onPreferRelay(lv_event_t *) {  // AUTO units: which side is tried fi
   bluetti_ble_set_prefer_relay(!bluetti_ble_prefer_relay());
   showDevice();
 }
-static void onDeviceRefresh(lv_event_t *) { g_devScrollY = g_nearScrollY = 0; g_devFull = false; showDevice(); }
+static void onDeviceRefresh(lv_event_t *) { bluetti_ble_nearby_reset(); g_devScrollY = g_nearScrollY = 0; g_devFull = false; showDevice(); }
 
 // ---- CORES3 SUB UNIT: state, and writing its firmware over the USB-A cable ----
 static bool g_subAsk = false;  // "write it?" is on screen

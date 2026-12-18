@@ -156,6 +156,7 @@ int bluetti_ble_pack_count(int slot);                      // networked battery 
 bool bluetti_ble_pack_info(int slot, int i, bluetti_pack_t *out);
 int bluetti_ble_conn_log(char *out, int maxn);    // copy the latest BLE connection log (web /connlog)
 void bluetti_ble_slot_set_cap_wh(int slot, int wh);
+void bluetti_ble_nearby_reset(void);            // RESCAN: forget units not heard lately
 int bluetti_ble_slot_sb_ac(int slot);             // AC standby watts
 int bluetti_ble_slot_sb_dc(int slot);             // DC standby watts
 void bluetti_ble_slot_set_standby(int slot, int ac, int dc);

@@ -315,8 +315,18 @@ static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, in
       return;
     }
   }
-  if (nearby_n < NEARBY_MAX) {
-    Nearby &x = nearby[nearby_n++];
+  // full (many stations around): reuse the entry heard least recently, so a
+  // newly powered unit still shows up without a restart
+  int slot = nearby_n;
+  if (nearby_n >= NEARBY_MAX) {
+    slot = 0;
+    for (int i = 1; i < nearby_n; i++)
+      if (nearby[i].seen < nearby[slot].seen) slot = i;
+  } else {
+    nearby_n++;
+  }
+  {
+    Nearby &x = nearby[slot];
     memcpy(x.mac, mac, 6);
     x.type = type;
     x.rssi = rssi;
@@ -328,6 +338,17 @@ static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, in
     x.name[0] = 0;
     if (name && name[0]) snprintf(x.name, sizeof(x.name), "%s", name);
   }
+}
+
+// RESCAN: drop units not heard for 5 s; the running scan refills the list.
+void bluetti_ble_nearby_reset(void) {
+  int64_t now = esp_timer_get_time();
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  int n = 0;
+  for (int i = 0; i < nearby_n; i++)
+    if (now - nearby[i].seen < 5000000) nearby[n++] = nearby[i];
+  nearby_n = n;
+  xSemaphoreGive(s_reg_lock);
 }
 
 // ---- public accessors ----

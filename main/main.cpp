@@ -3590,8 +3590,10 @@ static void showDevice() {
   int n = bluetti_ble_nearby_count();
   if (n == 0) lbl(scr, "scanning...", C_DIM, &lv_font_montserrat_28, 770, 210);
   int shown = 0;
+  // At most 12 rows: each row is several LVGL objects, and 24 of them on top
+  // of the rest ran LVGL's memory pool dry after hours with 8 units (hang).
   for (int pass = 0; pass < 2; pass++)  // units that can be added first
-  for (int i = 0; i < n; i++) {
+  for (int i = 0; i < n && shown < 12; i++) {
     char mac[24], name[24];
     int rssi = 0, inUse = -1;
     bool reg = false;

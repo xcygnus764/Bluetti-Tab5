@@ -30,7 +30,7 @@ static int s_size;
 static char s_md5[33], s_error[96], s_latest[16], s_ver[16];
 static volatile int s_links = 3;  // until the version is known: what the factory firmware holds
 static TaskHandle_t s_task;
-enum { JOB_CHECK = 1, JOB_INSTALL = 2, JOB_PROBE = 3 };
+enum { JOB_CHECK = 1, JOB_INSTALL = 2, JOB_PROBE = 3, JOB_BTON = 4 };
 
 const char *bluetti_c6_version(void) { return s_ver; }
 int bluetti_c6_links(void) { return s_links; }
@@ -196,7 +196,13 @@ static void task(void *) {
   for (;;) {
     uint32_t job = 0;
     xTaskNotifyWait(0, UINT32_MAX, &job, portMAX_DELAY);
-    if (job == JOB_PROBE) probe();
+    if (job == JOB_BTON) {
+      // esp-hosted 2.5.2+ firmware keeps the controller off until the host asks.
+      // Both calls are harmless when it is already on (idempotent since 2.x).
+      esp_err_t a = esp_hosted_bt_controller_init();
+      esp_err_t b = esp_hosted_bt_controller_enable();
+      ESP_LOGI(T, "C6 Bluetooth controller on: init %s, enable %s", esp_err_to_name(a), esp_err_to_name(b));
+    } else if (job == JOB_PROBE) probe();
     else if (job == JOB_INSTALL) install();
     else if (lookup()) s_state = C6FW_READY;
   }
@@ -208,6 +214,9 @@ static bool ensure_task(void) {
     return false;
   }
   return true;
+}
+void bluetti_c6_bt_on(void) {
+  if (ensure_task()) xTaskNotify(s_task, JOB_BTON, eSetValueWithOverwrite);
 }
 void bluetti_c6_probe(void) {
   if (ensure_task()) xTaskNotify(s_task, JOB_PROBE, eSetValueWithOverwrite);

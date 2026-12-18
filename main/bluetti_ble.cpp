@@ -2307,7 +2307,18 @@ static void on_sync(void) {
   bluetti_c6_probe();  // how many links the C6 firmware holds (3 factory, 8 our build)
   start_scan();
 }
-static void on_reset(int reason) { ESP_LOGW(T, "NimBLE reset, reason=%d", reason); }
+static void on_reset(int reason) {
+  ESP_LOGW(T, "NimBLE reset, reason=%d", reason);
+  // No answer from the controller (BLE_HS_ETIMEOUT_HCI): a C6 with esp-hosted
+  // 2.5.2+ (our 2.13 build) starts with Bluetooth off. Ask it once to switch on;
+  // NimBLE keeps retrying the sync every 2 s and gets through after that.
+  // The factory C6 firmware answers at once, so it never comes here.
+  static bool asked = false;
+  if (reason == BLE_HS_ETIMEOUT_HCI && !asked) {
+    asked = true;
+    bluetti_c6_bt_on();
+  }
+}
 
 static void host_task(void *param) {
   ESP_LOGI(T, "NimBLE host task running");

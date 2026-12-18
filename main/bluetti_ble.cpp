@@ -1083,11 +1083,21 @@ static void cmd_run(Link &lk) {
   Cmd c;
   while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) {
     uint16_t reg = c.reg;
-    if (lk.layout_v1) {  // no light register known for this layout: ignore LED commands
-      if (c.reg != REG_AC && c.reg != REG_DC) continue;
-      reg = c.reg == REG_AC ? 3007 : 3008;
+    uint16_t val = c.val;
+    if (lk.layout_v1) {
+      if (c.reg == REG_LED) {
+        // EB3A only (bluetti-bt-lib: R3034 1 low, 2 high, 3 SOS, 4 off; dump
+        // showed 4 with the light off). Other V1 units: no light register known.
+        if (strcmp(slots[&lk - L].name, "EB3A") != 0) continue;
+        reg = 3034;
+        val = c.val == 0 ? 4 : c.val > 3 ? 3 : c.val;  // off / cool->low / warm->high / SOS
+      } else if (c.reg == REG_AC || c.reg == REG_DC) {
+        reg = c.reg == REG_AC ? 3007 : 3008;
+      } else {
+        continue;
+      }
     }
-    write_reg(lk, reg, c.val);
+    write_reg(lk, reg, val);
     s_recheck[&lk - L] = true;
   }
 }
@@ -1339,6 +1349,12 @@ static void poll_one_v1(Link &lk) {
   }
   lk.live.ledMode = 0;
   lk.live.ledOn = false;
+  Bytes led;
+  if (okE && strcmp(slots[&lk - L].name, "EB3A") == 0 && read_regs(lk, 3034, 1, led)) {
+    int m = bluetti::u16(led, 3034, 3034);  // 1 low, 2 high, 3 SOS, 4 off
+    lk.live.ledMode = (m >= 1 && m <= 3) ? m : 0;
+    lk.live.ledOn = lk.live.ledMode != 0;
+  }
   if (okE) {
     lk.live.acOn = bluetti::u16(e, 3007, 3007) != 0;
     lk.live.dcOn = bluetti::u16(e, 3007, 3008) != 0;

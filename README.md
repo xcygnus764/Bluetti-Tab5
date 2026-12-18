@@ -53,7 +53,7 @@ CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）
 | AORA100 | ○ |  |
 | AORA100mini | ○ |  |
 | AORA100 V2 | ○ |  |
-| AORA200（Elite 200 V2） | ○ | Elite 200 V2 で確認（同じ機種） |
+| AORA200 V2（Elite 200 V2） | ○ | Elite 200 V2 で確認（同じ機種） |
 | AORA300（Elite 300） | ○ |  |
 | **AC シリーズ** | | |
 | AC50B | ○ |  |

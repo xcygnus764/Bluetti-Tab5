@@ -487,7 +487,9 @@ static esp_err_t h_sd(httpd_req_t *req) {
                     strcasecmp(e->d_name + L - 4, ".txt") == 0;           // register survey
       bool isFlog = strncasecmp(e->d_name, "flog", 4) == 0 && L >= 5 &&
                     strcasecmp(e->d_name + L - 4, ".txt") == 0;           // frame-logger diagnostic
-      if (!isCsv && !isBoot && !isDump && !isFlog) continue;
+      bool isShot = strncasecmp(e->d_name, "scr", 3) == 0 && L >= 5 &&
+                    strcasecmp(e->d_name + L - 4, ".bmp") == 0;           // screenshot (status bar hold)
+      if (!isCsv && !isBoot && !isDump && !isFlog && !isShot) continue;
       char full[300];
       snprintf(full, sizeof(full), "/sdcard/%s", e->d_name);
       struct stat st;
@@ -575,7 +577,8 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
               strcasecmp(name, "events.txt") == 0;
   bool dump = strncasecmp(name, "regdump", 7) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
   bool flog = strncasecmp(name, "flog", 4) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
-  if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump && !flog))
+  bool shot = strncasecmp(name, "scr", 3) == 0 && L >= 5 && strcasecmp(name + L - 4, ".bmp") == 0;
+  if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump && !flog && !shot))
     return sendText(req, "bad name");
   char full[300];
   snprintf(full, sizeof(full), "/sdcard/%s", name);
@@ -587,12 +590,16 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   char disp[96];
   if (boot) {
     httpd_resp_set_type(req, "text/plain; charset=utf-8");  // open in the browser
+  } else if (shot) {
+    httpd_resp_set_type(req, "image/bmp");  // shown in the browser; save it from there
+    snprintf(disp, sizeof(disp), "inline; filename=%s", name);
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
   } else {
     httpd_resp_set_type(req, (dump || flog) ? "text/plain; charset=utf-8" : "text/csv; charset=utf-8");
     snprintf(disp, sizeof(disp), "attachment; filename=%s", name);
     httpd_resp_set_hdr(req, "Content-Disposition", disp);
   }
-  char buf[1024];
+  char buf[2048];  // a 1.8 MB screenshot goes out in fewer chunks
   size_t r;
   while ((r = fread(buf, 1, sizeof(buf), f)) > 0) {
     if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;

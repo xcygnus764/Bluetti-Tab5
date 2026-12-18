@@ -479,7 +479,7 @@ def render(blocks):
 
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(G.ROOT, 'BLUETTI-Tab5-easy-guide.pdf')
+    out = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].endswith('.pdf') else os.path.join(G.ROOT, 'BLUETTI-Tab5-easy-guide.pdf')
     blocks = body()
     orig = G.render_blocks
     G.render_blocks = render  # build_guide renders the body through this

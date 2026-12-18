@@ -31,7 +31,12 @@ static const Entry ENTRIES[] = {
     {"uisettings", "dmst", 'i'}, {"uisettings", "dmnd", 'i'},
     {"wifi", "ssid", 's'}, {"wifi", "pass", 's'},
     {"benergy", "u0", 'b'}, {"benergy", "u1", 'b'}, {"benergy", "u2", 'b'}, {"benergy", "u3", 'b'},
-    {"benergy", "u4", 'b'}, {"benergy", "u5", 'b'}, {"benergy", "u6", 'b'}, {"benergy", "u7", 'b'},
+    {"benergy", "u4", 'b'}, {"benergy", "u5", 'b'}, {"benergy", "u6", 'b'}, {"benergy", "u7", 'b'},    // units 9-13 (added with 13 slots; records are found by name, so old backups still load)
+    {"btslots", "s8", 'b'}, {"btlock", "l8", 'i'}, {"btroute", "r8", 'i'}, {"benergy", "u8", 'b'},
+    {"btslots", "s9", 'b'}, {"btlock", "l9", 'i'}, {"btroute", "r9", 'i'}, {"benergy", "u9", 'b'},
+    {"btslots", "s10", 'b'}, {"btlock", "l10", 'i'}, {"btroute", "r10", 'i'}, {"benergy", "u10", 'b'},
+    {"btslots", "s11", 'b'}, {"btlock", "l11", 'i'}, {"btroute", "r11", 'i'}, {"benergy", "u11", 'b'},
+    {"btslots", "s12", 'b'}, {"btlock", "l12", 'i'}, {"btroute", "r12", 'i'}, {"benergy", "u12", 'b'},
 };
 static const int N_ENTRIES = sizeof(ENTRIES) / sizeof(ENTRIES[0]);
 

@@ -12,7 +12,7 @@ extern "C" {
 
 // The Tab5's own ESP32-C6 (esp-hosted factory fw) holds 3 BLE connections. A
 // CoreS3 sub unit on the USB-A jack adds 5 more; without it registration stops at 3.
-#define BLUETTI_MAX_UNITS 8
+#define BLUETTI_MAX_UNITS 13  // 8 on the Tab5 C6 (our C6 build) + 5 on the CoreS3
 
 typedef struct {
   bool present;        // a slot is scanning/connecting/connected here

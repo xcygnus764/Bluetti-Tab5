@@ -217,7 +217,7 @@ struct UEnergy {
   int lastSoc;                // to detect the 0->100% transition (full-charge reset)
   int64_t initAt;             // us when integration started (for the hour-average fallback)
 };
-static UEnergy en[BLUETTI_MAX_UNITS];
+static UEnergy *en = nullptr;  // [BLUETTI_MAX_UNITS], in PSRAM (allocated first thing in app_main)
 static int64_t en_lastSave[BLUETTI_MAX_UNITS];
 
 // ---- lifetime TOTAL persistence (survives reboot; keyed by the slot's MAC) ----
@@ -1341,7 +1341,7 @@ static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, b
 }
 // Overview: 2 pages of 4 units, side by side in one box that scrolls sideways.
 static const int OV_W = 1050, OV_PAGES = (BLUETTI_MAX_UNITS + 3) / 4;
-static int g_ovPage = 0;
+static int g_ovPage = 0, g_ovBuilt = -1;  // page on screen / page whose cards exist
 static lv_obj_t *g_ovBox = nullptr, *g_ovPageLbl = nullptr;
 static void ovPageText() {
   char t[24];
@@ -1358,6 +1358,12 @@ static void onOvScroll(lv_event_t *) {
 static void onOvPrev(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage > 0 ? g_ovPage - 1 : 0) * OV_W, LV_ANIM_ON); }
 static void onOvNext(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage < OV_PAGES - 1 ? g_ovPage + 1 : g_ovPage) * OV_W, LV_ANIM_ON); }
 static void onOvAdd(lv_event_t *) { showDevice(); }
+// Why no more units can be added (shown on empty slots).
+static const char *fullWhy() {
+  if (bluetti_c6_links() < 8) return "needs the CoreS3 sub unit or the C6 update";
+  if (!bluetti_relay_up()) return "units 9-13 need the CoreS3 sub unit";
+  return "all slots in use";
+}
 // Can one more unit be registered? The Tab5's own C6 takes 3 (factory firmware)
 // or 8 (our C6 build, read from its version); the rest need the CoreS3.
 static bool roomForUnit() { return bluetti_ble_unit_count() < bluetti_c6_links() + bluetti_relay_max_links(); }
@@ -1650,7 +1656,11 @@ static void showOverview() {
 
   const int ow = 497, oh = 274, og = 20;
   const bool room = roomForUnit();
+  g_ovBuilt = g_ovPage;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    // Only the cards of the page on screen are built (13 units = 4 pages would
+    // fill LVGL's memory); the loop rebuilds when the page changes.
+    if (i / 4 != g_ovPage) continue;
     lv_obj_t *pg = pageObj[i / 4];
     int k = i % 4;
     int cx = 20 + (k % 2) * (ow + og);
@@ -1663,7 +1673,7 @@ static void showOverview() {
       lv_obj_t *p = lbl(c, room ? "+ ADD UNIT" : "(empty)", C_DIM, &lv_font_montserrat_28, 0, 0);
       lv_obj_align(p, LV_ALIGN_CENTER, 0, 0);
       if (!room) {
-        lv_obj_t *q = lbl(c, bluetti_c6_links() < 8 ? "needs the CoreS3 sub unit or the C6 update" : "all 8 in use", C_DIM, &lv_font_montserrat_14, 0, 0);
+        lv_obj_t *q = lbl(c, fullWhy(), C_DIM, &lv_font_montserrat_14, 0, 0);
         lv_obj_align(q, LV_ALIGN_CENTER, 0, 38);
       }
       clk(c, onOvAdd, LV_EVENT_SHORT_CLICKED, nullptr);
@@ -3667,7 +3677,7 @@ static void showDevice() {
     lbl(p, hdr, C_LIGHT, &lv_font_montserrat_28, 20, 18);
     if (!bluetti_ble_slot_valid(i)) {
       lbl(p, "- empty -", C_DIM, &lv_font_montserrat_28, 150, 18);
-      lbl(p, room ? "tap a unit on the right to add it" : bluetti_c6_links() < 8 ? "needs the CoreS3 sub unit or the C6 update" : "all 8 in use", C_DIM, &lv_font_montserrat_14, 20, 74);
+      lbl(p, room ? "tap a unit on the right to add it" : fullWhy(), C_DIM, &lv_font_montserrat_14, 20, 74);
       continue;
     }
     bluetti_live_t L;
@@ -3701,7 +3711,7 @@ static void showDevice() {
   clk(rf, onDeviceRefresh, LV_EVENT_CLICKED, nullptr);
 
   if (g_devFull)
-    lbl(scr, bluetti_relay_up() ? "All slots are in use. Forget a unit first." : "Full. Units 4-8 need the CoreS3 sub unit on USB-A.",
+    lbl(scr, bluetti_relay_up() ? "All slots are in use. Forget a unit first." : bluetti_c6_links() < 8 ? "Full. More units need the CoreS3 sub unit or the C6 update." : "Full. Units 9-13 need the CoreS3 sub unit on USB-A.",
         C_AMBER, &lv_font_montserrat_14, 470, 84);
   lv_obj_t *near = lv_obj_create(scr);
   lv_obj_set_pos(near, 770, 162);
@@ -4845,6 +4855,8 @@ static void uiMain(void *) {
         if (overviewSig() != g_ovSig) showOverview();
       }
     }
+    // ALL UNITS: another page was scrolled to: build its cards once it has settled
+    if (g_screen == 1 && g_ovBuilt != g_ovPage && !uiBusy()) showOverview();
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
     if (g_liveSub) {
       unsigned sig = bluetti_ble_nearby_count() * 8 + (bluetti_relay_up() ? 1 : 0) + (bluetti_relay_mismatch() ? 2 : 0);
@@ -4904,6 +4916,8 @@ static void uiMain(void *) {
 // Run everything in a task of our own, with its stack in the fast RAM (the only
 // internal RAM with DMA). The main task ends; its stack becomes free memory.
 extern "C" void app_main(void) {
+  en = (UEnergy *)heap_caps_calloc(BLUETTI_MAX_UNITS, sizeof(UEnergy), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!en) en = (UEnergy *)calloc(BLUETTI_MAX_UNITS, sizeof(UEnergy));
   int sp = 0;
   ESP_LOGW(TAG, "main stack at %p, LP RAM free %u", (void *)&sp, (unsigned)heap_caps_get_free_size(MALLOC_CAP_RTCRAM));
   const uint32_t fast = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;

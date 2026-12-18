@@ -140,7 +140,8 @@ static const uint16_t RELAY_CONN = 0x4000;  // above any real NimBLE connection 
 static volatile int s_req21000[BLUETTI_MAX_UNITS] = {0};   // >0: write R21000=1 on the next polls
 static volatile int s_exp21000_wh[BLUETTI_MAX_UNITS];      // summed battery Wh from 21000; -1 = no answer, 0 = answered/no packs
 static volatile int s_exp21000_n[BLUETTI_MAX_UNITS];       // battery nodes counted
-static bluetti_pack_t s_packs[BLUETTI_MAX_UNITS][BLUETTI_MAX_PACKS];  // per-node pack telemetry
+static int relay_ch(int slot);  // CoreS3 channel of a slot (defined at free_link)
+static bluetti_pack_t (*s_packs)[BLUETTI_MAX_PACKS] = nullptr;  // per-node pack telemetry [unit][node], in PSRAM
 static volatile int s_packs_n[BLUETTI_MAX_UNITS];          // networked battery nodes stored
 static uint8_t s_own_addr_type = 0;
 static volatile bool s_scanning = false;
@@ -451,7 +452,10 @@ void bluetti_ble_set_led_mode(int idx, int mode) {
 }
 static void link_terminate(Link &lk) {
   if (!lk.relay) ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
-  else bluetti_relay_send(relay::H_DISCONNECT, (uint8_t)(&lk - L), nullptr, 0);  // answered by R_DISCONNECTED
+  else {
+    int c = relay_ch((int)(&lk - L));
+    if (c >= 0) bluetti_relay_send(relay::H_DISCONNECT, (uint8_t)c, nullptr, 0);  // answered by R_DISCONNECTED
+  }
 }
 bool bluetti_ble_get_mac(int idx, char *buf, int n) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].in_use) {
@@ -502,7 +506,40 @@ static Link *link_for_conn(uint16_t conn) {
   return nullptr;
 }
 static int64_t s_free_at[BLUETTI_MAX_UNITS];  // when the slot last lost its link (route fallback timer)
+// The CoreS3 (sub unit v3) numbers its links 0-7 ("ch"), but the Tab5 has more
+// slots than that. Each unit carried by the CoreS3 gets a free channel while it
+// is linked; the CoreS3 itself is unchanged. Least recently used channel first,
+// so a late answer for a released channel does not hit its next owner.
+static const int RELAY_CH = 8;
+static int8_t s_ch2slot[RELAY_CH] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static int64_t s_ch_freed[RELAY_CH];
+static portMUX_TYPE s_ch_mux = portMUX_INITIALIZER_UNLOCKED;
+static int relay_ch(int slot) {  // -1 = none
+  for (int c = 0; c < RELAY_CH; c++)
+    if (s_ch2slot[c] == slot) return c;
+  return -1;
+}
+static int relay_ch_take(int slot) {
+  taskENTER_CRITICAL(&s_ch_mux);
+  int c = relay_ch(slot);
+  if (c < 0)
+    for (int k = 0; k < RELAY_CH; k++)
+      if (s_ch2slot[k] < 0 && (c < 0 || s_ch_freed[k] < s_ch_freed[c])) c = k;
+  if (c >= 0) s_ch2slot[c] = (int8_t)slot;
+  taskEXIT_CRITICAL(&s_ch_mux);
+  return c;
+}
+static void relay_ch_drop(int slot) {
+  taskENTER_CRITICAL(&s_ch_mux);
+  for (int c = 0; c < RELAY_CH; c++)
+    if (s_ch2slot[c] == slot) {
+      s_ch2slot[c] = -1;
+      s_ch_freed[c] = esp_timer_get_time();
+    }
+  taskEXIT_CRITICAL(&s_ch_mux);
+}
 static void free_link(Link &lk) {
+  if (lk.relay) relay_ch_drop((int)(&lk - L));
   lk.conn = BLE_HS_CONN_HANDLE_NONE;
   lk.handshake_done = false;
   s_free_at[&lk - L] = esp_timer_get_time();
@@ -650,7 +687,10 @@ static void connect_slot(int i, const ble_addr_t *addr) {
 
 static int write_chr(Link &lk, const uint8_t *data, uint16_t len) {
   if (lk.conn == BLE_HS_CONN_HANDLE_NONE) return BLE_HS_ENOTCONN;
-  if (lk.relay) return bluetti_relay_send(relay::H_WRITE, (uint8_t)(&lk - L), data, len) ? 0 : BLE_HS_ENOTCONN;
+  if (lk.relay) {
+    int c = relay_ch((int)(&lk - L));
+    return c >= 0 && bluetti_relay_send(relay::H_WRITE, (uint8_t)c, data, len) ? 0 : BLE_HS_ENOTCONN;
+  }
   if (!lk.write_h) return BLE_HS_ENOTCONN;
   return ble_gattc_write_no_rsp_flat(lk.conn, lk.write_h, data, len);
 }
@@ -900,7 +940,7 @@ static void parse_21000(int idx, const uint8_t *d, uint16_t len) {
     int w = exp_wh_devtype(dev);
     if (w) sumWh += w;
     nbat++;
-    if (stored < BLUETTI_MAX_PACKS) {        // remember the node so poll can read its 6100-block
+    if (s_packs && stored < BLUETTI_MAX_PACKS) {  // remember the node so poll can read its 6100-block
       bluetti_pack_t &pk = s_packs[idx][stored];
       if (pk.slave != p[1] || pk.devType != dev) {  // new/changed node: clear stale telemetry
         pk.soc = -1; pk.voltDV = 0; pk.currDA = 0; pk.tempC = -100;
@@ -2211,7 +2251,8 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
   if (s_rconn >= 0 && now - s_rconn_at > 30000000) {  // no answer: give up on it
     int i = s_rconn;
     s_rconn = -1;
-    bluetti_relay_send(relay::H_DISCONNECT, (uint8_t)i, nullptr, 0);
+    int c = relay_ch(i);
+    if (c >= 0) bluetti_relay_send(relay::H_DISCONNECT, (uint8_t)c, nullptr, 0);
     if (L[i].in_use && L[i].relay && L[i].conn == BLE_HS_CONN_HANDLE_NONE) free_link(L[i]);
   }
   if (type == relay::R_ADV) {
@@ -2231,20 +2272,26 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
     memcpy(a.val, d, 6);
     link_prepare(si, &a);
     conn_log("==== connect via CoreS3: slot %d [%s]", si, slots[si].name);
+    int c = relay_ch_take(si);
     s_rconn = si;
     s_rconn_at = now;
-    if (!bluetti_relay_send(relay::H_CONNECT, (uint8_t)si, d, 7)) {
+    if (c < 0 || !bluetti_relay_send(relay::H_CONNECT, (uint8_t)c, d, 7)) {
       s_rconn = -1;
       free_link(L[si]);
     }
     return;
   }
-  if (ch >= BLUETTI_MAX_UNITS) return;
-  Link &lk = L[ch];
+  if (ch >= RELAY_CH) return;
+  const int si = s_ch2slot[ch];  // the slot that holds this channel now
+  if (si < 0) {
+    if (type == relay::R_CONNECTED) bluetti_relay_send(relay::H_DISCONNECT, ch, nullptr, 0);  // nobody wants it
+    return;
+  }
+  Link &lk = L[si];
   bool mine = lk.in_use && lk.relay;
   switch (type) {
     case relay::R_CONNECTED:
-      if (s_rconn == ch) s_rconn = -1;
+      if (s_rconn == si) s_rconn = -1;
       if (len < 8) return;
       if (!mine || lk.conn != BLE_HS_CONN_HANDLE_NONE || memcmp(lk.addr.val, d, 6) != 0) {  // forgotten meanwhile
         bluetti_relay_send(relay::H_DISCONNECT, ch, nullptr, 0);
@@ -2252,13 +2299,13 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
       }
       conn_log("CoreS3: connected, MTU=%u — waiting for crypto challenge", (unsigned)(d[6] | (d[7] << 8)));
       lk.sub_us = now;
-      lk.conn = RELAY_CONN + ch;
+      lk.conn = RELAY_CONN + si;
       set_live(lk, false, true);
       break;
     case relay::R_CONNECT_FAIL:
     case relay::R_DISCONNECTED:
-      if (s_rconn == ch) s_rconn = -1;
-      conn_log("CoreS3: slot %d %s (reason=%d)", ch, type == relay::R_DISCONNECTED ? "disconnected" : "connect failed",
+      if (s_rconn == si) s_rconn = -1;
+      conn_log("CoreS3: slot %d (ch %d) %s (reason=%d)", si, ch, type == relay::R_DISCONNECTED ? "disconnected" : "connect failed",
                len ? d[0] : 0);
       if (mine) free_link(lk);
       break;
@@ -2420,7 +2467,7 @@ int bluetti_ble_pack_count(int slot) {
   return (slot >= 0 && slot < BLUETTI_MAX_UNITS) ? s_packs_n[slot] : 0;
 }
 bool bluetti_ble_pack_info(int slot, int i, bluetti_pack_t *out) {
-  if (!out || slot < 0 || slot >= BLUETTI_MAX_UNITS || i < 0 || i >= s_packs_n[slot] || i >= BLUETTI_MAX_PACKS)
+  if (!out || !s_packs || slot < 0 || slot >= BLUETTI_MAX_UNITS || i < 0 || i >= s_packs_n[slot] || i >= BLUETTI_MAX_PACKS)
     return false;
   *out = s_packs[slot][i];
   return true;
@@ -2474,6 +2521,8 @@ void bluetti_ble_start(void) {
     L[i].live_lock = xSemaphoreCreateMutex();
     // the P4's internal RAM is tight: reply queues live in PSRAM
     L[i].resp_q = xQueueCreateWithCaps(8, sizeof(Frame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // reply queue (8 x 302 bytes per unit) in PSRAM: fast internal RAM is short
+    if (!L[i].resp_q) L[i].resp_q = xQueueCreateWithCaps(8, sizeof(Frame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!L[i].resp_q) L[i].resp_q = xQueueCreate(8, sizeof(Frame));
     L[i].cmd_q = xQueueCreate(8, sizeof(Cmd));
     memset(&L[i].live, 0, sizeof(L[i].live));
@@ -2483,6 +2532,8 @@ void bluetti_ble_start(void) {
   s_wake[0] = xSemaphoreCreateBinary();
   s_wake[1] = xSemaphoreCreateBinary();
   s_reg_lock = xSemaphoreCreateMutex();
+  s_packs = (bluetti_pack_t(*)[BLUETTI_MAX_PACKS])heap_caps_calloc(BLUETTI_MAX_UNITS, sizeof(*s_packs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_packs) s_packs = (bluetti_pack_t(*)[BLUETTI_MAX_PACKS])calloc(BLUETTI_MAX_UNITS, sizeof(*s_packs));
   nearby = (Nearby *)heap_caps_calloc(NEARBY_MAX, sizeof(Nearby), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!nearby) nearby = (Nearby *)calloc(NEARBY_MAX, sizeof(Nearby));
   s_flog_q = xQueueCreate(16, sizeof(Frame));

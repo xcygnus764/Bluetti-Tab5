@@ -46,6 +46,8 @@ CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+# Screenshot on a long press of the status bar (main.cpp takeScreenshot)
+CONFIG_LV_USE_SNAPSHOT=y
 
 # OTA firmware update (two app slots in partitions.csv).
 # Rollback: if a freshly flashed image fails to boot, the bootloader reverts to

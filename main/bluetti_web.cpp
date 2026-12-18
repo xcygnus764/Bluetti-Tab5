@@ -233,7 +233,7 @@ static std::string voiceCommand(std::string text, bool confirmed) {
   std::string t = voiceNormalize(text);
   ESP_LOGI(TAG, "[voice] '%s'", t.c_str());
   const char *help =
-      "「1号機」から「4号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
+      "「1号機」から「13号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
   if (t.empty())
     return "言葉が届いていません。ショートカットの URL の最後に「音声入力されたテキスト」が付いているか確認してください";
 
@@ -257,7 +257,8 @@ static std::string voiceCommand(std::string text, bool confirmed) {
     if (to < 0) return "機器が登録されていません";
     return stationName(to) + " を表示しました";
   }
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+  // highest number first: "11号機" also contains "1号"
+  for (int i = BLUETTI_MAX_UNITS - 1; i >= 0; i--) {
     std::string n = std::to_string(i + 1);
     if (t.find(n + "号") == std::string::npos) continue;
     if (!bluetti_ble_slot_valid(i)) return n + "号機は登録されていません";
@@ -361,7 +362,7 @@ static esp_err_t h_shortcuts(httpd_req_t *req) {
        "<li>「テキストを音声入力」（言語：日本語）</li>"
        "<li>「URLの内容を取得」 <code>http://bluetti.local/api/voice?text=</code>＋「音声入力されたテキスト」</li>"
        "<li>「テキストを読み上げる」（URLの内容）</li></ol>"
-       "<p>「Hey Siri、電源」→ 続けて「1号機」〜「4号機」「次の号機」「残量」「AC オン」「AC オフ」「DC オン」「DC オフ」、"
+       "<p>「Hey Siri、電源」→ 続けて「1号機」〜「13号機」「次の号機」「残量」「AC オン」「AC オフ」「DC オン」「DC オフ」、"
        "外部照明の「明るさ0」〜「明るさ10」（0で消灯）のどれかで答えます。AC / DC は画面に表示中の号機を操作します。"
        "音声での DC オフは確認なしで実行します。</p>"
        "<p><a href='/'>戻る</a></p></body></html>";

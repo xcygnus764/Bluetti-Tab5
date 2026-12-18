@@ -1010,6 +1010,8 @@ static bool nowTm(struct tm *out) {
 
 static void ui_settings_save();              // defined later
 static void onStatusBright(lv_event_t *e);   // slide on the status bar = brightness
+static void onStatusPress(lv_event_t *e);
+static void onStatusLong(lv_event_t *e);
 
 // Cached pointer to the status-bar battery label so it can be refreshed on a
 // timer (loop) independently of BLE/Wi-Fi redraws. Reassigned every statusBar().
@@ -1090,7 +1092,9 @@ static void statusBar(lv_obj_t *scr) {
   lv_obj_set_style_radius(status, 0, 0);
   // drag anywhere on the top bar to set screen brightness
   lv_obj_add_flag(status, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(status, onStatusPress, LV_EVENT_PRESSED, nullptr);
   lv_obj_add_event_cb(status, onStatusBright, LV_EVENT_PRESSING, nullptr);
+  lv_obj_add_event_cb(status, onStatusLong, LV_EVENT_LONG_PRESSED, nullptr);  // hold still = screenshot
   lv_obj_add_event_cb(status, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
   struct tm t;
   if (nowTm(&t)) {
@@ -1924,11 +1928,96 @@ static void autoDimTick() {
 
 // drag on the top status bar: map X (0..1280) to brightness, live.
 // Adjusts whichever level is currently showing (dim level at night, else normal).
+// ---- screenshot: hold a finger still on the status bar ----
+// The screen is drawn again into a buffer in PSRAM (1280x720x2 = 1.8 MB, only
+// while a shot is taken) and written to the SD card as SCRnnn.BMP (16-bit) by a
+// background task, so the screen keeps running. Needs CONFIG_LV_USE_SNAPSHOT=y.
+static volatile bool g_shotBusy = false;
+struct Shot { uint8_t *px; uint32_t stride; };
+static void shotWrite(void *arg) {
+  Shot *sh = (Shot *)arg;
+  char path[32] = "";
+  for (int n = 1; n < 1000; n++) {
+    snprintf(path, sizeof(path), "/sdcard/SCR%03d.BMP", n);
+    FILE *t = fopen(path, "rb");
+    if (!t) break;
+    fclose(t);
+  }
+  bool ok = false;
+  FILE *f = fopen(path, "wb");
+  if (f) {
+    const uint32_t W = 1280, H = 720, row = W * 2, img = row * H, off = 14 + 40 + 12;
+    uint8_t h[off];
+    memset(h, 0, sizeof(h));
+    auto u16 = [&](int o, uint32_t v) { h[o] = v; h[o + 1] = v >> 8; };
+    auto u32 = [&](int o, uint32_t v) { u16(o, v & 0xFFFF); u16(o + 2, v >> 16); };
+    h[0] = 'B'; h[1] = 'M';
+    u32(2, off + img); u32(10, off);
+    u32(14, 40); u32(18, W); u32(22, H); u16(26, 1); u16(28, 16);
+    u32(30, 3);  // BI_BITFIELDS: RGB565
+    u32(34, img); u32(38, 2835); u32(42, 2835);
+    u32(54, 0xF800); u32(58, 0x07E0); u32(62, 0x001F);
+    ok = fwrite(h, 1, off, f) == off;
+    for (int y = (int)H - 1; ok && y >= 0; y--)  // BMP rows go bottom-up
+      ok = fwrite(sh->px + (size_t)y * sh->stride, 1, row, f) == row;
+    ok = (fclose(f) == 0) && ok;
+  }
+  heap_caps_free(sh->px);
+  delete sh;
+  if (ok) { bluetti_sound_led(); ESP_LOGI(TAG, "screenshot %s", path); }
+  else { bluetti_sound_error(); ESP_LOGW(TAG, "screenshot failed (%s)", path); }
+  g_shotBusy = false;
+  vTaskDelete(nullptr);
+}
+static void takeScreenshot() {
+#if LV_USE_SNAPSHOT
+  if (!g_sdOk || g_shotBusy) { bluetti_sound_error(); return; }
+  const uint32_t W = 1280, H = 720, stride = W * 2;
+  uint8_t *px = (uint8_t *)heap_caps_malloc(stride * H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!px) { bluetti_sound_error(); return; }
+  lv_draw_buf_t db;
+  lv_draw_buf_init(&db, W, H, LV_COLOR_FORMAT_RGB565, stride, px, stride * H);
+  if (lv_snapshot_take_to_draw_buf(lv_screen_active(), LV_COLOR_FORMAT_RGB565, &db) != LV_RESULT_OK) {
+    heap_caps_free(px);
+    bluetti_sound_error();
+    return;
+  }
+  g_shotBusy = true;
+  bluetti_sound_tap();
+  Shot *sh = new Shot{px, stride};
+  if (xTaskCreateWithCaps(shotWrite, "shot", 4096, sh, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    heap_caps_free(px);
+    delete sh;
+    g_shotBusy = false;
+    bluetti_sound_error();
+  }
+#else
+  bluetti_sound_error();  // built without CONFIG_LV_USE_SNAPSHOT
+#endif
+}
+// A press only changes the brightness once the finger has slid a little, so a
+// finger held still can take a screenshot instead.
+static int g_briPressX = -1;
+static bool g_briSlid = false;
+static void onStatusPress(lv_event_t *) {
+  lv_point_t p;
+  lv_indev_t *in = lv_indev_active();
+  if (in) lv_indev_get_point(in, &p); else p.x = 0;
+  g_briPressX = p.x;
+  g_briSlid = false;
+}
+static void onStatusLong(lv_event_t *) {
+  if (!g_briSlid) takeScreenshot();
+}
 static void onStatusBright(lv_event_t *) {
   lv_indev_t *in = lv_indev_active();
   if (!in) return;
   lv_point_t p;
   lv_indev_get_point(in, &p);
+  if (!g_briSlid) {
+    if (g_briPressX >= 0 && abs(p.x - g_briPressX) < 20) return;
+    g_briSlid = true;
+  }
   int x = p.x;
   if (x < 0) x = 0;
   if (x > 1280) x = 1280;

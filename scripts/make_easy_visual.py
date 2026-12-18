@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-18.220401（リリース版）"
+FW_VER = "fw 2026-12-19.000942（リリース版）"
 
 # ---- device colours (main.cpp) ----
 BG, SIDE, TILE, TILE_BD = '#0b0f17', '#0d151d', '#111c26', '#24323f'
@@ -232,7 +232,7 @@ def firmware():
     sc.status()
     sc.sidebar(1, 'SETUP')
     sc.text(250, 56, 'FIRMWARE UPDATE', 48, CYAN)
-    sc.text(250, 140, 'Current: 2026-12-18.220401   (release channel)', 28, LIGHT)
+    sc.text(250, 140, 'Current: 2026-12-19.000942   (release channel)', 28, LIGHT)
     sc.text(250, 210, 'Update available: 2026-12-25.090000', 28, GREEN)
     sc.btn(250, 340, 300, 90, 'CHECK', CYAN, 28, '#0C141B')
     sc.btn(580, 340, 360, 90, 'UPDATE NOW', GREEN, 28, '#06261B')
@@ -359,7 +359,7 @@ def body():
                              (4, '入力・出力の電力（W）や電池の電圧など。'),
                              (5, '中段パネル：タップで HOUR（直近1時間）→ TOTAL → REMAIN と切り替え。CELL > でセル電圧の画面へ。'),
                              (6, 'AC / DC / LED のボタン。押すと切り替わり、本体の状態は数秒で反映されます。'),
-                             (7, 'ステータスバー：時刻・Wi-Fi・Tab5 の電池。右の「B 4/8」は Tab5 で 4台接続中（最大8）、「S 5/5」は CoreS3 子機で 5台。左右にスライドすると画面の明るさが変わります。')])])
+                             (7, 'ステータスバー：時刻・Wi-Fi・Tab5 の電池。右の「B 4/8」は Tab5 で 4台接続中（最大8）、「S 5/5」は CoreS3 子機で 5台。左右にスライドすると画面の明るさが変わります。指を動かさずに押し続けると、画面のスクリーンショットを SD カードに保存します（12章）。')])])
 
     h('5. 号機を追加する（DEVICE 画面）', 150 * mm)
     raw(lambda: [pic(device()),
@@ -440,6 +440,11 @@ def body():
     p('明るさは、ステータスバーを左右にスライドして変えられます（指を離すと保存）。SETUP でも設定できます。')
     h('12. SD カード（自動バックアップと記録）')
     B.extend(old('SD カード（自動バックアップと記録）'))
+    B.append(('t', ['スクリーンショット', '使い方'], [
+        ['撮る', 'ステータスバー（最上段）に指を置き、動かさずに押し続けます。タップ音のあとにもう一度音が鳴れば保存完了（SD カードが必要）。'],
+        ['保存先', 'SD カードの SCR001.BMP、SCR002.BMP …（1枚 約1.8MB）。'],
+        ['見る', '同じ Wi-Fi のスマホで http://bluetti.local/sd を開き、「スクリーンショット」の下の名前を押すと画像が出ます（長押しで写真に保存）。'],
+    ], [40, 134]))
     h('13. CELL 画面（セル電圧）')
     B.extend(old('CELL 画面（セル電圧）'))
     h('14. 充電・放電などの詳細設定（AORA 機種）')

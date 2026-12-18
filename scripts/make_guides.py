@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2026-12-18.220401"
+FW_LINE_VER = "fw 2026-12-19.000942"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -655,12 +655,13 @@ ADVANCED = [
  ], [42, 132]),
  ('p', 'EasyLoader の .exe は NVS を全消去しますが SD は消えません。起動時、本体に無い設定だけ SD から補います（restored … のログ）。SETUP の BACKUP NOW / RESTORE で手動保存・復元、http://bluetti.local/sd で記録のダウンロードもできます。'),
 
+ ('p', 'スクリーンショット：ステータスバーに指を置いて動かさずに押し続けると、画面を SD の SCRnnn.BMP（16bit RGB565、約1.8MB）に保存します。LVGL の Snapshot（CONFIG_LV_USE_SNAPSHOT=y）が必要で、画面は PSRAM の一時バッファに描き直してから別タスクで書き込みます。http://bluetti.local/sd で表示できます。'),
  ('h', '15. OTA（ファームウェアの配信と更新）'),
  ('p', 'OTA は GitHub 上の版情報を本体が確認し、新しければダウンロードして書き込む仕組みです。本体側の操作は「かんたんガイド」8章と同じ（SETUP をもう一度 → FIRMWARE → CHECK → UPDATE NOW）です。'),
  ('p', '仕組み'),
  ('b', [
    'アプリ領域を2つ持ち（partitions.csv の ota_0 / ota_1）、更新は使っていない側へ書き込み、再起動後に起動した版を自己検証して確定します。起動に失敗すれば前の版へ自動ロールバックします。',
-   '版は「日付.時刻」（例 2026-12-18.220401、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp）として埋め込まれます。',
+   '版は「日付.時刻」（例 2026-12-19.000942、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp）として埋め込まれます。',
    'CHECK は ota/<channel>/latest.txt を読み、現在より新しいときだけ更新を提案します（古い版では提案しません）。取得 URL にはキャッシュ回避を付けています。',
  ]),
  ('p', '新しい版を配信する手順'),

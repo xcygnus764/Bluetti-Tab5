@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Display Plus — Tab5 の C6 吸い出し・書き戻し</title>
+<style>
+  body { font-family: system-ui, "Hiragino Kaku Gothic ProN", sans-serif;
+         max-width: 680px; margin: 40px auto; padding: 0 20px; line-height: 1.7;
+         background: #0b0f17; color: #e6f2f0; }
+  h1 { color: #f5b53a; font-size: 1.5rem; }
+  h2 { color: #9fd4df; font-size: 1.1rem; margin-top: 0; }
+  .card { background: #111826; border: 1px solid #24505f; border-radius: 12px;
+          padding: 20px; margin: 20px 0; }
+  .warn { color: #f5b53a; }
+  .ok { color: #7be0a4; }
+  button { background: #231a06; color: #f5b53a; border: 2px solid #f5b53a;
+           border-radius: 10px; padding: 12px 24px; font-size: 1.05rem; cursor: pointer; margin: 4px 8px 4px 0; }
+  button:disabled { opacity: .35; cursor: default; }
+  progress { width: 100%; height: 22px; }
+  #log { font-family: ui-monospace, Consolas, monospace; font-size: .85rem; white-space: pre-wrap;
+         background: #070a10; border-radius: 8px; padding: 10px; max-height: 220px; overflow: auto; color: #9fb3bd; }
+  a { color: #9fd4df; }
+</style>
+</head>
+<body>
+  <h1>Tab5 の C6（無線チップ）吸い出し・書き戻し</h1>
+
+  <div class="card">
+    <p>Tab5 の中の ESP32-C6 は、Wi-Fi と Bluetooth を受け持つチップです。このページは、
+       <b>C6 のフラッシュを丸ごとファイルに保存</b>し、必要なときに<b>そのまま書き戻す</b>ためのものです。
+       C6 のファームを書き換える前に、まず吸い出しておいてください。</p>
+    <p>必要なもの：パソコンの <b>Chrome / Edge</b>、<b>ESP32 ダウンローダー</b>（M5Stack A105 など）。
+       つなぎ方は <a href="https://docs.m5stack.com/ja/guide/restore_factory/m5tab5_c6_wifi" target="_blank" rel="noopener">M5Stack の手順</a> のとおりです。</p>
+    <p class="warn">Tab5 本体の USB-C ではなく、<b>ダウンローダーのポート</b>を選んでください。
+       C6 以外のチップにつながったときは、何もせずに止まります。</p>
+  </div>
+
+  <div class="card">
+    <h2>1. つなぐ</h2>
+    <button id="bConnect">ダウンローダーに接続</button>
+    <button id="bDisconnect" disabled>切断</button>
+    <p id="chip"></p>
+  </div>
+
+  <div class="card">
+    <h2>2. 吸い出し（読むだけ。C6 の中身は変わりません）</h2>
+    <button id="bBackup" disabled>C6 を丸ごと保存</button>
+    <p id="backupMsg"></p>
+  </div>
+
+  <div class="card">
+    <h2>3. 書き戻し（保存したファイルを C6 に戻す）</h2>
+    <p><input type="file" id="file" accept=".bin"></p>
+    <button id="bRestore" disabled>書き戻す</button>
+    <p id="restoreMsg"></p>
+  </div>
+
+  <div class="card">
+    <progress id="prog" max="100" value="0"></progress>
+    <div id="log"></div>
+  </div>
+
+<script type="module">
+import { ESPLoader, Transport } from "https://cdn.jsdelivr.net/npm/esptool-js@0.7.1/bundle.js";
+
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+const log = (s) => { logEl.textContent += s + "\n"; logEl.scrollTop = logEl.scrollHeight; };
+const terminal = { clean() {}, writeLine(s) { log(s); }, write(s) { logEl.textContent += s; } };
+let transport = null, loader = null, flashBytes = 0, mac = "c6", busy = false;
+
+function setBusy(b) {
+  busy = b;
+  const on = !!loader && !busy;
+  $("bConnect").disabled = !!loader || busy;
+  $("bDisconnect").disabled = !loader || busy;
+  $("bBackup").disabled = !on;
+  $("bRestore").disabled = !on || !$("file").files.length;
+}
+$("file").addEventListener("change", () => setBusy(busy));
+
+if (!("serial" in navigator)) {
+  $("chip").innerHTML = '<span class="warn">このブラウザは使えません。パソコンの Chrome か Edge で開いてください。</span>';
+  $("bConnect").disabled = true;
+}
+
+$("bConnect").onclick = async () => {
+  setBusy(true);
+  try {
+    const port = await navigator.serial.requestPort();
+    transport = new Transport(port, true);
+    const l = new ESPLoader({ transport, baudrate: 460800, romBaudrate: 115200, terminal });
+    const desc = await l.main();
+    if (!/ESP32-C6/i.test(desc)) {
+      $("chip").innerHTML = `<span class="warn">つながったのは「${desc}」です。C6 ではないので止めました。ダウンローダーのポートを選び直してください。</span>`;
+      await transport.disconnect();
+      transport = null;
+      return;
+    }
+    const fs = await l.detectFlashSize();
+    flashBytes = l.flashSizeBytes(fs);
+    try { mac = (await l.chip.readMac(l)).replace(/:/g, ""); } catch (e) { mac = "c6"; }
+    loader = l;
+    $("chip").innerHTML = `<span class="ok">${desc}　フラッシュ ${fs}　MAC ${mac}</span>`;
+  } catch (e) {
+    $("chip").innerHTML = `<span class="warn">接続できませんでした：${e.message || e}</span>`;
+    try { if (transport) await transport.disconnect(); } catch (_) {}
+    transport = null;
+  } finally {
+    setBusy(false);
+  }
+};
+
+$("bDisconnect").onclick = async () => {
+  setBusy(true);
+  try { await loader.after(); } catch (_) {}
+  try { await transport.disconnect(); } catch (_) {}
+  loader = transport = null;
+  $("chip").textContent = "切断しました。";
+  setBusy(false);
+};
+
+$("bBackup").onclick = async () => {
+  setBusy(true);
+  $("backupMsg").textContent = "読んでいます…（4MB で数分かかります。途中で抜かないでください）";
+  try {
+    const t0 = Date.now();
+    const data = await loader.readFlash(0, flashBytes, (_p, got, total) => { $("prog").value = Math.floor(got * 100 / total); });
+    if (data.length !== flashBytes) throw new Error(`読めたのが ${data.length} バイトだけでした`);
+    const d = new Date(), z = (n) => String(n).padStart(2, "0");
+    const name = `c6_backup_${mac}_${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}.bin`;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+    a.download = name;
+    a.click();
+    $("backupMsg").innerHTML = `<span class="ok">保存しました：${name}（${(data.length / 1048576).toFixed(1)} MB、${Math.round((Date.now() - t0) / 1000)} 秒）。大切に保管してください。</span>`;
+  } catch (e) {
+    $("backupMsg").innerHTML = `<span class="warn">失敗しました：${e.message || e}。もう一度試してください。</span>`;
+  } finally {
+    $("prog").value = 0;
+    setBusy(false);
+  }
+};
+
+$("bRestore").onclick = async () => {
+  const f = $("file").files[0];
+  const data = new Uint8Array(await f.arrayBuffer());
+  if (data.length < 0x10000 || data.length > flashBytes || data[0] !== 0xE9) {
+    $("restoreMsg").innerHTML = '<span class="warn">このファイルは C6 の吸い出しファイルではないようです。</span>';
+    return;
+  }
+  if (!confirm(`「${f.name}」を C6 に書き戻します。今の C6 の中身は上書きされます。よろしいですか？`)) return;
+  setBusy(true);
+  $("restoreMsg").textContent = "書いています…（途中で抜かないでください）";
+  try {
+    await loader.writeFlash({
+      fileArray: [{ data, address: 0 }],
+      flashMode: "keep", flashFreq: "keep", flashSize: "keep",
+      eraseAll: false, compress: true,
+      reportProgress: (_i, w, t) => { $("prog").value = Math.floor(w * 100 / t); },
+    });
+    $("restoreMsg").innerHTML = '<span class="ok">書き戻しました。「切断」を押し、ダウンローダーを外して Tab5 を再起動してください。</span>';
+  } catch (e) {
+    $("restoreMsg").innerHTML = `<span class="warn">失敗しました：${e.message || e}。C6 が動かない場合も、もう一度書き戻せば直ります。</span>`;
+  } finally {
+    $("prog").value = 0;
+    setBusy(false);
+  }
+};
+</script>
+</body>
+</html>

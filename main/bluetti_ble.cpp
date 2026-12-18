@@ -2313,11 +2313,10 @@ static void on_reset(int reason) {
   // 2.5.2+ (our 2.13 build) starts with Bluetooth off. Ask it once to switch on;
   // NimBLE keeps retrying the sync every 2 s and gets through after that.
   // The factory C6 firmware answers at once, so it never comes here.
-  static bool asked = false;
-  if (reason == BLE_HS_ETIMEOUT_HCI && !asked) {
-    asked = true;
-    bluetti_c6_bt_on();
-  }
+  // Asked again every 5th try (~10 s): right after a C6 firmware update the C6
+  // may still be restarting when the first request goes out.
+  static int misses = 0;
+  if (reason == BLE_HS_ETIMEOUT_HCI && misses++ % 5 == 0) bluetti_c6_bt_on();
 }
 
 static void host_task(void *param) {

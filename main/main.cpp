@@ -1037,11 +1037,11 @@ static void battRefresh() {
   lv_obj_set_style_text_color(g_battLbl, lv_color_hex(col), 0);
 }
 
-// Bluetooth links in the status bar: "S" + 5 dots = carried by the CoreS3 sub
-// unit (shown only while it is there), "B" + 3 dots = the Tab5's own links.
-// Green = connected, amber = connecting or waiting for its password.
-static const int BLE_OWN = 3, BLE_SUB = 5;
-static lv_obj_t *g_bleDot[2][BLE_SUB], *g_bleTag[2];  // [0] Tab5, [1] CoreS3
+// Bluetooth links in the status bar, as numbers: "B 2/8" = the Tab5's own C6
+// (3 with the factory firmware, 8 with ours), "S 3/5" = the CoreS3 sub unit
+// (shown only while it is there). Green = all connected, amber = one is
+// connecting or waiting for its password, grey = none.
+static lv_obj_t *g_bleTag[2];  // [0] Tab5, [1] CoreS3
 static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
   if (!g_bleTag[0]) return;
   int on[2] = {0, 0}, busy[2] = {0, 0};
@@ -1054,36 +1054,23 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
   }
   for (int s = 0; s < 2; s++) {
     bool show = s == 0 || bluetti_relay_up();
-    int n = s == 0 ? BLE_OWN : BLE_SUB;
     if (lv_obj_has_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN) == show) {
-      for (int i = -1; i < n; i++) {
-        lv_obj_t *o = i < 0 ? g_bleTag[s] : g_bleDot[s][i];
-        if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
-      }
+      if (show) lv_obj_remove_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN);
+      else lv_obj_add_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN);
     }
     if (!show) continue;
-    for (int i = 0; i < n; i++) {
-      lv_color_t c = lv_color_hex(i < on[s] ? C_GREEN : i < on[s] + busy[s] ? C_AMBER : 0x24414F);
-      if (!lv_color_eq(lv_obj_get_style_bg_color(g_bleDot[s][i], LV_PART_MAIN), c))
-        lv_obj_set_style_bg_color(g_bleDot[s][i], c, 0);  // only on a change: no needless redraws
-    }
+    char t[16];
+    snprintf(t, sizeof(t), "%s %d/%d", s == 0 ? "B" : "S", on[s], s == 0 ? bluetti_c6_links() : bluetti_relay_max_links());
+    if (strcmp(lv_label_get_text(g_bleTag[s]), t) != 0) lv_label_set_text(g_bleTag[s], t);  // only on a change
+    lv_color_t c = lv_color_hex(busy[s] ? C_AMBER : on[s] ? C_GREEN : 0x7FA6BA);
+    if (!lv_color_eq(lv_obj_get_style_text_color(g_bleTag[s], LV_PART_MAIN), c)) lv_obj_set_style_text_color(g_bleTag[s], c, 0);
   }
 }
 static void bleDotsCreate(lv_obj_t *status) {
-  const int sz = 12, gap = 18;
-  int x = 1280 - 24;  // right to left: B group, then S group
+  // right to left: B, then S; each label is right-aligned in a fixed slot
   for (int s = 0; s < 2; s++) {
-    int n = s == 0 ? BLE_OWN : BLE_SUB;
-    x -= n * gap;
-    for (int i = 0; i < n; i++) {
-      lv_obj_t *d = g_bleDot[s][i] = panel(status, x + i * gap + gap - sz, 21, sz, sz, 0x24414F, 0x24414F);
-      lv_obj_set_style_radius(d, sz / 2, 0);
-      lv_obj_set_style_border_width(d, 0, 0);
-    }
-    x -= 22;
-    g_bleTag[s] = lbl(status, s == 0 ? "B" : "S", C_LIGHT, &lv_font_montserrat_28, x, 12);
-    x -= 12;
+    g_bleTag[s] = lbl(status, s == 0 ? "B 0/3" : "S 0/5", C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(g_bleTag[s], LV_ALIGN_RIGHT_MID, s == 0 ? -24 : -150, 0);
   }
   bleDotsRefresh();
 }

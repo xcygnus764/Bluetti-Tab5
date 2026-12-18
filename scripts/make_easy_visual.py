@@ -409,15 +409,55 @@ def body():
        'Tab5 を Wi-Fi につなぎ、DEVICE 画面下の CORES3 の欄 → WRITE V3 → YES, WRITE。「Done. The sub unit is running.」で完了（PC 不要）。',
        '以後、号機は自動で Tab5 と CoreS3 に振り分けられます。決めたいときは 5章の ADD か 6章のつなぐ側で選びます。'])
 
-    h('10. 困ったとき')
+    # sections carried over from the text guide (make_guides.EASY), renumbered
+    def old(title):
+        i = next(k for k, x in enumerate(G.EASY) if x[0] == 'h' and x[1].endswith(title))
+        out = []
+        for x in G.EASY[i + 1:]:
+            if x[0] == 'h':
+                break
+            out.append(x)
+        return out
+    def fix(bl):
+        rep = [('（12章）', '（12章）'), ('11章', '10章'), ('1号機〜3号機 / 次の号機', '「1号機」など番号 / 次の号機')]
+        def f(t):
+            for a, b in rep:
+                t = t.replace(a, b)
+            return t
+        if bl[0] in ('p',):
+            return (bl[0], f(bl[1]))
+        if bl[0] == 'b':
+            return ('b', [f(x) for x in bl[1]])
+        if bl[0] == 'c':
+            return ('c', f(bl[1]), f(bl[2]))
+        if bl[0] == 't':
+            return ('t', bl[1], [[f(c) for c in r] for r in bl[2]], bl[3])
+        return bl
+    h('10. Wi-Fi と Siri で操作する')
+    B.extend(fix(x) for x in old('Wi-Fi と Siri で操作する'))
+    h('11. 音・明るさ')
+    B.extend(old('音と音量'))
+    p('明るさは、ステータスバーを左右にスライドして変えられます（指を離すと保存）。SETUP でも設定できます。')
+    h('12. SD カード（自動バックアップと記録）')
+    B.extend(old('SD カード（自動バックアップと記録）'))
+    h('13. CELL 画面（セル電圧）')
+    B.extend(old('CELL 画面（セル電圧）'))
+    h('14. 充電・放電などの詳細設定（AORA 機種）')
+    B.extend(old('充電・放電などの詳細設定（AORA 機種）'))
+    p('号機の設定（6章）の CHARGE SETTINGS から開きます。')
+    h('15. 困ったとき')
     B.append(('t', ['こんなとき', 'やること'], [
         ['号機が NEARBY に出ない', '公式アプリの接続を解除する。号機を Tab5 に近づけて RESCAN。'],
         ['CONNECTING のまま', '数十秒待つ（自動でやり直します）。直らなければ号機の電源を入れ直す。'],
         ['5台目からつながらない', 'C6 RADIO で無線チップを書き換えたか、ステータスバーの「B ○/8」で確認。'],
         ['子機が見つからない', 'CoreS3 のリセットボタンを緑のランプが付くまで約3秒長押しして、もう一度 WRITE V3。'],
         ['更新に失敗した', 'もう一度 UPDATE NOW。だめなら PC から書き込みページで書き直す（設定は残ります）。'],
+        ['登録した号機を消したい', '号機の設定（6章）で FORGET。'],
+        ['画面が固まった', '数十秒で自動的に再起動します。直らなければ電源を入れ直してください。'],
+        ['Siri が「接続できません」', 'ステータスバーに IP が出ているか確認し、URL の bluetti.local をその IP に変えて試します。'],
     ], [52, 122]))
-    c('非公式ツールです', 'BLUETTI 社・M5Stack 社とは関係ありません。使用は自己責任でお願いします。')
+    h('16. 注意事項とクレジット')
+    B.extend(old('注意事項とクレジット'))
     return B
 
 

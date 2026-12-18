@@ -6,6 +6,7 @@ idf_component_register(
         "bluetti_ble.cpp"
         "bluetti_relay.cpp"
         "bluetti_subfw.cpp"
+        "bluetti_c6.cpp"
         "bluetti_light.cpp"
         "bluetti_stats.cpp"
         "bluetti_trend.cpp"

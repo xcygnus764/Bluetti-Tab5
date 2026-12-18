@@ -20,6 +20,7 @@
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
 #include "bluetti_subfw.h"
+#include "bluetti_c6.h"
 #include "bluetti_crypto.h"
 #include "bluetti_light.h"
 #include "bluetti_modbus.h"
@@ -2398,6 +2399,7 @@ static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is op
   int pr = bluetti_ota_progress();
   if (st != g_otaLastState || pr != g_otaLastProg) showUpdate();  // state moved -> redraw
 }
+static void onC6FwOpen(lv_event_t *);
 static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
 static void onUpdApply(lv_event_t *) { bluetti_ota_apply(); showUpdate(); }
 static void onUpdBack(lv_event_t *) { showSettings(); }
@@ -2487,8 +2489,127 @@ static void showUpdate() {
     lv_obj_center(vl);
     clk(vb, onOpenVersions, LV_EVENT_CLICKED, nullptr);
   }
+  // the C6 radio chip's own firmware (Wi-Fi + Bluetooth)
+  if (!busy && st != OTA_DONE) {
+    lv_obj_t *cb6 = panel(scr, 960, 610, 280, 64, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(cb6, 2, 0);
+    lv_obj_center(lbl(cb6, "C6 RADIO", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(cb6, onC6FwOpen, LV_EVENT_CLICKED, nullptr);
+  }
   g_otaLastState = st;  // the tick redraws when this next changes
   g_otaLastProg = bluetti_ota_progress();
+}
+
+// ---- C6 RADIO: the Wi-Fi / Bluetooth chip's firmware, written over SDIO ----
+static bool g_c6Ask = false;
+static void showC6Fw();
+static unsigned c6FwSig() {
+  return (unsigned)bluetti_c6_state() * 101 + (bluetti_wifi_state() == BW_CONNECTED ? 70001 : 0) +
+         (unsigned)strlen(bluetti_c6_version()) * 7 + (unsigned)strlen(bluetti_c6_latest()) * 13;
+}
+static unsigned g_c6FwSig;
+static lv_obj_t *g_c6Bar, *g_c6Pct;
+static void c6FwProgress() {
+  int p = bluetti_c6_progress();
+  if (g_c6Bar) lv_obj_set_width(g_c6Bar, p < 1 ? 4 : 960 * p / 100);
+  if (g_c6Pct) lv_label_set_text_fmt(g_c6Pct, "%d%%", p);
+}
+static void c6FwTick() {
+  if (c6FwSig() != g_c6FwSig) showC6Fw();
+  else c6FwProgress();
+}
+static void onC6FwOpen(lv_event_t *) {
+  g_c6Ask = false;
+  if (!bluetti_c6_busy() && bluetti_wifi_state() == BW_CONNECTED) bluetti_c6_check();
+  showC6Fw();
+}
+static void onC6FwCheck(lv_event_t *) { bluetti_c6_check(); showC6Fw(); }
+static void onC6FwAsk(lv_event_t *) { g_c6Ask = true; showC6Fw(); }
+static void onC6FwNo(lv_event_t *) { g_c6Ask = false; showC6Fw(); }
+static void onC6FwYes(lv_event_t *) {
+  g_c6Ask = false;
+  bluetti_c6_install();
+  showC6Fw();
+}
+static void onC6FwBack(lv_event_t *) { g_c6Ask = false; showUpdate(); }
+static void showC6Fw() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = c6FwTick;
+  g_c6FwSig = c6FwSig();
+  g_c6Bar = g_c6Pct = nullptr;
+  const c6fw_state_t st = bluetti_c6_state();
+  const bool busy = bluetti_c6_busy(), wconn = bluetti_wifi_state() == BW_CONNECTED;
+  const char *cur = bluetti_c6_version(), *latest = bluetti_c6_latest();
+  statusBar(scr);
+  if (!busy) sidebar(scr, true);  // stay here while writing
+  lbl(scr, "C6 RADIO", C_CYAN, &lv_font_montserrat_48, 250, 56);
+
+  char t[120];
+  snprintf(t, sizeof(t), "Now: %s   Bluetooth links: %d", cur[0] ? (strcmp(cur, "old") == 0 ? "factory" : cur) : "...",
+           bluetti_c6_links());
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 140);
+  if (latest[0]) {
+    snprintf(t, sizeof(t), "GitHub: %s", latest);
+    lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 860, 140);
+  }
+
+  uint32_t lc = C_SKY;
+  const bool same = latest[0] && strcmp(cur, latest) == 0;
+  switch (st) {
+    case C6FW_CHECKING: snprintf(t, sizeof(t), "Checking GitHub..."); break;
+    case C6FW_DOWNLOAD: snprintf(t, sizeof(t), "1/2  Downloading..."); break;
+    case C6FW_WRITE: snprintf(t, sizeof(t), "2/2  Writing to the C6...  (do not power off)"); break;
+    case C6FW_RESTART: snprintf(t, sizeof(t), "Done. Restarting the Tab5..."); lc = C_GREEN; break;
+    case C6FW_ERROR: snprintf(t, sizeof(t), "Error: %s", bluetti_c6_error()); lc = C_AMBER; break;
+    default:
+      if (!wconn) { snprintf(t, sizeof(t), "Wi-Fi not connected (SETTINGS -> WI-FI)"); lc = C_AMBER; }
+      else if (!latest[0]) snprintf(t, sizeof(t), "Press CHECK.");
+      else if (same) { snprintf(t, sizeof(t), "Up to date."); lc = C_GREEN; }
+      else { snprintf(t, sizeof(t), "Ready to write %s.", latest); lc = C_GREEN; }
+      break;
+  }
+  lbl(scr, t, lc, &lv_font_montserrat_28, 250, 205);
+
+  if (busy) {
+    lv_obj_t *track = panel(scr, 250, 265, 960, 40, C_TILE, C_TILE_BD);
+    if (st == C6FW_DOWNLOAD || st == C6FW_WRITE) {
+      g_c6Bar = panel(track, 0, 0, 4, 40, C_GREEN, C_GREEN);
+      lv_obj_set_style_radius(g_c6Bar, 8, 0);
+      g_c6Pct = lbl(scr, "0%", C_LIGHT, &lv_font_montserrat_28, 250, 320);
+      c6FwProgress();
+    }
+    lbl(scr, "Units disconnect now. The Tab5 restarts by itself when it is done.", C_DIM, &lv_font_montserrat_28, 250, 400);
+    return;
+  }
+
+  auto button = [&](int x, int w, const char *text, uint32_t c, lv_event_cb_t cb) {
+    lv_obj_t *b = panel(scr, x, 300, w, 90, 0x0C141B, cb ? c : C_GRAY);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_center(lbl(b, text, cb ? c : C_DIM, &lv_font_montserrat_28, 0, 0));
+    if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
+  };
+  if (g_c6Ask) {
+    lbl(scr, "Write the C6 firmware? Keep a USB downloader at hand the first time.", C_AMBER, &lv_font_montserrat_28, 250, 250);
+    button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);
+    button(640, 300, "CANCEL", C_SKY, onC6FwNo);
+  } else if (st != C6FW_CHECKING) {
+    button(250, 300, "CHECK", C_CYAN, wconn ? onC6FwCheck : nullptr);
+    if (latest[0]) {
+      snprintf(t, sizeof(t), same ? "WRITE AGAIN" : "WRITE %s", latest);
+      button(580, 420, t, C_GREEN, wconn ? onC6FwAsk : nullptr);
+    }
+  }
+  static const char *const help[] = {
+      "The C6 chip carries Wi-Fi and Bluetooth. Factory firmware: 3 units, this one: 8.",
+      "Registered units and settings stay. Units reconnect after the restart.",
+      "If the C6 does not start afterwards, write it again with a USB downloader",
+      "(M5Stack ESP32 Downloader), or put the factory firmware back the same way."};
+  for (int i = 0; i < 4; i++) lbl(scr, help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
+
+  lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onC6FwBack, nullptr);
 }
 
 // ---- FIRMWARE VERSIONS (beta downgrade picker) ----

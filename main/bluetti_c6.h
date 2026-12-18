@@ -1,0 +1,27 @@
+// The ESP32-C6 radio chip (Wi-Fi + Bluetooth for the ESP32-P4, over SDIO).
+// Reads its firmware version, tells how many BLE links it can hold, and writes
+// a newer firmware from GitHub through the SDIO link (esp-hosted slave OTA).
+#pragma once
+#include <stdbool.h>
+
+typedef enum {
+  C6FW_IDLE = 0,
+  C6FW_CHECKING,
+  C6FW_READY,     // checked: bluetti_c6_latest() is valid
+  C6FW_DOWNLOAD,  // from here to RESTART: busy
+  C6FW_WRITE,
+  C6FW_RESTART,   // written; the Tab5 restarts in a moment
+  C6FW_ERROR
+} c6fw_state_t;
+
+void bluetti_c6_probe(void);          // read the C6 version (call once the BLE host is synced)
+const char *bluetti_c6_version(void); // "2.13.80", "old" (factory, no version), "" = not read yet
+int bluetti_c6_links(void);           // BLE links the C6 holds: 3 (factory) or 8 (our build)
+
+void bluetti_c6_check(void);          // async: read ota/c6/latest.txt
+void bluetti_c6_install(void);        // async: download, write, restart
+c6fw_state_t bluetti_c6_state(void);
+bool bluetti_c6_busy(void);
+int bluetti_c6_progress(void);        // 0-100 in DOWNLOAD and WRITE
+const char *bluetti_c6_latest(void);  // "" = not known
+const char *bluetti_c6_error(void);

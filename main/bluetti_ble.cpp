@@ -146,7 +146,11 @@ static uint8_t s_own_addr_type = 0;
 static volatile bool s_scanning = false;
 static volatile bool s_connecting = false;  // one connect attempt at a time
 static volatile bool s_shutdown = false;    // set before an OTA reboot: stop (re)connecting
-static SemaphoreHandle_t s_wake = nullptr;   // wakes the poll loop when a cmd is queued
+static SemaphoreHandle_t s_wake[2] = {nullptr, nullptr};  // wakes the poll loops ([0] Tab5 C6, [1] CoreS3)
+static void wake_polls(void) {
+  for (SemaphoreHandle_t w : s_wake)
+    if (w) xSemaphoreGive(w);
+}
 
 // ---- registered slots (persisted) + nearby scan list ----
 struct Slot {
@@ -391,7 +395,7 @@ static int s_sel_pack[BLUETTI_MAX_UNITS] = {0};
 void bluetti_ble_select_pack(int idx, int pack) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS) return;
   s_sel_pack[idx] = (pack >= 0 && pack <= V1_MAX_PACKS) ? pack : 0;
-  if (s_wake) xSemaphoreGive(s_wake);  // apply on the next poll without waiting
+  wake_polls();  // apply on the next poll without waiting
 }
 // Pack scan (for auto capacity): poll_one_v1 cycles R3006=1..R91 (at least 3), records the
 // model string of each present pack (plausible pack voltage), so the UI can sum
@@ -411,7 +415,7 @@ void bluetti_ble_packscan_start(int idx) {
   s_scan_t0 = 0;
   s_pack_models_n = -1;  // scanning
   s_scan_slot = idx;
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
 }
 int bluetti_ble_packscan_state(void) { return s_pack_models_n; }
 const char *bluetti_ble_pack_model(int i) {
@@ -423,7 +427,7 @@ void bluetti_ble_set_output(int idx, int which, bool on) {
   c.reg = which == 0 ? REG_AC : which == 1 ? REG_DC : REG_LED;
   c.val = on ? 1 : 0;
   xQueueSend(L[idx].cmd_q, &c, 0);
-  if (s_wake) xSemaphoreGive(s_wake);  // act now, don't wait for the next poll
+  wake_polls();  // act now, don't wait for the next poll
 }
 void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
@@ -433,7 +437,7 @@ void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val) {
   c.reg = reg;
   c.val = val;
   xQueueSend(L[idx].cmd_q, &c, 0);
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
 }
 void bluetti_ble_set_led_mode(int idx, int mode) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q) return;
@@ -443,7 +447,7 @@ void bluetti_ble_set_led_mode(int idx, int mode) {
   c.reg = REG_LED;
   c.val = (uint16_t)mode;
   xQueueSend(L[idx].cmd_q, &c, 0);
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
 }
 static void link_terminate(Link &lk) {
   if (!lk.relay) ble_gap_terminate(lk.conn, BLE_ERR_REM_USER_CONN_TERM);
@@ -1032,15 +1036,19 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
 static uint32_t s_resp_ms = 3000;  // reply timeout; the register survey shortens it
 static volatile int s_pw_slot = -1;      // slot with a pending password request
 static volatile int s_dump_state = 0;    // 0 idle, 1 running, 2 done, 3 SD error, 4 stopped / link lost
-static bool s_cmd_busy = false;          // inside cmd_service()
-static void cmd_service(const Link *busy);
+// The two radios are read by their own poll task ([0] the Tab5 C6, [1] the CoreS3),
+// so everything a request touches is kept per radio.
+static inline int side_of(const Link &lk) { return lk.relay ? 1 : 0; }
+static bool s_cmd_busy[2] = {false, false};  // inside cmd_service() for that radio
+static void cmd_service(int sd, const Link *busy);
 // Only the poll task calls this. Units are read one after another, so with eight
 // of them a queued AC/DC tap used to wait for all the others: it now goes out
 // before the next request, or even while another unit's reply is awaited.
 static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
-  static Frame s_frame[2];  // static: the stack stays small when a command nests
-  Frame &f = s_frame[s_cmd_busy ? 1 : 0];
-  cmd_service(nullptr);
+  static Frame s_frame[2][2];  // static: the stack stays small when a command nests
+  const int sd = side_of(lk);
+  Frame &f = s_frame[sd][s_cmd_busy[sd] ? 1 : 0];
+  cmd_service(sd, nullptr);
   while (xQueueReceive(lk.resp_q, &f, 0) == pdTRUE) {}
   Bytes tx;
   if (lk.encrypted) {
@@ -1061,7 +1069,7 @@ static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
     if (xQueueReceive(lk.resp_q, &f, pdMS_TO_TICKS(20)) != pdTRUE) {
       TickType_t now = xTaskGetTickCount();
       if (now >= deadline) return false;
-      cmd_service(&lk);
+      cmd_service(sd, &lk);
       deadline += xTaskGetTickCount() - now;  // that time was not this unit's
       continue;
     }
@@ -1103,18 +1111,18 @@ static void cmd_run(Link &lk) {
     s_recheck[&lk - L] = true;
   }
 }
-// Send what is queued for any unit except `busy` (its reply is still awaited).
-static void cmd_service(const Link *busy) {
-  if (s_cmd_busy || s_dump_state == 1) return;
-  s_cmd_busy = true;
+// Send what is queued for this radio's units except `busy` (its reply is still awaited).
+static void cmd_service(int sd, const Link *busy) {
+  if (s_cmd_busy[sd] || s_dump_state == 1) return;
+  s_cmd_busy[sd] = true;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     Link &lk = L[i];
-    if (&lk == busy || !lk.cmd_q || uxQueueMessagesWaiting(lk.cmd_q) == 0) continue;
+    if (&lk == busy || side_of(lk) != sd || !lk.cmd_q || uxQueueMessagesWaiting(lk.cmd_q) == 0) continue;
     if (!lk.in_use || !lk.handshake_done || lk.conn == BLE_HS_CONN_HANDLE_NONE) continue;
     if (s_lock[i] || s_pw_slot == i) continue;
     cmd_run(lk);
   }
-  s_cmd_busy = false;
+  s_cmd_busy[sd] = false;
 }
 // Read holding regs from a networked sub-device by its Modbus slave address.
 static bool read_regs_slave(Link &lk, uint8_t slave, uint16_t addr, uint16_t count, Bytes &payload) {
@@ -1192,12 +1200,12 @@ bool bluetti_ble_templog_start(int idx) {
   if (!lk.in_use || !lk.handshake_done || s_lock[idx] || (!lk.layout_v1 && lk.encrypted)) return false;
   s_tlog_stop = false;
   s_tlog_req = idx;
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
   return true;
 }
 void bluetti_ble_templog_stop(void) {
   s_tlog_stop = true;
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
 }
 int bluetti_ble_templog_state(int *lines) {
   if (lines) *lines = s_tlog_lines;
@@ -1600,7 +1608,7 @@ bool bluetti_ble_pw_request(int slot, bt_pw_op_t op, const char *cur, const char
   portEXIT_CRITICAL(&s_pw_mux);
   s_pw_res = BT_PW_BUSY;
   s_pw_slot = slot;
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
   return true;
 }
 bt_pw_res_t bluetti_ble_pw_result(void) {
@@ -1940,7 +1948,7 @@ static bool dump_start_impl(int idx, bool wide) {
   s_dump_pct = 0;
   s_dump_state = 1;
   s_dump_req = idx;
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
   return true;
 }
 bool bluetti_ble_dump_start(int idx) { return dump_start_impl(idx, false); }
@@ -2008,7 +2016,7 @@ bool bluetti_ble_framelog_start(int idx) {
   s_req21000[idx] = 4;  // request the 21000 sub-device list on the next few polls
   s_flog_state = 1;
   s_flog_slot = idx;
-  if (s_wake) xSemaphoreGive(s_wake);
+  wake_polls();
   return true;
 }
 void bluetti_ble_framelog_stop(void) { s_flog_slot = -1; if (s_flog_state == 1) s_flog_state = 0; }  // each batch already closed the file
@@ -2051,8 +2059,12 @@ static bool try_plain_v1(Link &lk) {
 // than a full poll, so all units stay well inside the 5s window at low radio
 // load. Units with a queued command, or still waiting on their password, are
 // polled first so control and unlocking stay prompt.
+// One of these runs per radio (arg 0 = the Tab5's own C6, 1 = the CoreS3 sub unit),
+// so slow units on one radio (old AC200-type models) do not hold up the other.
+static portMUX_TYPE s_dump_mux = portMUX_INITIALIZER_UNLOCKED;
 static void poll_task(void *arg) {
-  ESP_LOGI(T, "poll task started");
+  const int sd = (int)(intptr_t)arg;
+  ESP_LOGI(T, "poll task %d started", sd);
   TickType_t pack_at[BLUETTI_MAX_UNITS] = {0};
   static int64_t last_full[BLUETTI_MAX_UNITS] = {0};  // last full poll per unit
   static int64_t last_any[BLUETTI_MAX_UNITS] = {0};   // last contact (full or keepalive)
@@ -2061,14 +2073,19 @@ static void poll_task(void *arg) {
   const int64_t URGENT = 100000000;     // boost so command/locked units are chosen first
   const int64_t FOCUS_BOOST = 3000000;  // the displayed unit wins until a background unit is ~3s overdue
   for (;;) {
-    int dq = s_dump_req;
-    if (dq >= 0) {  // a register survey was requested: run it before the normal polling
+    int dq = -1;
+    taskENTER_CRITICAL(&s_dump_mux);  // a survey runs on the radio that carries the unit
+    if (s_dump_req >= 0 && ((L[s_dump_req].in_use && L[s_dump_req].relay) ? 1 : 0) == sd) {
+      dq = s_dump_req;
       s_dump_req = -1;
-      do_dump(dq);
     }
-    tlog_service();
-    flog_service();
-    cmd_service(nullptr);
+    taskEXIT_CRITICAL(&s_dump_mux);
+    if (dq >= 0) do_dump(dq);  // run it before the normal polling
+    if (sd == 0) {  // SD-card logs: one task is enough
+      tlog_service();
+      flog_service();
+    }
+    cmd_service(sd, nullptr);
 
     int64_t now = esp_timer_get_time();
     bool any = false;
@@ -2076,7 +2093,7 @@ static void poll_task(void *arg) {
     int64_t best = FULL_MIN_US;  // a unit is full-polled only once this overdue (urgent ones override)
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
       Link &lk = L[i];
-      if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE) continue;
+      if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE || side_of(lk) != sd) continue;
       if (!lk.handshake_done) {
         // No V2 challenge after 3s? Try an unencrypted (V1) Modbus read once.
         if (lk.encrypted && !lk.plain_tried && lk.sub_us != 0 && now - lk.sub_us > 3000000)
@@ -2104,14 +2121,14 @@ static void poll_task(void *arg) {
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {  // keepalive the rest
       if (i == full_i) continue;
       Link &lk = L[i];
-      if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.handshake_done) continue;
+      if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.handshake_done || side_of(lk) != sd) continue;
       if (now - last_any[i] >= KEEP_US) {
         Bytes tmp;
         read_regs(lk, lk.layout_v1 ? 10 : 100, 1, tmp);  // one-register keepalive
         last_any[i] = esp_timer_get_time();
       }
     }
-    if (s_wake) xSemaphoreTake(s_wake, pdMS_TO_TICKS(any ? 300 : 500));
+    if (s_wake[sd]) xSemaphoreTake(s_wake[sd], pdMS_TO_TICKS(any ? 300 : 500));
     else vTaskDelay(pdMS_TO_TICKS(any ? 300 : 500));
   }
 }
@@ -2463,7 +2480,8 @@ void bluetti_ble_start(void) {
     L[i].live.tempC = -100;
     L[i].dirty = false;
   }
-  s_wake = xSemaphoreCreateBinary();
+  s_wake[0] = xSemaphoreCreateBinary();
+  s_wake[1] = xSemaphoreCreateBinary();
   s_reg_lock = xSemaphoreCreateMutex();
   nearby = (Nearby *)heap_caps_calloc(NEARBY_MAX, sizeof(Nearby), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!nearby) nearby = (Nearby *)calloc(NEARBY_MAX, sizeof(Nearby));
@@ -2489,7 +2507,9 @@ void bluetti_ble_start(void) {
   nimble_port_freertos_init(host_task);
   // priority 1 == the LVGL/UI task: polling never preempts the UI, so touch and
   // screen transitions stay responsive while BLE runs in the background.
-  xTaskCreate(poll_task, "bluetti_poll", 6144, nullptr, 1, nullptr);
+  xTaskCreate(poll_task, "bluetti_poll", 6144, (void *)0, 1, nullptr);
+  // CoreS3 side: stack in PSRAM (fast internal RAM is short), like the relay task
+  xTaskCreateWithCaps(poll_task, "bluetti_poll_s3", 6144, (void *)1, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   bluetti_relay_start(relay_frame, relay_state);  // CoreS3 sub unit on USB-A, if there is one
   ESP_LOGI(T, "BLE client started (max %d units)", BLUETTI_MAX_UNITS);
 }

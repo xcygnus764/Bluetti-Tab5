@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Display Plus 検証版 書き込み</title>
 <style>
+  table.models { width:100%; border-collapse:collapse; font-size:14px; }
+  table.models th, table.models td { padding:4px 6px; border-bottom:1px solid #1f2b38; text-align:left; }
+  table.models td:nth-child(2), table.models th:nth-child(2) { text-align:center; width:3em; }
+  table.models tr.grp td { color:#9fd4df; padding-top:10px; border-bottom:none; }
+  table.models .ok { color:#5fd38a; } table.models .tbd { color:#f0c040; } table.models .ng { color:#f07070; }
   body { font-family: system-ui, "Hiragino Kaku Gothic ProN", sans-serif;
          max-width: 640px; margin: 40px auto; padding: 0 20px; line-height: 1.7;
          background: #0b0f17; color: #e6f2f0; }
@@ -25,7 +30,34 @@
   <p class="warn">これは検証用ファームです。一般利用には <a href="flash.html" style="color:#9fd4df">通常版のページ</a> を使ってください。</p>
 
   <div class="card">
-    <p>対応機種（動作確認済み）：AORA300（Elite 300）／ AORA10 ／ AORA100 ／ AORA100mini ／ AC60 ／ AC60P ／ AC200L ／ AC240 ／ AC50B ／ Pioneer Na。AC180 はおそらく対応（未確認）。上記以外でも同じ通信方式なら動く可能性がありますが未確認です。</p>
+    <p style="font-size:13px">対応機種　○ 対応（動作確認済み）／ △ 一部対応・未確認／ × 非対応</p>
+    <table class="models"><thead><tr><th>機種</th><th>対応</th><th>備考</th></tr></thead><tbody>
+      <tr class="grp"><td colspan="3">AORA シリーズ</td></tr>
+      <tr><td>AORA10</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA30mini</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA30 V2</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA80</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA100</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA100mini</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA100 V2</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AORA300（Elite 300）</td><td class="ok">○</td><td></td></tr>
+      <tr class="grp"><td colspan="3">AC シリーズ</td></tr>
+      <tr><td>AC50B</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AC60</td><td class="ok">○</td><td>拡張B80対応（台数で容量）</td></tr>
+      <tr><td>AC60P</td><td class="ok">○</td><td>拡張B80P対応（台数で容量）</td></tr>
+      <tr><td>AC70</td><td class="ok">○</td><td></td></tr>
+      <tr><td>AC180</td><td class="tbd">△</td><td>おそらく対応・未確認</td></tr>
+      <tr><td>AC200L</td><td class="ok">○</td><td>拡張B300K対応（パック切替）</td></tr>
+      <tr><td>AC240</td><td class="ok">○</td><td></td></tr>
+      <tr class="grp"><td colspan="3">その他</td></tr>
+      <tr><td>Apex 300</td><td class="ok">○</td><td></td></tr>
+      <tr><td>EB3A</td><td class="ok">○</td><td>LED操作OK／CELL画面は非対応</td></tr>
+      <tr><td>FridgePower</td><td class="ng">×</td><td>未対応</td></tr>
+      <tr><td>Handsfree 1</td><td class="ok">○</td><td></td></tr>
+      <tr><td>Handsfree 2</td><td class="ok">○</td><td></td></tr>
+      <tr><td>Pioneer Na</td><td class="ok">○</td><td></td></tr>
+      </tbody></table>
+    <p>上記以外でも、同じ通信方式（暗号化前の旧世代機を含む）なら動く可能性がありますが未確認です。同時接続は、C6 純正ファームで3台、改良ファームで8台、CoreS3 子機でさらに5台（最大13台）。</p>
   </div>
 
   <div class="card" id="gate">

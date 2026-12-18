@@ -169,8 +169,8 @@ struct Nearby {
   uint16_t devId;  // advert device_id (SN_TYPE product code), 0 = unknown
   int64_t seenBy[2];  // last advert heard by [0] the Tab5, [1] the CoreS3 sub unit
 };
-#define NEARBY_MAX 12
-static Nearby nearby[NEARBY_MAX];
+#define NEARBY_MAX 24
+static Nearby *nearby = nullptr;  // in PSRAM: fast internal RAM is short with the radio on
 static int nearby_n = 0;
 static SemaphoreHandle_t s_reg_lock = nullptr;  // guards slots[] and nearby[]
 
@@ -315,13 +315,14 @@ static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, in
       return;
     }
   }
-  // full (many stations around): reuse the entry heard least recently, so a
-  // newly powered unit still shows up without a restart
+  // full: reuse only an entry silent for 30 s, so units in range keep their
+  // place and the list does not shuffle while many stations are around
   int slot = nearby_n;
   if (nearby_n >= NEARBY_MAX) {
     slot = 0;
     for (int i = 1; i < nearby_n; i++)
       if (nearby[i].seen < nearby[slot].seen) slot = i;
+    if (now - nearby[slot].seen < 30000000) return;
   } else {
     nearby_n++;
   }
@@ -2429,6 +2430,8 @@ void bluetti_ble_start(void) {
   }
   s_wake = xSemaphoreCreateBinary();
   s_reg_lock = xSemaphoreCreateMutex();
+  nearby = (Nearby *)heap_caps_calloc(NEARBY_MAX, sizeof(Nearby), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!nearby) nearby = (Nearby *)calloc(NEARBY_MAX, sizeof(Nearby));
   s_flog_q = xQueueCreate(16, sizeof(Frame));
   load_slots();  // registered stations from flash
   load_locks();

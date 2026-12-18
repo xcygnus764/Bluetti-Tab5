@@ -3500,8 +3500,16 @@ static void onSlotOpen(lv_event_t *e) {
   showSlot();
 }
 static bool g_devFull = false;  // the last ADD was refused: no room
+// Which radio a unit added from NEARBY should use (shown with the CoreS3 attached).
+// Same as the slot screen's route button, but chosen before the unit is added.
+static bt_route_t g_addRoute = BT_ROUTE_AUTO;
+static void onAddRoute(lv_event_t *) {
+  g_addRoute = g_addRoute == BT_ROUTE_AUTO ? BT_ROUTE_TAB5 : g_addRoute == BT_ROUTE_TAB5 ? BT_ROUTE_CORES3 : BT_ROUTE_AUTO;
+  showDevice();
+}
 static void onRegisterNearby(lv_event_t *e) {
   g_pwAsk = bluetti_ble_register_nearby((int)(intptr_t)lv_event_get_user_data(e));
+  if (g_pwAsk >= 0) bluetti_ble_slot_set_route(g_pwAsk, bluetti_relay_up() ? g_addRoute : BT_ROUTE_AUTO);
   g_devFull = g_pwAsk < 0;
   if (g_devFull) bluetti_sound_error();
   showDevice();
@@ -3709,6 +3717,14 @@ static void showDevice() {
   lv_obj_t *rfl = lbl(rf, "RESCAN", C_CYAN, &lv_font_montserrat_14, 0, 0);
   lv_obj_center(rfl);
   clk(rf, onDeviceRefresh, LV_EVENT_CLICKED, nullptr);
+  if (bluetti_relay_up()) {  // which radio the next added unit uses
+    lv_obj_t *ar = panel(scr, 966, 108, 136, 46, 0x082630, C_SKY);
+    lv_obj_set_style_border_width(ar, 2, 0);
+    lv_obj_t *arl = lbl(ar, g_addRoute == BT_ROUTE_TAB5 ? "ADD: TAB5" : g_addRoute == BT_ROUTE_CORES3 ? "ADD: CORES3" : "ADD: AUTO",
+                        C_SKY, &lv_font_montserrat_14, 0, 0);
+    lv_obj_center(arl);
+    clk(ar, onAddRoute, LV_EVENT_CLICKED, nullptr);
+  }
 
   if (g_devFull)
     lbl(scr, bluetti_relay_up() ? "All slots are in use. Forget a unit first." : bluetti_c6_links() < 8 ? "Full. More units need the CoreS3 sub unit or the C6 update." : "Full. Units 9-13 need the CoreS3 sub unit on USB-A.",

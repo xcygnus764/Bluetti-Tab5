@@ -633,7 +633,7 @@ static void connect_slot(int i, const ble_addr_t *addr) {
   const uint8_t *m = a.val;
   ESP_LOGI(T, "slot %d: connecting %02x:%02x:%02x:%02x:%02x:%02x", i, m[5], m[4], m[3], m[2], m[1], m[0]);
   conn_log("==== connect: slot %d [%s]  %02x:%02x:%02x:%02x:%02x:%02x", i, slots[i].name, m[5], m[4], m[3], m[2], m[1], m[0]);
-  int rc = ble_gap_connect(s_own_addr_type, &a, 30000, NULL, conn_gap_event, &lk);
+  int rc = ble_gap_connect(s_own_addr_type, &a, 8000, NULL, conn_gap_event, &lk);
   if (rc != 0) {
     ESP_LOGE(T, "connect start failed rc=%d", rc);
     free_link(lk);
@@ -661,6 +661,12 @@ static void start_scan(void) {
   // no duplicate filter: a device registered after its first advert must still
   // get fresh adverts so connect_slot() can fire.
   p.filter_duplicates = 0;
+  // 30 ms out of every 100 ms instead of nonstop: with 15+ stations around, a
+  // nonstop active scan flooded the C6 link (NimBLE OOM drops, polls failing,
+  // then "Unrecoverable host sdio state" and a restart) and left less radio
+  // time for the connected units.
+  p.itvl = 160;   // 100 ms (0.625 ms units)
+  p.window = 48;  // 30 ms
   int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &p, scan_gap_event, NULL);
   s_scanning = (rc == 0);
   if (rc != 0) ESP_LOGE(T, "scan start failed rc=%d", rc);

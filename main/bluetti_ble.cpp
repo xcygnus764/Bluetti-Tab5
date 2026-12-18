@@ -168,7 +168,7 @@ static Slot slots[BLUETTI_MAX_UNITS];
 struct Nearby {
   uint8_t mac[6];
   uint8_t type;
-  char name[24];
+  char name[32];  // whole advertised name: "AORA100mini" / "Handsfree 1" + serial is 24 chars
   int rssi;
   int64_t seen;
   int8_t inUse;    // advert prefix bit15: -1 unknown, 0 free, 1 already connected elsewhere
@@ -2226,7 +2226,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
 
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
-  char name[24] = {0};
+  char name[32] = {0};
   int inUse = -1;
   uint16_t devId = 0;
   if (!adv_bluetti_name(&event->disc, name, sizeof(name), &inUse, &devId)) return 0;
@@ -2260,7 +2260,7 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
   }
   if (type == relay::R_ADV) {
     if (len < 11) return;
-    char name[24] = {0};
+    char name[32] = {0};
     size_t nl = len - 11 < sizeof(name) - 1 ? len - 11 : sizeof(name) - 1;
     memcpy(name, d + 11, nl);
     xSemaphoreTake(s_reg_lock, portMAX_DELAY);

@@ -149,6 +149,16 @@ static void modelKey(const char *model, char *out, size_t n) {
   out[o] = 0;
 }
 
+static int capFor(const char *model);
+// Model default capacity of a slot: the model read from the unit itself first.
+// Names saved before the scan kept whole names can hold part of the serial
+// ("AORA100mini2639..."), which the table does not know.
+static int slotCapDef(int slot, const char *nm) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(slot, &L);
+  int c = L.model[0] ? capFor(L.model) : 0;
+  return c ? c : capFor(nm);
+}
 static int capFor(const char *model) {
   // Rated capacities (Wh) by exact model key (see modelKey). Exact match, so
   // "AORA10" never catches "AORA100" and "AC60" never catches "AC600".
@@ -4190,7 +4200,7 @@ static void showSlot() {
   snprintf(title, sizeof(title), "Unit %d  -  %.20s", g_slotEdit + 1, nm[0] ? nm : "BLUETTI");
   lbl(scr, title, C_CYAN, &lv_font_montserrat_48, 250, 56);
 
-  int capDef = capFor(nm);  // effective default from the central model table
+  int capDef = slotCapDef(g_slotEdit, nm);  // effective default from the central model table
   int cap = bluetti_ble_slot_cap_wh(g_slotEdit);
   lbl(scr, cap == 0 ? "RATED CAPACITY (AUTO = model default)" : "RATED CAPACITY", C_DIM,
       &lv_font_montserrat_28, 250, 126);
@@ -4457,7 +4467,7 @@ static void showCapPad() {
   if (g_capEditExp)
     snprintf(hint, sizeof(hint), "0 = no expansion battery");
   else
-    snprintf(hint, sizeof(hint), "model default: %d Wh", capFor(nm));
+    snprintf(hint, sizeof(hint), "model default: %d Wh", slotCapDef(g_slotEdit, nm));
   lbl(scr, hint, C_DIM, &lv_font_montserrat_28, 250, 312);
 
   // keypad: 1-9, then . / 0 / DEL

@@ -766,7 +766,7 @@ static void onAC(lv_event_t *) {
   units[cur].acOn = nv;
   if (live) {
     bluetti_ble_set_output(cur, 0, nv);
-    g_acHold[cur] = esp_timer_get_time() + 3000000;  // hold optimistic ~3s
+    g_acHold[cur] = esp_timer_get_time() + 10000000;  // hold the tapped state up to 10 s (8 units: the read-back can lag)
     ui_event_output(cur, 0, nv, "screen");
     bluetti_sound_ac();
   } else {
@@ -780,7 +780,7 @@ static void onDC(lv_event_t *) {
   units[cur].dcOn = nv;
   if (live) {
     bluetti_ble_set_output(cur, 1, nv);
-    g_dcHold[cur] = esp_timer_get_time() + 3000000;
+    g_dcHold[cur] = esp_timer_get_time() + 10000000;  // hold the tapped state up to 10 s (8 units: the read-back can lag)
     ui_event_output(cur, 1, nv, "screen");
     bluetti_sound_dc();
   } else {
@@ -810,7 +810,7 @@ static void onAcUnit(lv_event_t *e) {
   units[i].acOn = nv;
   if (live) {
     bluetti_ble_set_output(i, 0, nv);
-    g_acHold[i] = esp_timer_get_time() + 3000000;
+    g_acHold[i] = esp_timer_get_time() + 10000000;  // hold the tapped state up to 10 s (8 units: the read-back can lag)
     ui_event_output(i, 0, nv, "screen");
     bluetti_sound_ac();
   } else {
@@ -825,7 +825,7 @@ static void onDcUnit(lv_event_t *e) {
   units[i].dcOn = nv;
   if (live) {
     bluetti_ble_set_output(i, 1, nv);
-    g_dcHold[i] = esp_timer_get_time() + 3000000;
+    g_dcHold[i] = esp_timer_get_time() + 10000000;  // hold the tapped state up to 10 s (8 units: the read-back can lag)
     ui_event_output(i, 1, nv, "screen");
     bluetti_sound_dc();
   } else {

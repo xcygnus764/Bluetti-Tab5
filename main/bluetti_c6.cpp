@@ -1,6 +1,7 @@
 // See bluetti_c6.h.
 #include "bluetti_c6.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -27,7 +28,6 @@ static volatile c6fw_state_t s_state = C6FW_IDLE;
 static volatile int s_pct;
 static int s_size;
 static char s_md5[33], s_error[96], s_latest[16], s_ver[16];
-static uint32_t s_major, s_minor, s_patch;
 static volatile int s_links = 3;  // until the version is known: what the factory firmware holds
 static TaskHandle_t s_task;
 enum { JOB_CHECK = 1, JOB_INSTALL = 2, JOB_PROBE = 3 };
@@ -49,9 +49,6 @@ static void fail(const char *why) {
 static void probe(void) {
   esp_hosted_coprocessor_fwver_t v = {};
   if (esp_hosted_get_coprocessor_fwversion(&v) == 0 && (v.major1 || v.minor1 || v.patch1)) {
-    s_major = v.major1;
-    s_minor = v.minor1;
-    s_patch = v.patch1;
     snprintf(s_ver, sizeof(s_ver), "%u.%u.%u", (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
     // Our builds use patch 80+ (patch / 10 = links); anything else keeps the factory 3.
     int n = (v.major1 == 2 && v.patch1 >= 80) ? (int)(v.patch1 / 10) : 3;
@@ -108,12 +105,13 @@ static bool lookup(void) {
   char ver[16] = "";
   int size = 0;
   char md5[33] = "";
-  if (sscanf(line, "%15[0-9.] %d %32[0-9a-f]", ver, &size, md5) != 3 || strlen(md5) != 32 || size < 100000 ||
+  if (sscanf(line, "%15[0-9.] %d %32[0-9a-fA-F]", ver, &size, md5) != 3 || strlen(md5) != 32 || size < 100000 ||
       size > 1900000) {
     fail("version file not readable");
     return false;
   }
   s_size = size;
+  for (char *c = md5; *c; c++) *c = (char)tolower((unsigned char)*c);
   memcpy(s_md5, md5, sizeof(s_md5));
   snprintf(s_latest, sizeof(s_latest), "%s", ver);
   return true;
@@ -126,6 +124,9 @@ static void restart_soon(int ms) {
 }
 
 static void install(void) {
+  // The version decides nothing for the write itself, but read it now in case the
+  // probe at start-up never ran (it waits for Bluetooth, which may be what is broken).
+  if (!s_ver[0]) probe();
   if (!lookup()) return;
   const int size = s_size;
   uint8_t *img = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -145,7 +146,8 @@ static void install(void) {
     for (int i = 0; i < 16; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
     // 0xE9 = ESP app image, chip id 13 = ESP32-C6
     ok = n == size && strcmp(hex, s_md5) == 0 && img[0] == 0xE9 && (img[12] | img[13] << 8) == 13;
-    if (!ok) snprintf(s_error, sizeof(s_error), "download incomplete, try again");
+    if (n != size) snprintf(s_error, sizeof(s_error), "download cut off (%d of %d bytes), try again", n, size);
+    else if (!ok) snprintf(s_error, sizeof(s_error), "downloaded file does not check out, try again");
   }
   if (!ok) {
     heap_caps_free(img);
@@ -179,11 +181,11 @@ static void install(void) {
     s_state = C6FW_ERROR;
     return restart_soon(8000);
   }
-  // 2.6.0 and newer switch over on activate; older ones already did at the end.
-  if (s_major > 2 || (s_major == 2 && s_minor > 5)) {
-    err = esp_hosted_slave_ota_activate();
-    if (err != ESP_OK) ESP_LOGW(T, "activate: %s", esp_err_to_name(err));
-  }
+  // 2.6.0 and newer only switch over on activate (ota_end leaves the old firmware
+  // booting). The factory firmware already switched at the end and is restarting;
+  // there activate just fails. So always ask, and only log the answer.
+  err = esp_hosted_slave_ota_activate();
+  ESP_LOGI(T, "activate: %s (C6 was %s)", esp_err_to_name(err), s_ver);
   ESP_LOGI(T, "C6 firmware %s written; restarting", s_latest);
   s_pct = 100;
   s_state = C6FW_RESTART;

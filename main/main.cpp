@@ -2526,6 +2526,7 @@ static void c6FwTick() {
 }
 static void onC6FwOpen(lv_event_t *) {
   g_c6Ask = false;
+  if (!bluetti_c6_version()[0]) bluetti_c6_probe();  // Bluetooth may not have started
   if (!bluetti_c6_busy() && bluetti_wifi_state() == BW_CONNECTED) bluetti_c6_check();
   showC6Fw();
 }

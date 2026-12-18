@@ -382,11 +382,6 @@ struct TimeEst {
   bool ok, station, charging, idle;
   float hours;
 };
-static double hrSum(const double *b) {
-  double s = 0;
-  for (int k = 0; k < 60; k++) s += b[k];
-  return s;
-}
 static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
   TimeEst t = {false, false, false, false, 0};
   int stMin = L.chgState == 1 ? L.minFull : L.minEmpty;  // station's own figure
@@ -405,7 +400,18 @@ static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
   float rem = en[i].remValid ? (float)en[i].remWh : (L.soc >= 0 ? L.soc * cap / 100.0f : -1);
   if (rem < 0) return t;
   if (rem > cap) rem = cap;
-  float netW = (float)(hrSum(en[i].hrOut) - hrSum(en[i].hrIn)) * 60.0f / mins;  // +ve = discharging
+  // Average over the last 10 minutes, not the hour: with a whole hour, a load
+  // switched on 20 min ago still showed less than half its weight (EB3A:
+  // station 0.9 h, Tab5 2:32). The current minute counts by how far it has run.
+  int n = mins < 10 ? mins : 10;
+  double eOut = 0, eIn = 0;
+  for (int k = 0; k <= n; k++) {
+    int b = (en[i].bucket - k + 60) % 60;
+    eOut += en[i].hrOut[b];
+    eIn += en[i].hrIn[b];
+  }
+  float spanMin = n + (float)((now - en[i].bucketStart) % 60000000LL) / 60000000.0f;
+  float netW = (float)(eOut - eIn) * 60.0f / spanMin;  // +ve = discharging
   t.ok = true;
   if (netW > 1.0f) {
     t.hours = rem / netW;  // discharging: time to empty

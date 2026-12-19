@@ -118,7 +118,7 @@ struct Link {
   bool handshake_done, session_has_data;
   bool encrypted;       // true = V2 crypto session; false = V1 plaintext Modbus
   bool plain_tried;     // V1 plaintext probe already attempted this connection
-  bool charger;         // BLUETTI Charger 2: registers 15500-15631 only (poll_one_charger)
+  int charger;          // 0 no, 1 BLUETTI Charger 1, 2 Charger 2: registers 15500-15631 only
   bool layout_v1;       // old register layout (AC200L/AC300/EB3A/AC240...): SOC R43, powers R36-39.
                         // Independent of `encrypted`: AC240 is encrypted AND old layout.
   int64_t sub_us;       // esp_timer time at subscribe, 0 = not subscribed yet
@@ -636,6 +636,14 @@ static void save_route(const char *k, int v) {
 // Models that use the old (V1) register layout, per bluetti-bt-lib's
 // BaseDeviceV1 list: model name at R10, SOC R43, powers R36-39, AC/DC R3007/3008.
 // The name is normalised (spaces dropped, upper-case) before comparing.
+// "CHARGER 1..." / "Charger1..." -> 1, any other CHARGER -> 2, else 0.
+static int charger_kind(const char *name) {
+  const char *p = strcasestr(name, "CHARGER");
+  if (!p) return 0;
+  p += 7;
+  while (*p == ' ' || *p == '_' || *p == '-') p++;
+  return *p == '1' ? 1 : 2;
+}
 static bool is_v1_layout(const char *name) {
   static const char *const V1[] = {"AC200L", "AC200M", "AC200MAX", "AC200PL", "AC300",
                                    "AC500", "EB3A", "EP500", "EP500P",
@@ -669,7 +677,7 @@ static void link_prepare(int i, const ble_addr_t *addr) {  // after route_claim(
   lk.pw_miss = 0;
   s_pw_stat[i] = -1;
   lk.layout_v1 = is_v1_layout(slots[i].name);
-  lk.charger = strcasestr(slots[i].name, "CHARGER") != nullptr;
+  lk.charger = charger_kind(slots[i].name);
   lk.sub_us = 0;
   lk.rawlen = 0;
   xSemaphoreTake(lk.crypto_lock, portMAX_DELAY);
@@ -1173,19 +1181,24 @@ static bool write_reg(Link &lk, uint16_t addr, uint16_t value) {
 }
 // ---- queued commands (AC, DC, light, settings) ----
 static volatile bool s_recheck[BLUETTI_MAX_UNITS];  // a command was sent: read this unit next
-// Charger 2 register 15600: (system on, silent charging) as one of four words.
+// Chargers, register 15600: 2-bit switches, 1 = ON, 2 = OFF. bits 1-0 output
+// (system) on/off, bits 3-2 silent charging; the other bits are left as they
+// are. The four words bluetti-bt-lib saw on a Charger 2 (0x5529, 0xAA2A,
+// 0xAA26, 0x5525) all fit this. Anything else in those bits (0x001E after a
+// hard disconnect) is unknown and never written over.
 static int cg_word_state(uint16_t w, bool *on, bool *silent) {
-  switch (w) {
-    case 0x5529: *on = true;  *silent = false; return 1;
-    case 0xAA2A: *on = false; *silent = false; return 1;
-    case 0xAA26: *on = false; *silent = true;  return 1;
-    case 0x5525: *on = true;  *silent = true;  return 1;
-  }
-  return 0;  // unknown (seen briefly after waking / a hard disconnect)
+  int a = w & 3, b = (w >> 2) & 3;
+  if ((a != 1 && a != 2) || (b != 1 && b != 2)) return 0;
+  *on = a == 1;
+  *silent = b == 1;
+  return 1;
 }
-static uint16_t cg_word(bool on, bool silent) {
-  return on ? (silent ? 0x5525 : 0x5529) : (silent ? 0xAA26 : 0xAA2A);
+static uint16_t cg_word_set(uint16_t w, bool on, bool silent) {
+  return (uint16_t)((w & ~0x000F) | (on ? 1 : 2) | ((silent ? 1 : 2) << 2));
 }
+static volatile int s_cg1_type = 0;
+void bluetti_ble_cg1_type(int mask) { s_cg1_type = mask & 7; }
+int bluetti_ble_cg1_type_get() { return s_cg1_type; }
 static void cmd_run(Link &lk) {
   Cmd c;
   while (xQueueReceive(lk.cmd_q, &c, 0) == pdTRUE) {
@@ -1200,7 +1213,7 @@ static void cmd_run(Link &lk) {
         continue;  // never write a guess over a word we do not understand
       }
       if (c.reg == CMD_CG_POWER) on = c.val; else silent = c.val;
-      write_reg(lk, 15600, cg_word(on, silent));
+      write_reg(lk, 15600, cg_word_set(bluetti::u16(w, 15600, 15600), on, silent));
       s_recheck[&lk - L] = true;
       continue;
     }
@@ -1737,8 +1750,90 @@ bool bluetti_ble_slot_locked(int slot) {
 // a battery port out). Everything sits at 15500-15631; the common V2 places
 // (model 110, SOC 102) are not used. Reads per bluetti-bt-lib charger2.py:
 // a read starting at 15599 is not answered, so the switch word is read from 15600.
+// Charger 1: 15510-15530 (its own block), 15531-15546 ports DC1-DC4, 15553-15556
+// energy, 15600 switches. Items the sources disagree on follow s_cg1_type.
+static void poll_one_charger1(Link &lk) {
+  Bytes a, p, en, c, mn;
+  bool okA = read_regs(lk, 15510, 21, a);
+  bool okP = okA && read_regs(lk, 15531, 16, p);
+  bool okE = okA && read_regs(lk, 15553, 4, en);
+  bool okC = okA && read_regs(lk, 15600, 1, c);
+  bool okM = okA && !lk.live.model[0] && read_regs(lk, 15500, 6, mn);
+  if (!okA) {
+    if (lk.handshake_done && ++lk.fail_count >= 5) {
+      lk.fail_count = 0;
+      link_terminate(lk);
+    }
+    return;
+  }
+  lk.fail_count = 0;
+  const int t = s_cg1_type;
+  auto u = [&](uint16_t reg) { return (int)bluetti::u16(a, 15510, reg); };
+  auto u32 = [&](uint16_t lo, uint16_t hi) {  // two words, order per type bit1
+    return (t & 2) ? (int)(((uint32_t)lo << 16) | hi) : (int)(((uint32_t)hi << 16) | lo);
+  };
+  xSemaphoreTake(lk.live_lock, portMAX_DELAY);
+  bluetti_live_t &v = lk.live;
+  v.isCharger = true;
+  v.cgKind = 1;
+  if (okM) {
+    std::string m = bluetti::swapString(mn, 0, 12);
+    if (!m.empty()) snprintf(v.model, sizeof(v.model), "%s", m.c_str());
+  }
+  v.cgCarDV = u(15510);
+  v.cgR511 = u(15511);
+  v.cgR512 = u(15512);
+  v.cgR513 = u(15513);
+  v.cgFlow = u(15514);
+  v.cgBatType = u(15515);
+  v.cgFault = u(15516);
+  v.cgState = u(15526);
+  for (int k = 0; k < 4; k++) v.cgTot[k] = (uint16_t)u(15527 + k);
+  if (okP)
+    for (int k = 0; k < 4; k++) {
+      uint16_t b = 15531 + 4 * k;
+      v.cgPortDV[k] = (int16_t)bluetti::u16(p, 15531, b);
+      v.cgPortCA[k] = (int16_t)bluetti::u16(p, 15531, b + 1);
+      v.cgPortCA2[k] = (int16_t)bluetti::u16(p, 15531, b + 2);
+      v.cgPortW[k] = (int16_t)bluetti::u16(p, 15531, b + 3);
+    }
+  if (okE) {
+    v.cgEnIn = u32(bluetti::u16(en, 15553, 15553), bluetti::u16(en, 15553, 15554));
+    v.cgEnOut = u32(bluetti::u16(en, 15553, 15555), bluetti::u16(en, 15553, 15556));
+  }
+  if (okC) {
+    bool on, silent;
+    if (cg_word_state(bluetti::u16(c, 15600, 15600), &on, &silent)) { v.cgOn = on; v.cgSilent = silent; }
+    else { v.cgOn = v.cgSilent = -1; }
+  }
+  // what the screen shows, per the chosen reading
+  int car = (t & 4) ? 2 : 0, st = (t & 4) ? 1 : 2;  // port index: A car DC1 / station DC3, B car DC3 / station DC2
+  v.cgAltDV = v.cgCarDV;
+  v.cgAltW = abs(v.cgPortW[car]);
+  v.cgAltCA = abs(v.cgPortCA[car]) * 10;  // 0.1 A -> 0.01 A units used by the screen
+  v.cgOutDV = v.cgR511;
+  v.cgOutCA = v.cgR512 * 10;
+  v.cgOutW = (t & 1) ? abs(v.cgPortW[st]) : v.cgR513;
+  v.cgSolarW = v.cgBatW = 0;
+  v.soc = -1;  // Charger 1 does not report the station's SOC
+  v.dcIn = v.cgAltW;
+  v.dcOut = v.cgOutW;
+  v.acIn = v.acOut = 0;
+  v.acOn = false;
+  v.dcOn = v.cgOn == 1;
+  v.ledOn = false;
+  v.ledMode = 0;
+  v.chgState = v.cgOutW > 5 ? 1 : 0;
+  v.minFull = v.minEmpty = 0;
+  v.tempC = -100;
+  v.cellCount = 0;
+  v.packCount = 0;
+  v.cfgValid = 0;
+  xSemaphoreGive(lk.live_lock);
+}
 static void poll_one_charger(Link &lk) {
   cmd_run(lk);
+  if (lk.charger == 1) { poll_one_charger1(lk); return; }
   Bytes a, s, c, rv, mn;
   bool okA = read_regs(lk, 15531, 16, a);            // 15531-15546: solar, station, alternator, battery port
   bool okS = okA && read_regs(lk, 15584, 1, s);      // station SOC
@@ -1758,9 +1853,11 @@ static void poll_one_charger(Link &lk) {
   xSemaphoreTake(lk.live_lock, portMAX_DELAY);
   bluetti_live_t &v = lk.live;
   v.isCharger = true;
+  v.cgKind = 2;
   if (okM) {
     std::string m = bluetti::swapString(mn, 0, 12);
     if (!m.empty()) snprintf(v.model, sizeof(v.model), "%s", m.c_str());
+    if (charger_kind(v.model) == 1) lk.charger = 1;  // its own name says Charger 1
   }
   v.cgSolarDV = bluetti::u16(a, 15531, 15531);
   v.cgSolarCA = bluetti::u16(a, 15531, 15532);
@@ -1874,9 +1971,9 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   if (!okA && !lk.live.model[0]) {
     // A Charger 2 whose name did not give it away answers only in its own range.
     Bytes t;
-    if (read_regs(lk, 15500, 6, t) && strcasestr(bluetti::swapString(t, 0, 12).c_str(), "CHARGER")) {
-      lk.charger = true;
-      conn_log("Charger 2 detected (15500) — switching");
+    if (read_regs(lk, 15500, 6, t) && charger_kind(bluetti::swapString(t, 0, 12).c_str())) {
+      lk.charger = charger_kind(bluetti::swapString(t, 0, 12).c_str());
+      conn_log("Charger %d detected (15500) — switching", lk.charger);
       return;
     }
   }

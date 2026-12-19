@@ -1215,7 +1215,8 @@ static int cgSig(const bluetti_live_t &L) {
   int h = 17;
   const int f[] = {L.cgSolarDV, L.cgSolarW, L.cgOutDV, L.cgOutW, L.cgBatDV, L.cgBatW, L.cgAltDV, L.cgAltW,
                    L.cgSetDV, L.cgSetW, cgState(L, 0), cgState(L, 1), L.cgRev, L.cgRevMode, L.cgTopUpW, L.soc,
-                   (int)L.connected};
+                   (int)L.connected, L.cgKind, L.cgCarDV, L.cgFlow, L.cgState, L.cgFault, L.cgBatType,
+                   L.cgEnIn, L.cgEnOut, bluetti_ble_cg1_type_get()};
   for (int v : f) h = h * 31 + v;
   return h;
 }
@@ -1318,6 +1319,147 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   lv_obj_align(rh, LV_ALIGN_TOP_MID, 0, 146);
 }
 
+// ---- BLUETTI Charger 1 ----
+#ifndef C_RED
+#define C_RED 0xFF6B6B
+#endif
+// Read from BLUETTI's own firmware notes, not yet seen on a unit. Where those
+// notes disagree, the TYPE screen shows both readings next to each other so an
+// owner can pick the one that matches the BLUETTI app (A / B per item).
+static void showCg1Type();
+static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
+  const int mx = 228;
+  bool live = liveUnit(cur);
+  char t[48], big[24], sub[48];
+  g_cgShownSig = cgSig(L);
+  snprintf(t, sizeof(t), "Unit %d  Charger 1", cur + 1);
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
+  bool fault = live && L.cgState && !(L.cgState & 2);
+  snprintf(t, sizeof(t), "%s", !live ? "CONN" : fault ? "FAULT" : (L.cgState & 1) ? "WORKING" : "STANDBY");
+  lv_obj_t *st = lbl(scr, t, !live ? C_AMBER : fault ? C_RED : (L.cgState & 1) ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(st, LV_ALIGN_TOP_RIGHT, -12, 84);
+  // car battery
+  snprintf(big, sizeof(big), "%d W", L.cgAltW);
+  snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgCarDV / 10.0f, L.cgBatType == 1 ? "12V lead" : L.cgBatType == 2 ? "24V lead" : "");
+  cgBox(scr, mx, 200, 320, 184, C_AMBER, "CAR BATTERY", big, sub);
+  // charger
+  lv_obj_t *c = panel(scr, 618, 200, 250, 184, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(c, 3, 0);
+  lv_obj_t *cn = lbl(c, "CHARGER", C_CYAN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(cn, LV_ALIGN_TOP_MID, 0, 40);
+  int mode = (L.cgState >> 3) & 15;
+  const char *mn = mode == 1 ? "mode: CUSTOM" : mode >= 3 && mode <= 5 ? "mode: AUTO" : "";
+  lv_obj_t *c1 = lbl(c, mn, C_DIM, CG_SMALL, 0, 0);
+  lv_obj_align(c1, LV_ALIGN_TOP_MID, 0, 96);
+  if (L.cgFault) {
+    snprintf(sub, sizeof(sub), "fault %d", L.cgFault);
+    lv_obj_t *c2 = lbl(c, sub, C_RED, CG_SMALL, 0, 0);
+    lv_obj_align(c2, LV_ALIGN_TOP_MID, 0, 126);
+  }
+  // station
+  snprintf(big, sizeof(big), "%d W", L.cgOutW);
+  snprintf(sub, sizeof(sub), "%.1f V  %.1f A", L.cgOutDV / 10.0f, L.cgOutCA / 100.0f);
+  cgBox(scr, 940, 200, 337, 184, C_GREEN, "TO STATION", big, sub);
+  cgArrow(scr, 562, 280, (L.cgFlow & 1) || L.cgAltW > 5 ? 1 : 0, C_AMBER);
+  cgArrow(scr, 882, 280, (L.cgFlow & 2) || L.cgOutW > 5 ? 1 : 0, C_GREEN);
+  // totals
+  lv_obj_t *tb = panel(scr, mx, 410, 1049, 60, C_PANEL, C_PANEL_BD);
+  snprintf(sub, sizeof(sub), "TOTAL  IN %.1f kWh   OUT %.1f kWh", L.cgEnIn / 10.0f, L.cgEnOut / 10.0f);
+  lv_obj_t *tl = lbl(tb, sub, C_DIM, &lv_font_montserrat_28, 18, 0);
+  lv_obj_align(tl, LV_ALIGN_LEFT_MID, 18, 0);
+  // buttons
+  int by = 504, bh = 202, bw = 335, gx = 22;
+  const char *names[2] = {"OUTPUT", "SILENT"};
+  for (int i = 0; i < 2; i++) {
+    int v = cgState(L, i);
+    bool on = v == 1;
+    uint32_t bd = on ? C_GREEN : C_GRAY, tx = on ? C_GREEN : C_GRAYTX;
+    lv_obj_t *bt = panel(scr, mx + i * (bw + gx), by, bw, bh, on ? 0x06261B : 0x0C141B, bd);
+    lv_obj_set_style_border_width(bt, 2, 0);
+    lv_obj_t *n = lbl(bt, names[i], tx, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 58);
+    lv_obj_t *sv = lbl(bt, v < 0 ? "--" : on ? "ON" : "OFF", tx, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(sv, LV_ALIGN_TOP_MID, 0, 118);
+    clkq(bt, onCgSwitch, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+  }
+  int ty = bluetti_ble_cg1_type_get();
+  lv_obj_t *tyb = panel(scr, mx + 2 * (bw + gx), by, bw, bh, 0x082630, C_SKY);
+  lv_obj_set_style_border_width(tyb, 2, 0);
+  lv_obj_t *tn = lbl(tyb, "TYPE  >", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(tn, LV_ALIGN_TOP_MID, 0, 58);
+  snprintf(sub, sizeof(sub), "%c %c %c", ty & 1 ? 'B' : 'A', ty & 2 ? 'B' : 'A', ty & 4 ? 'B' : 'A');
+  lv_obj_t *tv = lbl(tyb, sub, C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(tv, LV_ALIGN_TOP_MID, 0, 118);
+  clk(tyb, [](lv_event_t *) { showCg1Type(); }, LV_EVENT_CLICKED, nullptr);
+}
+// TYPE screen: each disputed item with both readings, live, and an A / B switch.
+static int g_cg1TypeSig = 0;
+static void cg1TypeTick() {
+  static int n = 0;
+  if (++n % 5) return;  // ~2 s
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  int sg = cgSig(L) ^ (L.cgPortW[0] * 7 + L.cgPortW[1] * 13 + L.cgPortW[2] * 17 + L.cgR513 * 19 + L.cgTot[0] + L.cgTot[1] * 3);
+  if (sg != g_cg1TypeSig && !uiBusy()) showCg1Type();
+}
+static void onCg1Pick(lv_event_t *e) {
+  int bit = (int)(intptr_t)lv_event_get_user_data(e);
+  bluetti_ble_cg1_type(bluetti_ble_cg1_type_get() ^ bit);
+  ui_settings_save();
+  bluetti_sound_tap();
+  showCg1Type();
+}
+static void showCg1Type() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, false);
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  const int mx = 228;
+  int ty = bluetti_ble_cg1_type_get();
+  g_cg1TypeSig = cgSig(L) ^ (L.cgPortW[0] * 7 + L.cgPortW[1] * 13 + L.cgPortW[2] * 17 + L.cgR513 * 19 + L.cgTot[0] + L.cgTot[1] * 3);
+  lbl(scr, "CHARGER 1  TYPE", C_CYAN, &lv_font_montserrat_48, mx, 66);
+  lbl(scr, "Pick the reading that matches the BLUETTI app. Tap a row to switch A / B.", C_DIM, CG_SMALL, mx, 130);
+  auto u32 = [](uint16_t lo, uint16_t hi, bool hiFirst) {
+    return hiFirst ? (int)(((uint32_t)lo << 16) | hi) : (int)(((uint32_t)hi << 16) | lo);
+  };
+  char a[64], b[64];
+  struct Row { const char *title; int bit; };
+  const Row rows[3] = {{"STATION POWER", 1}, {"32-BIT ORDER", 2}, {"PORTS", 4}};
+  for (int i = 0; i < 3; i++) {
+    int y = 170 + i * 112;
+    bool isB = ty & rows[i].bit;
+    lv_obj_t *p = panel(scr, mx, y, 1049, 100, C_TILE, C_TILE_BD);
+    clk(p, onCg1Pick, LV_EVENT_CLICKED, (void *)(intptr_t)rows[i].bit);
+    lbl(p, rows[i].title, C_SKY, &lv_font_montserrat_28, 16, 8);
+    if (i == 0) {
+      snprintf(a, sizeof(a), "A: R15513 = %d W", L.cgR513);
+      snprintf(b, sizeof(b), "B: port = %d W", abs(L.cgPortW[(ty & 4) ? 1 : 2]));
+    } else if (i == 1) {
+      snprintf(a, sizeof(a), "A: in %d / out %d W", u32(L.cgTot[0], L.cgTot[1], false), u32(L.cgTot[2], L.cgTot[3], false));
+      snprintf(b, sizeof(b), "B: in %d / out %d W", u32(L.cgTot[0], L.cgTot[1], true), u32(L.cgTot[2], L.cgTot[3], true));
+    } else {
+      snprintf(a, sizeof(a), "A: car DC1 %d W, stn DC3 %d W", abs(L.cgPortW[0]), abs(L.cgPortW[2]));
+      snprintf(b, sizeof(b), "B: car DC3 %d W, stn DC2 %d W", abs(L.cgPortW[2]), abs(L.cgPortW[1]));
+    }
+    lbl(p, a, isB ? C_DIM : C_GREEN, CG_SMALL, 16, 56);
+    lbl(p, b, isB ? C_GREEN : C_DIM, CG_SMALL, 540, 56);
+    lv_obj_t *tag = lbl(p, isB ? "B" : "A", C_GREEN, &lv_font_montserrat_48, 0, 0);
+    lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -20, 6);
+  }
+  char raw[96];
+  snprintf(raw, sizeof(raw), "raw  DC1 %d.%dV %dW   DC2 %d.%dV %dW   DC3 %d.%dV %dW   R15511 %d  R15512 %d",
+           L.cgPortDV[0] / 10, abs(L.cgPortDV[0] % 10), L.cgPortW[0], L.cgPortDV[1] / 10, abs(L.cgPortDV[1] % 10), L.cgPortW[1],
+           L.cgPortDV[2] / 10, abs(L.cgPortDV[2] % 10), L.cgPortW[2], L.cgR511, L.cgR512);
+  lbl(scr, raw, C_DIM, CG_SMALL, mx, 520);
+  lv_obj_t *bk = panel(scr, mx, 610, 240, 64, 0x0C141B, C_SKY);
+  lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(bk, onBack, LV_EVENT_CLICKED, nullptr);
+  g_screenTick = cg1TypeTick;
+}
+
 static void showDashboard() {
   g_screen = 0;
   lv_obj_t *scr = resetScreen();
@@ -1330,7 +1472,8 @@ static void showDashboard() {
       g_dashShown = units[cur];
       g_dashShownCur = cur;
       g_dashShownPanel = panelMode;
-      showChargerDash(scr, Lg);
+      if (Lg.cgKind == 1) showCharger1Dash(scr, Lg);
+      else showChargerDash(scr, Lg);
       return;
     }
   }
@@ -1529,7 +1672,9 @@ static bool roomForUnit() { return bluetti_ble_unit_count() < bluetti_c6_links()
 // Opened from the "CELL >" button on the dashboard panel (CELL mode), or by
 // holding that panel.
 // Rebuilt from the loop whenever live data moves (g_screen == 3).
+#ifndef C_RED
 #define C_RED 0xFF6B6B
+#endif
 // bar labels: Montserrat 20 when it is enabled in the LVGL config (sdkconfig),
 // otherwise fall back to 14 so the build never breaks.
 #if LV_FONT_MONTSERRAT_20
@@ -2025,6 +2170,7 @@ static lv_obj_t *g_volVal = nullptr;
 static void ui_settings_save() {
   nvs_handle_t h;
   if (nvs_open("uisettings", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "cg1t", bluetti_ble_cg1_type_get());  // Charger 1 readings (TYPE screen)
   nvs_set_i32(h, "bri", g_brightness);
   nvs_set_i32(h, "slp", g_sleepMin);
   nvs_set_i32(h, "vol", g_volume);
@@ -2048,6 +2194,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmst", &v) == ESP_OK && v >= 0 && v <= 23) g_dimStart = v;
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
+  if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
 // --- auto night-dim (time-based) ---

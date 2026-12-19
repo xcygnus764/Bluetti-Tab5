@@ -62,6 +62,20 @@ typedef struct {
   int cgSetDV, cgSetW;                  // 15603 charging voltage, 15620 charging power (app settings)
   int cgOn, cgSilent;                   // 15600: 1 / 0, -1 = unknown word
   int cgRev, cgRevMode, cgTopUpW;       // 15626 switch (1/0/-1), mode 1 trickle 2 pulse 4 top-up, 15631 W
+  // ---- BLUETTI Charger 1 (same 15500 / 15600 areas; from BLUETTI's firmware notes, not yet
+  // confirmed on a unit). Items the sources disagree on are decoded per bluetti_ble_cg1_type();
+  // the raw values are kept so the TYPE screen can show both readings side by side.
+  int cgKind;          // 0 not a charger, 1 Charger 1, 2 Charger 2
+  int cgCarDV;         // 15510 car battery voltage, 0.1 V
+  int cgFlow;          // 15514 bit0 car -> charger, bit1 charger -> station
+  int cgBatType;       // 15515 1 = 12 V lead-acid, 2 = 24 V lead-acid
+  int cgState;         // 15526 bit0 working, bit1 no fault, bit2 PV online, bits3-6 mode
+  int cgFault;         // 15516 charger fault code, 0 = none
+  int cgR511, cgR512, cgR513;           // 15511 station V (0.1 V), 15512 A (0.1 A), 15513 W or V (A / B)
+  uint16_t cgTot[4];                    // 15527-15530 raw: total in / out power, 32-bit each
+  int cgPortDV[4], cgPortCA[4], cgPortW[4];  // DC1..DC4 at 15531+4k: V 0.1, current word 1, power
+  int cgPortCA2[4];                     // second current word (15533+4k), for the 32-bit reading
+  int cgEnIn, cgEnOut;                  // 15553 / 15555 total energy in / out, 0.1 kWh (per type order)
 } bluetti_live_t;
 
 // Start the NimBLE host, scan, connect to every BLUETTI found (up to the max),
@@ -91,6 +105,11 @@ void bluetti_ble_set_led_mode(int idx, int mode);
 void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val);
 // Charger 2: which 0 = system power, 1 = silent charging (both live in register 15600).
 void bluetti_ble_charger_set(int idx, int which, bool on);
+// Charger 1 readings the sources disagree on: bit0 15513 is the station power (A) or a voltage (B),
+// bit1 32-bit values low word first (A) or high word first (B), bit2 car on DC1 / station on DC3 (A)
+// or car on DC3 / station on DC2 like Charger 2 (B). 0 = all A.
+void bluetti_ble_cg1_type(int mask);
+int bluetti_ble_cg1_type_get();
 void bluetti_ble_select_pack(int idx, int pack);  // V1 multi-pack: select pack (write R3006 each poll); 0 = default
 void bluetti_ble_packscan_start(int idx);   // V1: scan all packs' models (auto expansion capacity)
 int bluetti_ble_packscan_state(void);       // -2 idle, -1 scanning, >=0 = number of packs found

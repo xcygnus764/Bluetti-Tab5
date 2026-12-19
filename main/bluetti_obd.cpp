@@ -295,7 +295,7 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
       if (xSemaphoreTake(s_rx_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
         for (int i = 0; i < len; i++) {
           if (buf[i] == '>') s_prompt = true;
-          if (s_rxn < (int)sizeof(s_rx) - 1) s_rx[s_rxn++] = (char)buf[i];
+          if (s_rxn < (int)sizeof(s_rx) - 1) { s_rx[s_rxn] = (char)buf[i]; s_rxn = s_rxn + 1; }
         }
         xSemaphoreGive(s_rx_lock);
       }
@@ -408,7 +408,7 @@ static void read_volts(void) {
 // One probe sweep: what answers where, written raw. READY only.
 static void sweep(void) {
   s_sweeping = true;
-  s_sweeps++;
+  s_sweeps = s_sweeps + 1;
   obd_log("==== probe sweep %d (%.2f V) ====", s_sweeps, s_volt100 / 100.0f);
   // (no 0902: the VIN is not needed and should not end up in shared logs)
   static const char *const STD[] = {"0100", "0120", "0140", "0142", "015B", "0105", "0146", "010D", "010C"};

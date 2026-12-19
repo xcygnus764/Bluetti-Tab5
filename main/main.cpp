@@ -1292,9 +1292,10 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   cgArrow(scr, 882, 214, L.cgOutW > 5 ? 1 : 0, C_GREEN);
   cgArrow(scr, 882, 356, L.cgBatW > 5 ? 1 : L.cgBatW < -5 ? -1 : 0, 0xC58CFF);
   // DC5 / DC6 raw (where the DC HUB is expected; not decoded yet)
-  snprintf(sub, sizeof(sub), "DC5  %d.%d V  %d W      DC6  %d.%d V  %d W", L.cgPortDV[4] / 10, abs(L.cgPortDV[4] % 10),
+  char hub[96];  // room for any int16 values (-Werror=format-truncation)
+  snprintf(hub, sizeof(hub), "DC5  %d.%d V  %d W      DC6  %d.%d V  %d W", L.cgPortDV[4] / 10, abs(L.cgPortDV[4] % 10),
            L.cgPortW[4], L.cgPortDV[5] / 10, abs(L.cgPortDV[5] % 10), L.cgPortW[5]);
-  lbl(scr, sub, C_DIM, CG_SMALL, mx, 466);
+  lbl(scr, hub, C_DIM, CG_SMALL, mx, 466);
   // buttons: POWER and SILENT share register 15600; REVERSE is shown only
   int by = 504, bh = 202, bw = 335, gx = 22;
   const char *names[2] = {"POWER", "SILENT"};
@@ -1452,7 +1453,7 @@ static void showCg1Type() {
     lv_obj_t *tag = lbl(p, isB ? "B" : "A", C_GREEN, &lv_font_montserrat_48, 0, 0);
     lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -20, 6);
   }
-  char raw[96];
+  char raw[192];
   snprintf(raw, sizeof(raw), "raw  DC1 %d.%dV %dW   DC2 %d.%dV %dW   DC3 %d.%dV %dW   R15511 %d  R15512 %d",
            L.cgPortDV[0] / 10, abs(L.cgPortDV[0] % 10), L.cgPortW[0], L.cgPortDV[1] / 10, abs(L.cgPortDV[1] % 10), L.cgPortW[1],
            L.cgPortDV[2] / 10, abs(L.cgPortDV[2] % 10), L.cgPortW[2], L.cgR511, L.cgR512);

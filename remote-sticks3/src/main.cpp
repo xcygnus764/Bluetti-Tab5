@@ -170,7 +170,7 @@ static bool elm(const char *c, String &ans, uint32_t ms = 2500) {
 }
 
 // ISO 15765 answer "7E8 10 14 49 02 01 4A .. 7E8 21 .." -> bytes after 49 02.
-static int vinBytes(const String &a, uint8_t *out, int maxn) {
+static int vinBytes(const String &a, uint8_t *out, int maxn, uint8_t sid = 0x49, uint8_t pid = 0x02) {
   uint8_t buf[64];
   int n = 0, want = -1;
   int i = 0, len = a.length();
@@ -197,7 +197,7 @@ static int vinBytes(const String &a, uint8_t *out, int maxn) {
     }
     if (t.length() == 2 && want >= 0 && n < want && n < (int)sizeof(buf)) buf[n++] = strtol(t.c_str(), nullptr, 16);
   }
-  if (want < 2 || n < want || buf[0] != 0x49 || buf[1] != 0x02) return -1;
+  if (want < 2 || n < want || buf[0] != sid || buf[1] != pid) return -1;
   int m = n - 2 < maxn ? n - 2 : maxn;
   memcpy(out, buf + 2, m);
   return m;
@@ -211,14 +211,15 @@ static bool readVin(uint8_t fp[32], char tail[5]) {
   int n = -1;
   const char *sh[] = {"ATSH7E0", "ATSH7E2"};  // engine ECU, then hybrid ECU
   const char *ra[] = {"ATCRA7E8", "ATCRA7EA"};
-  for (int k = 0; k < 2 && n < 18; k++) {
-    elm(sh[k], a);
-    elm(ra[k], a);
-    n = elm("0902", a, 3000) ? vinBytes(a, d, sizeof(d)) : -1;
-  }
+  for (int q = 0; q < 2 && n < 17; q++)  // 0902 (OBD-II), then 1A90 (Toyota's own; JDM cars)
+    for (int k = 0; k < 2 && n < 17; k++) {
+      elm(sh[k], a);
+      elm(ra[k], a);
+      n = elm(q == 0 ? "0902" : "1A90", a, 3000) ? vinBytes(a, d, sizeof(d), q == 0 ? 0x49 : 0x5A, q == 0 ? 0x02 : 0x90) : -1;
+    }
   elm("ATCRA", a);
-  if (n < 18) return false;
-  const char *v = (const char *)d + (n - 17);
+  if (n < 17) return false;
+  const char *v = (const char *)d + (n - 17);  // the VIN is the last 17 bytes
   mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), g_key, 16, (const uint8_t *)v, 17, fp);
   memcpy(tail, v + 13, 4);
   tail[4] = 0;

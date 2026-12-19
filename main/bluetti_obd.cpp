@@ -463,6 +463,7 @@ static bool allowed(const char *c) {
   for (size_t i = 0; i < n; i++)
     if (!isxdigit((unsigned char)c[i])) return false;
   if (strcmp(c, "0900") == 0 || strcmp(c, "0902") == 0) return true;  // which car is this (VIN), read only
+  if (strcmp(c, "1A90") == 0) return true;  // the same, Toyota's own way (read ECU identification: VIN)
   return (c[0] == '0' && c[1] == '1') || (c[0] == '2' && c[1] == '1');
 }
 
@@ -649,24 +650,29 @@ static void car_check(void) {
   // service bytes, never the VIN.
   static const char *const SH[] = {"ATSH7E0", "ATSH7E2"};
   static const char *const RA[] = {"ATCRA7E8", "ATCRA7EA"};
+  // 0902 = OBD-II (not answered by the JDM ZVW30), 1A90 = Toyota's own
+  static const char *const Q[] = {"0902", "1A90"};
+  static const int SV[] = {0x09, 0x1A}, PID[] = {0x02, 0x90};
   uint8_t d[64];
   int n = -1;
-  for (int k = 0; k < 2 && n < 18; k++) {
-    cmd(SH[k], a);
-    cmd(RA[k], a);
-    bool ok = cmd("0902", a, 4000);
-    n = ok ? payload(a, 0x09, 0x02, d, sizeof(d)) : -1;
-    if (n < 18) {
-      std::string head = ok ? a.substr(0, a.find("49 02") != std::string::npos ? a.find("49 02") + 5 : 20) : "no answer";
-      obd_log("car check %s: %s", SH[k] + 4, head.c_str());
-    } else {
-      obd_log("car check %s: VIN answered", SH[k] + 4);
+  for (int q = 0; q < 2 && n < 17; q++)
+    for (int k = 0; k < 2 && n < 17; k++) {
+      cmd(SH[k], a);
+      cmd(RA[k], a);
+      bool ok = cmd(Q[q], a, 4000);
+      n = ok ? payload(a, SV[q], PID[q], d, sizeof(d)) : -1;
+      if (n < 17) {
+        size_t cut = a.find(q == 0 ? "49 02" : "5A 90");
+        std::string head = ok ? a.substr(0, cut != std::string::npos ? cut + 5 : 20) : "no answer";
+        obd_log("car check %s %s: %s", SH[k] + 4, Q[q], head.c_str());
+      } else {
+        obd_log("car check %s %s: VIN answered", SH[k] + 4, Q[q]);
+      }
     }
-  }
   cmd("ATCRA", a);
   cmd("ATSH7DF", a);
-  if (n >= 18) {
-    const char *v = (const char *)d + (n - 17);
+  if (n >= 17) {
+    const char *v = (const char *)d + (n - 17);  // 0902 has a count byte first: the VIN is the last 17
     const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     if (md && mbedtls_md_hmac(md, s_hkey, sizeof(s_hkey), (const unsigned char *)v, 17, s_cur_fp) == 0) {
       s_cur_has = true;

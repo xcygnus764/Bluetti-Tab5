@@ -4104,20 +4104,21 @@ static lv_obj_t *carLine(lv_obj_t *parent, int x, int y) {
   uint32_t col = C_DIM;
   if (!c.registered) {
     if (c.linked)
-      snprintf(b, sizeof(b), "my car: not registered - hold here to register this one%s%s%s",
+      snprintf(b, sizeof(b), "MY CAR: not registered - HOLD HERE to register this one%s%s%s",
                c.cur_has_vin ? " (VIN ...." : "", c.cur_has_vin ? c.cur_tail : "", c.cur_has_vin ? ")" : " (adapter only)");
-    else snprintf(b, sizeof(b), "my car: not registered (connect to the adapter first)");
+    else snprintf(b, sizeof(b), "MY CAR: not registered (wait for the adapter)");
     col = C_AMBER;
   } else {
     const char *st = c.state == 1 ? "this is my car" : c.state == 2 ? "ANOTHER CAR - doors blocked" :
                      c.state == 3 ? "VIN not checked (car off?) - adapter matches" : "checking";
-    snprintf(b, sizeof(b), "my car: adapter%s%s%s - %s   (hold to forget)", c.has_vin ? " + VIN ...." : "",
+    snprintf(b, sizeof(b), "MY CAR: adapter%s%s%s - %s   (hold to forget)", c.has_vin ? " + VIN ...." : "",
              c.has_vin ? c.reg_tail : "", "", st);
     col = c.state == 2 ? C_RED : c.state == 1 ? C_GREEN : C_DIM;
   }
-  lv_obj_t *l = lbl(parent, b, col, &lv_font_montserrat_14, x, y);
-  lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_ext_click_area(l, 12);
+  lv_obj_t *l = panel(parent, x, y, 760, 30, 0x0C141B, col);
+  lv_obj_set_style_border_width(l, 2, 0);
+  lv_obj_t *t = lbl(l, b, col, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(t, LV_ALIGN_LEFT_MID, 8, 0);
   lv_obj_add_event_cb(l, [](lv_event_t *) {
     bluetti_obd_car_t c;
     bluetti_obd_car(&c);
@@ -4143,10 +4144,14 @@ static void showPrius() {
   {  // hold the title: PRIUS mode off (adapter let go, no more searching), back to DEVICE
     lv_obj_t *ttl = lbl(scr, "PRIUS HV", C_CYAN, &lv_font_montserrat_48, 250, 56);
     lv_obj_add_flag(ttl, LV_OBJ_FLAG_CLICKABLE);
+    static int s_ttlHold = 0;  // a 3 s hold, not a brush: mode off is a big step
+    lv_obj_add_event_cb(ttl, [](lv_event_t *) { s_ttlHold = 0; }, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(ttl, [](lv_event_t *) {
-      bluetti_obd_enable(false);
-      showDevice();
-    }, LV_EVENT_LONG_PRESSED, nullptr);
+      if (++s_ttlHold == 26) {  // long press (0.4 s) + 26 repeats (~2.6 s)
+        bluetti_obd_enable(false);
+        showDevice();
+      }
+    }, LV_EVENT_LONG_PRESSED_REPEAT, nullptr);
   }
   char b[96];
   // door lock / unlock: hold the button (a brush of the finger does nothing)
@@ -4172,8 +4177,11 @@ static void showPrius() {
       lv_obj_t *t = lbl(bt, "PAIR", c, &lv_font_montserrat_28, 0, 0);
       lv_obj_center(t);
       clk(bt, [](lv_event_t *) { bluetti_remote_pair_start(); showPrius(); }, LV_EVENT_SHORT_CLICKED, nullptr);
-      lv_obj_add_event_cb(bt, [](lv_event_t *) { bluetti_remote_forget_all(); showPrius(); }, LV_EVENT_LONG_PRESSED,
-                          nullptr);
+      static int s_pairHold = 0;  // forget all remotes: a 3 s hold only
+      lv_obj_add_event_cb(bt, [](lv_event_t *) { s_pairHold = 0; }, LV_EVENT_PRESSED, nullptr);
+      lv_obj_add_event_cb(bt, [](lv_event_t *) {
+        if (++s_pairHold == 26) { bluetti_remote_forget_all(); showPrius(); }
+      }, LV_EVENT_LONG_PRESSED_REPEAT, nullptr);
     }
     int dw = 0;
     int ds = bluetti_obd_door_state(&dw);
@@ -4252,7 +4260,7 @@ static void showPrius() {
   lv_obj_t *box = panel(scr, 232, 258, 1036, 452, C_PANEL, C_PANEL_BD);
   int lo = p.min_mv - 200, hi = p.max_mv + 60;
   if (hi - lo < 400) hi = lo + 400;
-  const int top = 64, bot = 372;  // bar area inside the box
+  const int top = 64, bot = 350;  // bar area inside the box (the MY CAR line below)
   for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) {
     int x = 12 + i * 73;
     int h = (int)((int64_t)(p.block_mv[i] - lo) * (bot - top) / (hi - lo));
@@ -4276,7 +4284,7 @@ static void showPrius() {
   snprintf(b, sizeof(b), "low #%d %.2f V   high #%d %.2f V%s", p.min_i + 1, p.min_mv / 1000.0, p.max_i + 1,
            p.max_mv / 1000.0, p.res_valid ? "   m = internal resistance (mOhm)" : "");
   lbl(box, b, C_DIM, &lv_font_montserrat_14, 12, 8);
-  carLine(box, 12, 428);
+  carLine(box, 12, 418);
   if (p.temp_valid) {
     snprintf(b, sizeof(b), "intake %.1f  TB1 %.1f  TB2 %.1f  TB3 %.1f C", p.t10[0] / 10.0, p.t10[1] / 10.0,
              p.t10[2] / 10.0, p.t10[3] / 10.0);

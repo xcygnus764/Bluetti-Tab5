@@ -59,6 +59,9 @@ static volatile int s_sweeps = 0;
 static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
 static int s_silent = 0;  // commands in a row with no answer at all
+static volatile int s_door_req = 0;    // 1 lock, 2 unlock (from the screen)
+static volatile int s_door_state = 0;  // bluetti_obd_door_state()
+static volatile int s_door_what = 0;   // last command: 1 lock, 2 unlock
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
 static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -317,7 +320,16 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
 // Toyota 21 (read data by local id). Anything else - clearing
 // codes (04 / 14), output control (2F / 30), routines (31), writes (2E / 3B) -
 // is refused here, whoever asks.
+static bool s_door_window = false;  // true only inside door_send()
 static bool allowed(const char *c) {
+  // The one write: door lock / unlock to the body ECU (750, extended address 40),
+  // Techstream's active test. Only these exact commands, only from door_send().
+  if (s_door_window) {
+    static const char *const D[] = {"ATSH750", "ATCEA40", "ATCEA", "ATCRA758", "ATCRA", "ATFCSM0",
+                                    "3011068000", "3011064000"};
+    for (const char *d : D)
+      if (strcmp(c, d) == 0) return true;
+  }
   static const char *const AT[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATS1", "ATH0", "ATH1", "ATSP6", "ATRV", "ATI",
                                    "ATDPN", "ATCAF1", "ATAT1", "ATST64", "ATSH7DF", "ATSH7E0", "ATSH7E2", "ATSH7E3",
                                    // receive filter and flow control: only change how the adapter
@@ -514,6 +526,34 @@ static void sweep(void) {
   cmd_log("ATSH7DF");
   obd_log("==== sweep %d done ====", s_sweeps);
   s_sweeping = false;
+}
+
+// ---- door lock / unlock (the only write) --------------------------------
+// Body ECU 750 with extended address 40, mode 30 (input/output control):
+// 30 11 06 80 00 = lock, 30 11 06 40 00 = unlock (as found on the ZVW40
+// Prius alpha). The answer comes from 758. Afterwards every setting goes back
+// to the plain read-only state; the live reads set themselves up again.
+static void door_send(int what) {
+  s_door_state = 1;
+  s_door_what = what;
+  obd_log("==== door %s (asked on the screen) ====", what == 1 ? "LOCK" : "UNLOCK");
+  s_door_window = true;
+  std::string a;
+  int result = 4;
+  if (cmd_log("ATFCSM0") && cmd_log("ATSH750") && cmd_log("ATCRA758") && cmd_log("ATCEA40")) {
+    const char *c = what == 1 ? "3011068000" : "3011064000";
+    if (cmd_log(c, 3000, &a)) {
+      if (a.find(" 70 ") != std::string::npos || a.find(" 70") == a.size() - 3) result = 2;  // positive (30 + 40)
+      else if (a.find("7F") != std::string::npos) result = 3;                               // refused
+      else result = 4;                                                                       // NO DATA / other
+    }
+  }
+  cmd_log("ATCEA");
+  cmd_log("ATCRA");
+  s_door_window = false;
+  s_door_state = result;
+  obd_log("door %s: %s", what == 1 ? "LOCK" : "UNLOCK",
+          result == 2 ? "ECU said OK" : result == 3 ? "ECU refused" : "no answer");
 }
 
 // ---- live values (READY) ----------------------------------------------
@@ -724,6 +764,12 @@ static void obd_task(void *) {
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
+    if (s_door_req) {
+      int w = s_door_req;
+      s_door_req = 0;
+      door_send(w);
+      live = false;  // header / filters changed: set the live reads up again
+    }
     int64_t now = esp_timer_get_time();
     if (now - last_volt > 30000000LL || last_volt == 0) {
       read_volts();
@@ -804,6 +850,17 @@ int bluetti_obd_log(char *out, int maxn) {
   memcpy(out, s_log + (s_logn - n), n);  // the newest part
   xSemaphoreGive(s_log_lock);
   return n;
+}
+
+bool bluetti_obd_door(bool lock) {
+  if (s_state != ST_READY || !s_linked || s_door_state == 1 || s_door_req) return false;
+  s_door_state = 1;
+  s_door_req = lock ? 1 : 2;
+  return true;
+}
+int bluetti_obd_door_state(int *what) {
+  if (what) *what = s_door_what;
+  return s_door_state;
 }
 
 void bluetti_obd_prius(bluetti_prius_t *o) {

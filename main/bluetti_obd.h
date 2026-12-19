@@ -6,7 +6,9 @@
 //    radio has a free one, and it never delays the BLUETTI polling.
 //  - Read only: only a fixed list of AT commands and OBD reads (mode 01,
 //    and Toyota mode 21 "read data by local id") can be sent. Nothing that
-//    clears codes, controls outputs or writes to the car.
+//    clears codes or writes to the car. The one exception: door lock /
+//    unlock (two fixed commands to the body ECU), only when asked for on the
+//    Tab5 screen - not from the web page.
 //  - The car is not woken while parked: ATRV (the adapter's own voltage
 //    reading, no CAN traffic) decides; ECU reads only while the 12 V system is
 //    being charged (READY, about 13.2 V and up).
@@ -55,3 +57,10 @@ struct bluetti_prius_t {
   int coolant, ambient;  // degC, -100 unknown
 };
 void bluetti_obd_prius(bluetti_prius_t *out);
+
+// Door lock / unlock, from the Tab5 screen only. False if the adapter is not
+// ready or a command is still running.
+bool bluetti_obd_door(bool lock);
+// 0 nothing yet, 1 sending, 2 ECU said OK, 3 ECU refused, 4 no answer.
+// *what: 1 lock, 2 unlock (the last command).
+int bluetti_obd_door_state(int *what);

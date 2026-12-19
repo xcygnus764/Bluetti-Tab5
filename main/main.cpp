@@ -4076,7 +4076,9 @@ static unsigned priusSig() {
                  (p.age_s > 10 ? (unsigned)p.age_s / 5u * 977u : 0u);
   for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sig = sig * 31u + (unsigned)p.block_mv[i] + (unsigned)p.res_mohm[i];
   for (int i = 0; i < 4; i++) sig = sig * 31u + (unsigned)p.t10[i];
-  return sig * 31u + (unsigned)p.aux_mv;
+  int dw = 0;
+  int ds = bluetti_obd_door_state(&dw);
+  return (sig * 31u + (unsigned)p.aux_mv) * 31u + (unsigned)(ds * 4 + dw);
 }
 static void priusTick() {
   if (uiBusy() || lv_tick_elaps(g_priusAt) < 1000) return;
@@ -4096,6 +4098,32 @@ static void showPrius() {
   bluetti_obd_status(&st);
   lbl(scr, "PRIUS HV", C_CYAN, &lv_font_montserrat_48, 250, 56);
   char b[96];
+  // door lock / unlock: hold the button (a brush of the finger does nothing)
+  {
+    bool can = st.state == 2;
+    for (int k = 0; k < 2; k++) {
+      uint32_t c = !can ? C_GRAY : k == 0 ? C_AMBER : C_SKY;
+      lv_obj_t *bt = panel(scr, 520 + k * 170, 62, 156, 52, 0x0C141B, c);
+      lv_obj_set_style_border_width(bt, 2, 0);
+      lv_obj_t *t = lbl(bt, k == 0 ? "LOCK" : "UNLOCK", c, &lv_font_montserrat_28, 0, 0);
+      lv_obj_center(t);
+      if (can)
+        clk(bt, [](lv_event_t *e) {
+              bluetti_obd_door(lv_event_get_user_data(e) != nullptr);
+              showPrius();
+            }, LV_EVENT_LONG_PRESSED, k == 0 ? (void *)1 : nullptr);
+    }
+    int dw = 0;
+    int ds = bluetti_obd_door_state(&dw);
+    const char *m = nullptr;
+    if (ds == 1) m = "sending...";
+    else if (ds == 2) m = dw == 1 ? "LOCK: OK" : "UNLOCK: OK";
+    else if (ds == 3) m = "refused by the car";
+    else if (ds == 4) m = "no answer";
+    else m = can ? "hold to send" : "adapter not ready";
+    lv_obj_t *ml = lbl(scr, m, ds == 2 ? C_GREEN : ds >= 3 ? C_RED : C_DIM, &lv_font_montserrat_14, 0, 0);
+    lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -24, 100);
+  }
   {
     static const char *const S[] = {"searching for the adapter", "connecting", "adapter OK", "car parked - resting"};
     const char *s = st.state >= 0 && st.state <= 3 ? S[st.state] : "?";
@@ -4108,7 +4136,7 @@ static void showPrius() {
       else s = "READY - reading";
     }
     lv_obj_t *l = lbl(scr, s, fresh ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -24, 72);
+    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -24, 62);
   }
   if (!p.valid) {
     lbl(scr, "Values appear while the car is READY.", C_SKY, &lv_font_montserrat_28, 250, 160);

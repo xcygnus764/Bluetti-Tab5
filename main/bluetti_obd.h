@@ -64,3 +64,5 @@ bool bluetti_obd_door(bool lock);
 // 0 nothing yet, 1 sending, 2 ECU said OK, 3 ECU refused, 4 no answer.
 // *what: 1 lock, 2 unlock (the last command).
 int bluetti_obd_door_state(int *what);
+// The car's reason code when it refused (negative response 7F 30 xx), 0 none.
+int bluetti_obd_door_nrc(void);

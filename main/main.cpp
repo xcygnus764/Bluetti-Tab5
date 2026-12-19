@@ -4115,11 +4115,14 @@ static void showPrius() {
     }
     int dw = 0;
     int ds = bluetti_obd_door_state(&dw);
-    const char *m = nullptr;
+    const char *m;
+    char rf[40];
     if (ds == 1) m = "sending...";
     else if (ds == 2) m = dw == 1 ? "LOCK: OK" : "UNLOCK: OK";
-    else if (ds == 3) m = "refused by the car";
-    else if (ds == 4) m = "no answer";
+    else if (ds == 3) {
+      snprintf(rf, sizeof(rf), "refused by the car (%02X)", bluetti_obd_door_nrc());
+      m = rf;
+    } else if (ds == 4) m = "no answer";
     else m = can ? "hold to send" : "adapter not ready";
     lv_obj_t *ml = lbl(scr, m, ds == 2 ? C_GREEN : ds >= 3 ? C_RED : C_DIM, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -24, 100);

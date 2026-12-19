@@ -62,6 +62,7 @@ static int s_silent = 0;  // commands in a row with no answer at all
 static volatile int s_door_req = 0;    // 1 lock, 2 unlock (from the screen)
 static volatile int s_door_state = 0;  // bluetti_obd_door_state()
 static volatile int s_door_what = 0;   // last command: 1 lock, 2 unlock
+static volatile int s_door_nrc = 0;    // the car's reason when it refused (7F 30 xx)
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
 static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -325,7 +326,7 @@ static bool allowed(const char *c) {
   // The one write: door lock / unlock to the body ECU (750, extended address 40),
   // Techstream's active test. Only these exact commands, only from door_send().
   if (s_door_window) {
-    static const char *const D[] = {"ATSH750", "ATCEA40", "ATCEA", "ATCRA758", "ATCRA", "ATFCSM0",
+    static const char *const D[] = {"ATSH750", "ATCEA40", "ATCER40", "ATCEA", "ATCRA758", "ATCRA", "ATFCSM0",
                                     "3011068000", "3011064000"};
     for (const char *d : D)
       if (strcmp(c, d) == 0) return true;
@@ -356,6 +357,7 @@ static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
     return false;
   }
   if (!s_linked || !s_subscribed) return false;
+  if (s_silent >= 3) return false;  // dead: the task starts the link over, a sweep stops here
   xSemaphoreTake(s_rx_lock, portMAX_DELAY);
   s_rxn = 0;
   s_prompt = false;
@@ -494,6 +496,7 @@ static void read_volts(void) {
   // only wakes it and is lost. No answer: ask once more.
   if (!cmd("ATRV", a, 1500) && !cmd("ATRV", a, 1500)) return;
   float v = 0;
+  if (!(sscanf(a.c_str(), "%f", &v) == 1 && v > 5 && v < 20)) obd_log("ATRV -> %s (not a voltage)", a.c_str());
   if (sscanf(a.c_str(), "%f", &v) == 1 && v > 5 && v < 20) {
     s_volt100 = (int)(v * 100 + 0.5f);
     obd_log("12 V: %.2f V", v);
@@ -561,11 +564,17 @@ static void door_send(int what) {
   s_door_window = true;
   std::string a;
   int result = 4;
-  if (cmd_log("ATFCSM0") && cmd_log("ATSH750") && cmd_log("ATCRA758") && cmd_log("ATCEA40")) {
+  // The body ECU answers on 758 with extended address 40 (found in the probe
+  // sweep: ATCER40 needed to see it).
+  if (cmd_log("ATFCSM0") && cmd_log("ATSH750") && cmd_log("ATCRA758") && cmd_log("ATCEA40") && cmd_log("ATCER40")) {
     const char *c = what == 1 ? "3011068000" : "3011064000";
     if (cmd_log(c, 3000, &a)) {
       if (a.find(" 70 ") != std::string::npos || a.find(" 70") == a.size() - 3) result = 2;  // positive (30 + 40)
-      else if (a.find("7F") != std::string::npos) result = 3;                               // refused
+      else if (a.find("7F") != std::string::npos) {                                         // refused
+        result = 3;
+        size_t k = a.find("7F 30 ");
+        s_door_nrc = k != std::string::npos ? (int)strtol(a.substr(k + 6, 2).c_str(), nullptr, 16) : 0;
+      }
       else result = 4;                                                                       // NO DATA / other
     }
   }
@@ -706,7 +715,10 @@ static void live_poll(void) {
   vTaskDelay(pdMS_TO_TICKS(30));
   if (ask("015B", 0x01, 0x5B, d, sizeof(d), &n)) p.soc10 = d[0] * 1000 / 255;
   vTaskDelay(pdMS_TO_TICKS(30));
-  if (ask("0142", 0x01, 0x42, d, sizeof(d), &n) && n >= 2) p.aux_mv = d[0] * 256 + d[1];
+  if (ask("0142", 0x01, 0x42, d, sizeof(d), &n) && n >= 2) {
+    p.aux_mv = d[0] * 256 + d[1];
+    s_volt100 = p.aux_mv / 10;  // for the status line, while ATRV is not used
+  }
   if (s_round % 5 == 0) {
     vTaskDelay(pdMS_TO_TICKS(30));
     if (ask("2187", 0x21, 0x87, d, sizeof(d), &n) && n >= 8) {
@@ -792,7 +804,10 @@ static void obd_task(void *) {
       live = false;  // header / filters changed: set the live reads up again
     }
     int64_t now = esp_timer_get_time();
-    if (now - last_volt > 30000000LL || last_volt == 0) {
+    // ATRV only outside the live reads: the adapter went silent each time
+    // about 30 s after the live setup, i.e. at the first ATRV with the receive
+    // filter / flow control set. While live, the ECU's 12 V (0142) is used.
+    if (!live && (now - last_volt > 30000000LL || last_volt == 0)) {
       read_volts();
       last_volt = now;
     }
@@ -817,11 +832,14 @@ static void obd_task(void *) {
       if (live && now - last_round >= 3000000LL) {
         last_round = now;
         live_poll();
-        if (s_live_fail >= 10) {  // ECU silent for 30 s: start the adapter over
-          obd_log("live: no block voltages for 30 s - ELM327 init again");
+        if (s_live_fail >= 3) {  // no block voltages 3 times: car off? plain settings, then ATRV decides
+          obd_log("live: no block voltages 3 times - back to the plain settings, checking the 12 V");
           live = false;
-          inited = false;
           s_live_fail = 0;
+          std::string a;
+          cmd("ATFCSM0", a);
+          cmd("ATCRA", a);
+          last_volt = 0;
         }
       }
     } else {
@@ -879,6 +897,7 @@ bool bluetti_obd_door(bool lock) {
   s_door_req = lock ? 1 : 2;
   return true;
 }
+int bluetti_obd_door_nrc(void) { return s_door_nrc; }
 int bluetti_obd_door_state(int *what) {
   if (what) *what = s_door_what;
   return s_door_state;

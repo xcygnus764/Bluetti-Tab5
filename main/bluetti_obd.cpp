@@ -15,6 +15,7 @@
 //  - parked (12 V not charging) for 2 minutes: lets go of the adapter and looks
 //    again only every 5 minutes, so neither the adapter nor the car is kept awake.
 #include "bluetti_obd.h"
+#include "sdkconfig.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/md.h"
 #include "esp_random.h"
@@ -54,6 +55,10 @@ static ble_addr_t s_addr;
 static char s_name[32] = "";
 static uint16_t s_notify_h = 0, s_write_h = 0, s_cccd_h = 0, s_notify_end = 0;
 static bool s_write_rsp = false;  // the write characteristic wants a write with response
+// Test: the adapter goes quiet ~30 s after each connect. Every silence flips
+// the way commands are written (without / with response) for the next link,
+// and the log says which way each link used - to see if one way lasts.
+static bool s_try_rsp = false;
 static bool s_notify_ind = false; // the reply characteristic only indicates
 static volatile bool s_subscribed = false;
 static int64_t s_rest_until = 0;  // ST_REST: no new link before this time
@@ -254,7 +259,8 @@ static void pick_pair(void) {
   for (int i = 0; i < s_nchr; i++)  // descriptors run up to the next characteristic
     if (s_chrs[i].def_h > s_chrs[ni].val_h && s_chrs[i].def_h - 1 < s_notify_end) s_notify_end = s_chrs[i].def_h - 1;
   s_write_h = s_chrs[wi].val_h;
-  s_write_rsp = !(s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
+  s_write_rsp = !(s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP) ||
+                (s_try_rsp && (s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE));
 }
 
 // Experiment: the adapter stops answering about 30 s after every connect.
@@ -1079,8 +1085,10 @@ static void obd_task(void *) {
       car_check();
     }
     if (s_silent >= 3) {  // the adapter stopped answering anything (even ATRV): start the link over
-      obd_log("adapter silent (%d commands, link %d s old) - reconnecting", s_silent,
-              s_link_us ? (int)((esp_timer_get_time() - s_link_us) / 1000000) : -1);
+      obd_log("adapter silent (%d commands, link %d s old, writes %s) - reconnecting", s_silent,
+              s_link_us ? (int)((esp_timer_get_time() - s_link_us) / 1000000) : -1,
+              s_write_rsp ? "with response" : "without response");
+      s_try_rsp = !s_try_rsp;  // the next link tries the other way
       s_silent = 0;
       inited = false;
       live = false;
@@ -1169,6 +1177,11 @@ void bluetti_obd_enable(bool on) {
 
 void bluetti_obd_start(void) {
   if (s_rx_lock) return;
+#if defined(CONFIG_BT_NIMBLE_GATT_SERVER) && CONFIG_BT_NIMBLE_GATT_SERVER
+  static const char *GATTS = "on";
+#else
+  static const char *GATTS = "OFF - delete sdkconfig and build again";
+#endif
   {
     nvs_handle_t h;
     uint8_t v = 0;
@@ -1199,6 +1212,7 @@ void bluetti_obd_start(void) {
   s_pend = (char *)heap_caps_malloc(PEND_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   // priority 1, like the BLUETTI polling; stack in PSRAM (internal RAM is short)
   xTaskCreateWithCaps(obd_task, "obd", 6144, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  obd_log("NimBLE GATT server: %s", GATTS);
 }
 
 void bluetti_obd_status(bluetti_obd_status_t *o) {

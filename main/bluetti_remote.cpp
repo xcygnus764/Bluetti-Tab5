@@ -121,6 +121,7 @@ static bool mac_ok(const uint8_t key[16], const uint8_t *msg, int n, const uint8
 }
 
 bool bluetti_remote_on_adv(const struct ble_gap_disc_desc *d) {
+  if (!bluetti_obd_enabled()) return false;  // hidden mode off
   int ml = 0;
   const uint8_t *m = mfg(d->data, d->length_data, &ml);
   if (!m || ml < 7 || m[0] != 0xFF || m[1] != 0xFF || m[2] != 'D' || m[3] != 'P' || m[4] != 'R') return false;

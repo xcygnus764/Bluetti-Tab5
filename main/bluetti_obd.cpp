@@ -15,6 +15,7 @@
 //  - parked (12 V not charging) for 2 minutes: lets go of the adapter and looks
 //    again only every 5 minutes, so neither the adapter nor the car is kept awake.
 #include "bluetti_obd.h"
+#include "nvs.h"
 
 #include <cstring>
 #include <cstdio>
@@ -58,6 +59,7 @@ static volatile bool s_ready_car = false;
 static volatile int s_sweeps = 0;
 static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
+static volatile bool s_enabled = false;  // hidden PRIUS mode (NVS "obd"/"on")
 static volatile bool s_quiet = false;  // planned reconnect: no connection chatter in the log
 static int s_refreshes = 0;
 static volatile bool s_released = false;  // the pocket remote took the adapter: start over afterwards
@@ -178,6 +180,7 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
   if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return false;
   char n[32] = {0};
   if (f.name && f.name_len > 0) memcpy(n, f.name, f.name_len < 31 ? f.name_len : 31);
+  if (!s_enabled) return false;  // hidden mode off: not ours, not even looked at
   if (!name_is_obd(n)) return false;
   if (s_state == ST_REST && esp_timer_get_time() < s_rest_until) return true;
   if (s_state != ST_SEARCH && s_state != ST_REST) return true;  // already ours
@@ -997,8 +1000,31 @@ static void obd_task(void *) {
   }
 }
 
+bool bluetti_obd_enabled(void) { return s_enabled; }
+void bluetti_obd_enable(bool on) {
+  if (s_enabled == on) return;
+  s_enabled = on;
+  nvs_handle_t h;
+  if (nvs_open("obd", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_u8(h, "on", on ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  obd_log("PRIUS mode %s", on ? "on" : "off");
+  if (!on && s_linked) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+}
+
 void bluetti_obd_start(void) {
   if (s_rx_lock) return;
+  {
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open("obd", NVS_READONLY, &h) == ESP_OK) {
+      nvs_get_u8(h, "on", &v);
+      nvs_close(h);
+    }
+    s_enabled = v != 0;
+  }
   s_rx_lock = xSemaphoreCreateMutex();
   s_log_lock = xSemaphoreCreateMutex();
   s_log = (char *)heap_caps_malloc(LOG_MAX + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

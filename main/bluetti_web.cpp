@@ -474,7 +474,8 @@ static esp_err_t h_sd(httpd_req_t *req) {
   h += "<h2>SD / ログ</h2>";
   h += "<p><b><a href='/connlog'>接続ログ (BLE connection log)</a></b> — "
        "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
-  h += "<p><b><a href='/obd'>プリウス（OBD-II）</a></b> — ハイブリッド電池の14ブロック電圧、SOC、温度。</p>";
+  if (bluetti_obd_enabled())
+    h += "<p><b><a href='/obd'>プリウス（OBD-II）</a></b> — ハイブリッド電池の14ブロック電圧、SOC、温度。</p>";
   DIR *d = opendir("/sdcard");
   if (!d) {
     h += "<p>SD カードがありません。</p>";
@@ -648,6 +649,10 @@ static esp_err_t h_connlog(httpd_req_t *req) {
 // /obd — the OBD-II adapter (Prius investigation): state and the recent raw lines.
 // ?probe=1 runs one probe sweep (only while the car is READY).
 static esp_err_t h_obd(httpd_req_t *req) {
+  if (!bluetti_obd_enabled()) {  // hidden mode off: as if there were no such page
+    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+    return ESP_OK;
+  }
   char a[8] = {0};
   std::string note;
   char lg[4] = {0};

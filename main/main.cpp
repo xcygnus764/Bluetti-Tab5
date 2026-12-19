@@ -1166,7 +1166,10 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
     }
     if (i == 3) {  // DEVICE: tap = DEVICE, hold = PRIUS (so the tap waits for the finger to lift)
       clk(nv, onNav, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
-      lv_obj_add_event_cb(nv, [](lv_event_t *) { showPrius(); }, LV_EVENT_LONG_PRESSED, nullptr);
+      lv_obj_add_event_cb(nv, [](lv_event_t *) {
+        bluetti_obd_enable(true);  // the hidden PRIUS mode: on from the first hold
+        showPrius();
+      }, LV_EVENT_LONG_PRESSED, nullptr);
     } else {
       clkFast(nv, onNav, (void *)(intptr_t)i);
     }
@@ -4101,7 +4104,14 @@ static void showPrius() {
   bluetti_obd_prius(&p);
   bluetti_obd_status_t st;
   bluetti_obd_status(&st);
-  lbl(scr, "PRIUS HV", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  {  // hold the title: PRIUS mode off (adapter let go, no more searching), back to DEVICE
+    lv_obj_t *ttl = lbl(scr, "PRIUS HV", C_CYAN, &lv_font_montserrat_48, 250, 56);
+    lv_obj_add_flag(ttl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ttl, [](lv_event_t *) {
+      bluetti_obd_enable(false);
+      showDevice();
+    }, LV_EVENT_LONG_PRESSED, nullptr);
+  }
   char b[96];
   // door lock / unlock: hold the button (a brush of the finger does nothing)
   {

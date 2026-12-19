@@ -24,6 +24,11 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d);
 // 1 while the adapter holds (or is opening) a link on the Tab5's own radio.
 int bluetti_obd_links(void);
 void bluetti_obd_start(void);
+// Hidden mode: everything OBD (adapter search, PRIUS screen data, /obd page,
+// doors, pocket remote) is off until the PRIUS screen is opened once by
+// holding DEVICE. Kept in NVS. Off: no scanning for adapters at all.
+bool bluetti_obd_enabled(void);
+void bluetti_obd_enable(bool on);
 
 // For the /obd web page.
 struct bluetti_obd_status_t {

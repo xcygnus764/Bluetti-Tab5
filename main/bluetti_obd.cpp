@@ -58,6 +58,11 @@ static volatile bool s_ready_car = false;
 static volatile int s_sweeps = 0;
 static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
+static bluetti_prius_t s_pr;
+static int64_t s_pr_us = 0;  // time of the last block reading
+static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
+static const char *SD_CSV = "/sdcard/PRIUS.CSV";
+static const long SD_CSV_MAX = 16L * 1024 * 1024;
 
 // chars found during discovery: pick the serial pair afterwards
 struct Chr {
@@ -503,16 +508,182 @@ static void sweep(void) {
   s_sweeping = false;
 }
 
+// ---- live values (READY) ----------------------------------------------
+
+// Put an answer back together: "7EA 10 23 61 81 32 E1 .. 7EA 21 32 D0 .." ->
+// the bytes after "<svc+40> <pid>". Single frames (0L), first frames
+// (1L LL) and consecutive frames (2N) of ISO 15765-2. -1 if not there.
+static int payload(const std::string &a, int svc, int pid, uint8_t *out, int maxn) {
+  uint8_t buf[256];
+  int n = 0, want = -1;
+  int i = 0, len = (int)a.size();
+  auto next = [&](char *tok) -> bool {  // next space-separated token
+    while (i < len && (a[i] == ' ' || a[i] == '|')) i++;
+    int k = 0;
+    while (i < len && a[i] != ' ' && a[i] != '|' && k < 7) tok[k++] = a[i++];
+    while (i < len && a[i] != ' ' && a[i] != '|') i++;
+    tok[k] = 0;
+    return k > 0;
+  };
+  char t[8];
+  while (next(t)) {
+    if (strlen(t) == 3) {  // header (7EA): a PCI byte follows
+      char p[8];
+      if (!next(p)) break;
+      int pci = (int)strtol(p, nullptr, 16);
+      if ((pci >> 4) == 0) { n = 0; want = pci & 0x0F; }
+      else if ((pci >> 4) == 1) {
+        char l2[8];
+        if (!next(l2)) break;
+        n = 0;
+        want = ((pci & 0x0F) << 8) | (int)strtol(l2, nullptr, 16);
+      }
+      continue;
+    }
+    if (strlen(t) == 2 && isxdigit((unsigned char)t[0]) && isxdigit((unsigned char)t[1])) {
+      if (want >= 0 && n < want && n < (int)sizeof(buf)) buf[n++] = (uint8_t)strtol(t, nullptr, 16);
+      if (want >= 0 && n == want) break;
+      continue;
+    }
+    want = -1;  // NO DATA, error text
+  }
+  if (want < 2 || n < want || buf[0] != (uint8_t)(svc + 0x40) || buf[1] != (uint8_t)pid) return -1;
+  int m = n - 2;
+  if (m > maxn) m = maxn;
+  memcpy(out, buf + 2, m);
+  return m;
+}
+
+static bool ask(const char *c, int svc, int pid, uint8_t *out, int maxn, int *got) {
+  std::string a;
+  if (!cmd(c, a, 2000)) return false;
+  *got = payload(a, svc, pid, out, maxn);
+  return *got > 0;
+}
+
+static bool live_setup(void) {
+  obd_log("live: hybrid ECU 7E2");
+  return cmd_log("ATSH7E2") && cmd_log("ATCRA7EA") && cmd_log("ATFCSH7E2") && cmd_log("ATFCSD300000") &&
+         cmd_log("ATFCSM1");
+}
+
+static void csv_line(const bluetti_prius_t &p) {
+  FILE *f = fopen(SD_CSV, "a");
+  if (!f) return;
+  long sz = ftell(f);
+  if (sz >= SD_CSV_MAX) { fclose(f); return; }
+  if (sz == 0) {
+    fprintf(f, "date,time,soc,min_v,max_v,delta_v");
+    for (int i = 1; i <= BLUETTI_PRIUS_BLOCKS; i++) fprintf(f, ",b%02d_v", i);
+    fprintf(f, ",intake_c,tb1_c,tb2_c,tb3_c,aux_v,coolant_c,outside_c");
+    for (int i = 1; i <= BLUETTI_PRIUS_BLOCKS; i++) fprintf(f, ",r%02d_mohm", i);
+    fprintf(f, "\n");
+  }
+  time_t t = time(nullptr);
+  struct tm tm;
+  localtime_r(&t, &tm);
+  fprintf(f, "%04d-%02d-%02d,%02d:%02d:%02d,", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
+          tm.tm_sec);
+  if (p.soc10 >= 0) fprintf(f, "%.1f", p.soc10 / 10.0);
+  fprintf(f, ",%.3f,%.3f,%.3f", p.min_mv / 1000.0, p.max_mv / 1000.0, (p.max_mv - p.min_mv) / 1000.0);
+  for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) fprintf(f, ",%.3f", p.block_mv[i] / 1000.0);
+  for (int i = 0; i < 4; i++)
+    if (p.temp_valid) fprintf(f, ",%.1f", p.t10[i] / 10.0);
+    else fprintf(f, ",");
+  if (p.aux_mv > 0) fprintf(f, ",%.2f", p.aux_mv / 1000.0); else fprintf(f, ",");
+  if (p.coolant > -100) fprintf(f, ",%d", p.coolant); else fprintf(f, ",");
+  if (p.ambient > -100) fprintf(f, ",%d", p.ambient); else fprintf(f, ",");
+  for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++)
+    if (p.res_valid) fprintf(f, ",%d", p.res_mohm[i]);
+    else fprintf(f, ",");
+  fprintf(f, "\n");
+  fclose(f);
+}
+
+// One round. Blocks, SOC and 12 V every time (about 3 s), temperatures and
+// coolant / outside every 5th, resistances every 20th.
+static int s_round = 0;
+static int s_live_fail = 0;
+static void live_poll(void) {
+  bluetti_prius_t p;
+  portENTER_CRITICAL(&s_pr_mux);
+  p = s_pr;
+  portEXIT_CRITICAL(&s_pr_mux);
+  uint8_t d[64];
+  int n = 0;
+  bool blocks = false;
+  if (ask("2181", 0x21, 0x81, d, sizeof(d), &n) && n >= 2 * BLUETTI_PRIUS_BLOCKS) {
+    p.nblocks = BLUETTI_PRIUS_BLOCKS;
+    p.min_mv = 1 << 30; p.max_mv = 0;
+    for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) {
+      int raw = d[2 * i] * 256 + d[2 * i + 1];
+      int mv = (int)((int64_t)raw * 79990 / 65535);  // 79.99 V full scale
+      p.block_mv[i] = mv;
+      if (mv < p.min_mv) { p.min_mv = mv; p.min_i = i; }
+      if (mv > p.max_mv) { p.max_mv = mv; p.max_i = i; }
+    }
+    p.valid = true;
+    blocks = true;
+    s_live_fail = 0;
+  } else {
+    s_live_fail++;
+  }
+  vTaskDelay(pdMS_TO_TICKS(30));
+  if (ask("015B", 0x01, 0x5B, d, sizeof(d), &n)) p.soc10 = d[0] * 1000 / 255;
+  vTaskDelay(pdMS_TO_TICKS(30));
+  if (ask("0142", 0x01, 0x42, d, sizeof(d), &n) && n >= 2) p.aux_mv = d[0] * 256 + d[1];
+  if (s_round % 5 == 0) {
+    vTaskDelay(pdMS_TO_TICKS(30));
+    if (ask("2187", 0x21, 0x87, d, sizeof(d), &n) && n >= 8) {
+      for (int i = 0; i < 4; i++)  // Toyota: (A*256+B) * 255.9 / 65535 - 50
+        p.t10[i] = (int)((int64_t)(d[2 * i] * 256 + d[2 * i + 1]) * 2559 / 65535) - 500;
+      p.temp_valid = true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(30));
+    if (ask("0105", 0x01, 0x05, d, sizeof(d), &n)) p.coolant = d[0] - 40;
+    vTaskDelay(pdMS_TO_TICKS(30));
+    if (ask("0146", 0x01, 0x46, d, sizeof(d), &n)) p.ambient = d[0] - 40;
+  }
+  if (s_round % 20 == 0) {
+    vTaskDelay(pdMS_TO_TICKS(30));
+    if (ask("2195", 0x21, 0x95, d, sizeof(d), &n) && n >= BLUETTI_PRIUS_BLOCKS) {
+      for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) p.res_mohm[i] = d[i];
+      p.res_valid = true;
+    }
+  }
+  portENTER_CRITICAL(&s_pr_mux);
+  s_pr = p;
+  if (blocks) s_pr_us = esp_timer_get_time();
+  portEXIT_CRITICAL(&s_pr_mux);
+  if (blocks && s_round % 3 == 0) csv_line(p);  // about every 10 s
+  if (blocks && s_round % 20 == 0)
+    obd_log("live: SOC %.1f%%  blocks %.2f-%.2f V (delta %.2f)  temp %.1f C", p.soc10 / 10.0, p.min_mv / 1000.0,
+            p.max_mv / 1000.0, (p.max_mv - p.min_mv) / 1000.0, p.temp_valid ? p.t10[1] / 10.0 : 0.0);
+  if (!blocks && s_live_fail == 3) obd_log("live: no block voltages (3 times)");
+  s_round++;
+}
+
+static void pr_reset(void) {
+  portENTER_CRITICAL(&s_pr_mux);
+  memset(&s_pr, 0, sizeof(s_pr));
+  s_pr.soc10 = -1;
+  s_pr.aux_mv = -1;
+  s_pr.coolant = s_pr.ambient = -100;
+  portEXIT_CRITICAL(&s_pr_mux);
+}
+
 static void obd_task(void *) {
   bool inited = false;
-  bool swept_this_drive = false;
-  int64_t last_volt = 0, parked_since = 0;
+  bool live = false;  // receive filter / flow control set for the live reads
+  int64_t last_volt = 0, parked_since = 0, last_round = 0;
+  pr_reset();
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(200));
     sd_flush();
     if (s_state == ST_REST && esp_timer_get_time() >= s_rest_until) s_state = ST_SEARCH;
     if (!s_linked || !s_subscribed) {
       inited = false;
+      live = false;
       if (s_state == ST_READY) s_state = ST_SEARCH;
       continue;
     }
@@ -527,6 +698,7 @@ static void obd_task(void *) {
       s_state = ST_READY;
       last_volt = 0;
       parked_since = 0;
+      live = false;
     }
     int64_t now = esp_timer_get_time();
     if (now - last_volt > 30000000LL || last_volt == 0) {
@@ -535,14 +707,32 @@ static void obd_task(void *) {
     }
     if (s_ready_car) {
       parked_since = 0;
-      if (!swept_this_drive || s_probe_req) {
+      if (s_probe_req) {  // the raw investigation sweep, only when asked for
         s_probe_req = false;
-        swept_this_drive = true;
         sweep();
+        live = false;  // the sweep changed the header and filters
+      }
+      if (!live) {
+        live = live_setup();
+        pr_reset();  // no values from the last drive
+        s_round = 0;
+        s_live_fail = 0;
+      }
+      if (live && now - last_round >= 3000000LL) {
+        last_round = now;
+        live_poll();
+        if (s_live_fail >= 10) {  // ECU silent for 30 s: set the adapter up again
+          live = false;
+          s_live_fail = 0;
+        }
       }
     } else {
-      swept_this_drive = false;
       s_probe_req = false;
+      if (live) {
+        live = false;
+        std::string a;
+        cmd("ATFCSM0", a);
+      }
       if (!parked_since) parked_since = now;
       if (now - parked_since > 120000000LL) {  // parked 2 min: let the adapter (and car) sleep
         obd_log("parked: letting go of the adapter, next look in 5 min");
@@ -582,6 +772,15 @@ int bluetti_obd_log(char *out, int maxn) {
   memcpy(out, s_log + (s_logn - n), n);  // the newest part
   xSemaphoreGive(s_log_lock);
   return n;
+}
+
+void bluetti_obd_prius(bluetti_prius_t *o) {
+  portENTER_CRITICAL(&s_pr_mux);
+  *o = s_pr;
+  int64_t t = s_pr_us;
+  portEXIT_CRITICAL(&s_pr_mux);
+  o->age_s = t ? (int)((esp_timer_get_time() - t) / 1000000) : -1;
+  if (!s_ready_car) o->valid = false;
 }
 
 bool bluetti_obd_probe_request(void) {

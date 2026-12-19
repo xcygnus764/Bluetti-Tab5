@@ -474,7 +474,7 @@ static esp_err_t h_sd(httpd_req_t *req) {
   h += "<h2>SD / ログ</h2>";
   h += "<p><b><a href='/connlog'>接続ログ (BLE connection log)</a></b> — "
        "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
-  h += "<p><b><a href='/obd'>プリウス（OBD-II 調査版 v3）</a></b> — OBD アダプターの状態と、読み取った生の値。</p>";
+  h += "<p><b><a href='/obd'>プリウス（OBD-II）</a></b> — ハイブリッド電池の14ブロック電圧、SOC、温度。</p>";
   DIR *d = opendir("/sdcard");
   if (!d) {
     h += "<p>SD カードがありません。</p>";
@@ -656,7 +656,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
   bluetti_obd_status(&st);
   static const char *const S[] = {"探しています", "接続中", "接続済み", "休止中（駐車中）"};
   std::string h = PAGE_HEAD;
-  h += "<h2>プリウス（OBD-II 調査版 v3）</h2>";
+  h += "<h2>プリウス（OBD-II）</h2>";
   if (!note.empty()) h += "<p><b>" + note + "</b></p>";
   char b[200];
   snprintf(b, sizeof(b), "<p>アダプター：%s %s<br>電圧：%s<br>車：%s<br>調査：%d 回%s</p>",
@@ -665,7 +665,48 @@ static esp_err_t h_obd(httpd_req_t *req) {
                              std::to_string(st.volt100 % 100) + " V").c_str() : "-",
            st.ready ? "READY" : "停止中", st.sweeps, st.sweeping ? "（実行中）" : "");
   h += b;
-  h += "<p><a class=b href='/obd?probe=1'>もう一度調査する（READY のとき）</a></p>"
+  bluetti_prius_t p;
+  bluetti_obd_prius(&p);
+  if (p.valid) {
+    h += "<meta http-equiv='refresh' content='5'>";
+    int sum = 0;
+    for (int i = 0; i < p.nblocks; i++) sum += p.block_mv[i];
+    char t[400];
+    snprintf(t, sizeof(t),
+             "<h3>ハイブリッド電池</h3><p>SOC：<b>%s</b>　ブロック差：<b>%.2f V</b>（最低 #%d %.2f V／最高 #%d %.2f V）"
+             "　合計：%.0f V<br>電池温度：%s　補機バッテリー：%s　水温：%s　外気温：%s</p>",
+             p.soc10 >= 0 ? (std::to_string(p.soc10 / 10) + "." + std::to_string(p.soc10 % 10) + " %").c_str() : "-",
+             (p.max_mv - p.min_mv) / 1000.0, p.min_i + 1, p.min_mv / 1000.0, p.max_i + 1, p.max_mv / 1000.0,
+             sum / 1000.0,
+             p.temp_valid ? (std::to_string(p.t10[1] / 10) + " / " + std::to_string(p.t10[2] / 10) + " / " +
+                             std::to_string(p.t10[3] / 10) + " ℃（吸気 " + std::to_string(p.t10[0] / 10) + " ℃）").c_str()
+                          : "-",
+             p.aux_mv > 0 ? (std::to_string(p.aux_mv / 1000) + "." + std::to_string(p.aux_mv % 1000 / 100) + " V").c_str()
+                          : "-",
+             p.coolant > -100 ? (std::to_string(p.coolant) + " ℃").c_str() : "-",
+             p.ambient > -100 ? (std::to_string(p.ambient) + " ℃").c_str() : "-");
+    h += t;
+    int lo = p.min_mv - 200, hi = p.max_mv + 60;
+    if (hi - lo < 400) hi = lo + 400;
+    h += "<table style='border-collapse:collapse'>";
+    for (int i = 0; i < p.nblocks; i++) {
+      int w = (p.block_mv[i] - lo) * 300 / (hi - lo);
+      const char *col = i == p.min_i ? "#ff6b6b" : i == p.max_i ? "#3ef0a8" : "#2fe6d6";
+      snprintf(t, sizeof(t),
+               "<tr><td>%d</td><td><div style='background:%s;height:14px;width:%dpx'></div></td>"
+               "<td>%.3f V</td><td>%s</td></tr>",
+               i + 1, col, w, p.block_mv[i] / 1000.0,
+               p.res_valid ? (std::to_string(p.res_mohm[i]) + " mΩ").c_str() : "");
+      h += t;
+    }
+    h += "</table><p class=s>数秒ごとに読み直します（この画面は5秒ごとに更新）。"
+         "10秒ごとの記録：<a href='/sd/file?name=PRIUS.CSV'>PRIUS.CSV</a>。"
+         "Tab5 では DEVICE を長押しで同じ画面が出ます。</p>";
+  } else {
+    h += "<p>READY にすると、ハイブリッド電池の値がここに出ます。</p>";
+  }
+  h += "<details><summary>調査ログ</summary>"
+       "<p><a class=b href='/obd?probe=1'>調査する（READY のとき）</a></p>"
        "<p class=s>読むだけの命令しか送りません。駐車中は電圧だけを見て、車を起こしません。"
        "記録は SD の OBDLOG.TXT にも残ります（<a href='/sd/file?name=OBDLOG.TXT'>ダウンロード</a>）。</p>";
   static char logbuf[12001];
@@ -678,7 +719,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
     else if (c == '&') h += "&amp;";
     else h += c;
   }
-  h += "</pre><p><a href='/obd'>更新</a> ・ <a href='/'>戻る</a></p></body></html>";
+  h += "</pre></details><p><a href='/obd'>更新</a> ・ <a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 

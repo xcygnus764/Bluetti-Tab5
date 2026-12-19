@@ -31,6 +31,7 @@
 #include "bluetti_sound.h"
 #include "bluetti_backup.h"
 #include "bluetti_ota.h"
+#include "bluetti_obd.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -757,6 +758,7 @@ static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label
 static void showDashboard();
 static void showOverview();
 static void showLight();
+static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
 static void showCommonPw();
@@ -1161,7 +1163,12 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
       lv_obj_t *h = lbl(nv, "NEW FW", 0xF5B53A, &lv_font_montserrat_14, 0, 0);
       lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
-    clkFast(nv, onNav, (void *)(intptr_t)i);
+    if (i == 3) {  // DEVICE: tap = DEVICE, hold = PRIUS (so the tap waits for the finger to lift)
+      clk(nv, onNav, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+      lv_obj_add_event_cb(nv, [](lv_event_t *) { showPrius(); }, LV_EVENT_LONG_PRESSED, nullptr);
+    } else {
+      clkFast(nv, onNav, (void *)(intptr_t)i);
+    }
     (void)on;
   }
 }
@@ -4053,6 +4060,106 @@ static void showSubFw() {
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, onSubFwBack, nullptr);
+}
+
+// ---- PRIUS (OBD-II, hybrid battery) -- hold DEVICE ----
+// 14 block voltages as bars (lowest red, highest green), SOC, spread, battery
+// temperature, 12 V. Redrawn in place when the values move (about every 3 s).
+static unsigned g_priusSig = 0;
+static uint32_t g_priusAt = 0;
+static unsigned priusSig() {
+  bluetti_prius_t p;
+  bluetti_obd_prius(&p);
+  bluetti_obd_status_t st;
+  bluetti_obd_status(&st);
+  unsigned sig = (p.valid ? 1u : 0u) + st.state * 2u + (st.ready ? 16u : 0u) + (unsigned)p.soc10 * 31u;
+  for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sig = sig * 31u + (unsigned)p.block_mv[i] + (unsigned)p.res_mohm[i];
+  for (int i = 0; i < 4; i++) sig = sig * 31u + (unsigned)p.t10[i];
+  return sig * 31u + (unsigned)p.aux_mv;
+}
+static void priusTick() {
+  if (uiBusy() || lv_tick_elaps(g_priusAt) < 1000) return;
+  if (priusSig() != g_priusSig) showPrius();
+}
+static void showPrius() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = priusTick;
+  g_priusSig = priusSig();
+  g_priusAt = lv_tick_get();
+  statusBar(scr);
+  sidebar(scr, true);
+  bluetti_prius_t p;
+  bluetti_obd_prius(&p);
+  bluetti_obd_status_t st;
+  bluetti_obd_status(&st);
+  lbl(scr, "PRIUS HV", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char b[96];
+  {
+    static const char *const S[] = {"searching for the adapter", "connecting", "adapter OK", "car parked - resting"};
+    const char *s = st.state >= 0 && st.state <= 3 ? S[st.state] : "?";
+    if (st.state == 2) s = st.ready ? (p.valid ? "READY - live" : "READY - reading") : "car off";
+    lv_obj_t *l = lbl(scr, s, p.valid ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -24, 72);
+  }
+  if (!p.valid) {
+    lbl(scr, "Values appear while the car is READY.", C_SKY, &lv_font_montserrat_28, 250, 160);
+    lbl(scr, "Adapter: NEXAS NexLink (or another BLE ELM327) in the OBD port.", C_DIM, &lv_font_montserrat_28, 250, 210);
+    lbl(scr, "BLUETTI units keep first call on the radio.", C_DIM, &lv_font_montserrat_28, 250, 250);
+    return;
+  }
+  // top tiles
+  int delta = p.max_mv - p.min_mv;
+  if (p.soc10 >= 0) snprintf(b, sizeof(b), "%d.%d%%", p.soc10 / 10, p.soc10 % 10);
+  else snprintf(b, sizeof(b), "-");
+  tile(scr, 232, 126, 200, 120, "SOC", b, C_GREEN);
+  snprintf(b, sizeof(b), "%.2f V", delta / 1000.0);
+  tile(scr, 442, 126, 200, 120, "DELTA", b, delta <= 200 ? C_GREEN : delta <= 400 ? C_AMBER : C_RED);
+  int sum = 0;
+  for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sum += p.block_mv[i];
+  snprintf(b, sizeof(b), "%.0f V", sum / 1000.0);
+  tile(scr, 652, 126, 200, 120, "PACK", b, C_LIGHT);
+  if (p.temp_valid) snprintf(b, sizeof(b), "%d C", (p.t10[1] + p.t10[2] + p.t10[3] + 15) / 30);
+  else snprintf(b, sizeof(b), "-");
+  tile(scr, 862, 126, 200, 120, "BATT", b, C_LIGHT);
+  if (p.aux_mv > 0) snprintf(b, sizeof(b), "%.1f V", p.aux_mv / 1000.0);
+  else snprintf(b, sizeof(b), "-");
+  tile(scr, 1072, 126, 196, 120, "12V", b, C_LIGHT);
+  // bars: scale from a little under the lowest to a little over the highest
+  // block, so 0.05 V differences show
+  lv_obj_t *box = panel(scr, 232, 258, 1036, 452, C_PANEL, C_PANEL_BD);
+  int lo = p.min_mv - 200, hi = p.max_mv + 60;
+  if (hi - lo < 400) hi = lo + 400;
+  const int top = 64, bot = 372;  // bar area inside the box
+  for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) {
+    int x = 12 + i * 73;
+    int h = (int)((int64_t)(p.block_mv[i] - lo) * (bot - top) / (hi - lo));
+    if (h < 6) h = 6;
+    if (h > bot - top) h = bot - top;
+    uint32_t col = i == p.min_i ? C_RED : i == p.max_i ? C_GREEN : C_CYAN;
+    lv_obj_t *bar = panel(box, x, bot - h, 62, h, col, col);
+    lv_obj_set_style_radius(bar, 3, 0);
+    snprintf(b, sizeof(b), "%.2f", p.block_mv[i] / 1000.0);
+    lv_obj_t *v = lbl(box, b, col, CELL_FONT, 0, 0);
+    lv_obj_align_to(v, bar, LV_ALIGN_OUT_TOP_MID, 0, -4);
+    snprintf(b, sizeof(b), "%d", i + 1);
+    lv_obj_t *n = lbl(box, b, C_SKY, CELL_FONT, 0, 0);
+    lv_obj_align_to(n, bar, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
+    if (p.res_valid) {
+      snprintf(b, sizeof(b), "%dm", p.res_mohm[i]);
+      lv_obj_t *r = lbl(box, b, C_DIM, CELL_FONT, 0, 0);
+      lv_obj_align_to(r, bar, LV_ALIGN_OUT_BOTTOM_MID, 0, 4 + CELL_FONT_H);
+    }
+  }
+  snprintf(b, sizeof(b), "low #%d %.2f V   high #%d %.2f V%s", p.min_i + 1, p.min_mv / 1000.0, p.max_i + 1,
+           p.max_mv / 1000.0, p.res_valid ? "   m = internal resistance (mOhm)" : "");
+  lbl(box, b, C_DIM, &lv_font_montserrat_14, 12, 8);
+  if (p.temp_valid) {
+    snprintf(b, sizeof(b), "intake %.1f  TB1 %.1f  TB2 %.1f  TB3 %.1f C", p.t10[0] / 10.0, p.t10[1] / 10.0,
+             p.t10[2] / 10.0, p.t10[3] / 10.0);
+    lv_obj_t *t = lbl(box, b, C_DIM, &lv_font_montserrat_14, 0, 8);
+    lv_obj_align(t, LV_ALIGN_TOP_RIGHT, -12, 8);
+  }
 }
 
 static void showDevice() {

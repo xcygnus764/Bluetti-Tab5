@@ -1,5 +1,5 @@
 // OBD-II over a Bluetooth LE ELM327 adapter (NEXAS NexLink and similar),
-// for the Toyota Prius (ZVW30) hybrid battery - investigation build.
+// for the Toyota Prius (ZVW30) hybrid battery: live block voltages, resistances, temperatures, SOC.
 //
 // Rules (see bluetti_obd.cpp):
 //  - BLUETTI comes first: the adapter only takes a link when the Tab5's own
@@ -35,3 +35,23 @@ struct bluetti_obd_status_t {
 void bluetti_obd_status(bluetti_obd_status_t *out);
 int bluetti_obd_log(char *out, int maxn);  // recent lines (newest last)
 bool bluetti_obd_probe_request(void);       // run a probe sweep now (only when READY)
+
+// Prius (ZVW30) live values, read every few seconds while READY.
+// Hybrid ECU 7E2, mode 21: 81 block voltages, 95 block resistances,
+// 87 battery temperatures; mode 01: 5B SOC, 42 12 V, 05 coolant, 46 outside.
+#define BLUETTI_PRIUS_BLOCKS 14
+struct bluetti_prius_t {
+  bool valid;          // block voltages read at least once since READY
+  int age_s;           // seconds since the last block reading
+  int nblocks;         // 14
+  int block_mv[BLUETTI_PRIUS_BLOCKS];
+  int min_mv, max_mv, min_i, max_i;  // min / max block (index from 0)
+  bool res_valid;
+  int res_mohm[BLUETTI_PRIUS_BLOCKS];  // internal resistance, milliohm
+  bool temp_valid;
+  int t10[4];          // x10 degC: intake, TB1, TB2, TB3
+  int soc10;           // SOC x10 %, -1 unknown
+  int aux_mv;          // 12 V as the ECU sees it, -1 unknown
+  int coolant, ambient;  // degC, -100 unknown
+};
+void bluetti_obd_prius(bluetti_prius_t *out);

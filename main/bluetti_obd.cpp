@@ -469,8 +469,32 @@ static bool allowed(const char *c) {
 
 // Send one command, wait for the '>' prompt. The answer (prompt and echo
 // stripped) goes to out. False on timeout, refusal or a lost link.
+// The adapter goes quiet ~30 s after every connect. Long jobs (a probe sweep
+// takes ~30 s) would run into it: before a command on a link older than 22 s,
+// drop it and wait for the new one. The ELM327 keeps its settings (header,
+// filters) across the reconnect, so the job just carries on.
+static bool s_in_refresh = false;
+static void keep_link_fresh(void) {
+  if (s_in_refresh || !s_linked || !s_link_us || esp_timer_get_time() - s_link_us < 22000000LL) return;
+  s_in_refresh = true;
+  s_quiet = true;
+  s_refreshes++;
+  ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+  int64_t t0 = esp_timer_get_time();
+  while (s_linked && esp_timer_get_time() - t0 < 3000000LL) vTaskDelay(pdMS_TO_TICKS(20));
+  while (!(s_linked && s_subscribed && s_fresh_link) && esp_timer_get_time() - t0 < 15000000LL)
+    vTaskDelay(pdMS_TO_TICKS(50));
+  s_fresh_link = false;
+  s_quiet = false;
+  s_silent = 0;
+  if (s_linked && s_subscribed) s_state = ST_READY;
+  vTaskDelay(pdMS_TO_TICKS(300));
+  s_in_refresh = false;
+}
+
 static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
   out.clear();
+  keep_link_fresh();
   if (!allowed(c)) {
     obd_log("REFUSED (not on the read-only list): %s", c);
     return false;
@@ -643,6 +667,10 @@ static void car_save(void) {
 // fingerprint it, compare with the registered car.
 static void car_check(void) {
   std::string a;
+  if (s_car.used && !s_car.has_vin) {  // this car gives no VIN (ZVW30): the adapter address is the check
+    s_car_state = 3;
+    return;
+  }
   s_cur_has = false;
   cmd("ATFCSM0", a);
   // The VIN: the engine ECU first, then the hybrid ECU (the ZVW30 did not

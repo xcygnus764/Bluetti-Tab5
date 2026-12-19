@@ -276,7 +276,8 @@ static int obdDoor(bool lock) {
   // is this my car?
   uint8_t fp[32];
   char tail[5] = "";
-  bool hasVin = readVin(fp, tail);
+  // a registered car without a VIN fingerprint (the ZVW30 gives none): skip the questions
+  bool hasVin = (g_newAdapter || prefs.getBytesLength("vinfp") == 32) ? readVin(fp, tail) : false;
   if (g_newAdapter) {
     if (!askRegister(addr, hasVin, tail)) {
       elm("ATZ", a, 3000);

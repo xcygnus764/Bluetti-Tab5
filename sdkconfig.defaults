@@ -97,7 +97,13 @@ CONFIG_BT_CONTROLLER_DISABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
-CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+# Peripheral role on only for its GATT server (we never advertise): without it
+# NimBLE does not answer ATT requests from the other side at all, and the
+# OBD adapter (NEXAS NexLink) asks something - after 30 s with no answer it
+# stops sending (the ATT transaction timeout), which is why it went quiet 30 s
+# after every connect.
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_GATT_SERVER=y
 CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
 # Do not use the on-chip UART HCI transport; esp-hosted provides VHCI instead.
 CONFIG_BT_NIMBLE_TRANSPORT_UART=n

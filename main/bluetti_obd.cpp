@@ -473,9 +473,14 @@ static bool allowed(const char *c) {
 // takes ~30 s) would run into it: before a command on a link older than 22 s,
 // drop it and wait for the new one. The ELM327 keeps its settings (header,
 // filters) across the reconnect, so the job just carries on.
+// Test build: the GATT server is on now (sdkconfig), which should end the
+// 30 s silence - the 25 s refresh is switched off to see. If the adapter
+// still goes quiet, the "silent - reconnecting" rescue remains, and the log
+// says how old the link was.
+static const bool LINK_REFRESH = false;
 static bool s_in_refresh = false;
 static void keep_link_fresh(void) {
-  if (s_in_refresh || !s_linked || !s_link_us || esp_timer_get_time() - s_link_us < 22000000LL) return;
+  if (!LINK_REFRESH || s_in_refresh || !s_linked || !s_link_us || esp_timer_get_time() - s_link_us < 22000000LL) return;
   s_in_refresh = true;
   s_quiet = true;
   s_refreshes++;
@@ -1049,7 +1054,7 @@ static void obd_task(void *) {
     // The adapter stops answering about 30 s after every connect (encryption,
     // link parameters and command mix ruled out). Go before that: drop the link
     // at 25 s and come straight back.
-    if (inited && !s_sweeping && s_door_state != 1 && !s_door_req &&
+    if (LINK_REFRESH && inited && !s_sweeping && s_door_state != 1 && !s_door_req &&
         esp_timer_get_time() - s_link_us > 25000000LL) {
       planned = true;
       s_quiet = true;
@@ -1074,7 +1079,8 @@ static void obd_task(void *) {
       car_check();
     }
     if (s_silent >= 3) {  // the adapter stopped answering anything (even ATRV): start the link over
-      obd_log("adapter silent (%d commands) - reconnecting", s_silent);
+      obd_log("adapter silent (%d commands, link %d s old) - reconnecting", s_silent,
+              s_link_us ? (int)((esp_timer_get_time() - s_link_us) / 1000000) : -1);
       s_silent = 0;
       inited = false;
       live = false;

@@ -311,7 +311,41 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
       }
       return 0;
     }
+    // The adapter went silent about 30 s after every connect, with the link
+    // still up: the time at which BLE peripherals typically ask for slower
+    // connection parameters. Keep the link quick and without peripheral
+    // latency (the adapter may otherwise sleep through our requests), and log
+    // what it asked for.
+    case BLE_GAP_EVENT_CONN_UPDATE_REQ:
+    case BLE_GAP_EVENT_L2CAP_UPDATE_REQ: {
+      const ble_gap_upd_params *pp = event->conn_update_req.peer_params;
+      ble_gap_upd_params *sp = event->conn_update_req.self_params;
+      obd_log("adapter asks: interval %d-%d x1.25 ms, latency %d, timeout %d x10 ms", pp->itvl_min, pp->itvl_max,
+              pp->latency, pp->supervision_timeout);
+      if (sp) {
+        sp->itvl_min = pp->itvl_min < 24 ? pp->itvl_min : 24;  // at most 30 ms
+        sp->itvl_max = pp->itvl_max < 40 ? pp->itvl_max : 40;  // at most 50 ms
+        if (sp->itvl_max < sp->itvl_min) sp->itvl_max = sp->itvl_min;
+        sp->latency = 0;
+        sp->supervision_timeout = 400;  // 4 s
+        sp->min_ce_len = pp->min_ce_len;
+        sp->max_ce_len = pp->max_ce_len;
+        obd_log("  -> using interval %d-%d, latency 0, timeout 400", sp->itvl_min, sp->itvl_max);
+      }
+      return 0;
+    }
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+      ble_gap_conn_desc d;
+      if (ble_gap_conn_find(event->conn_update.conn_handle, &d) == 0)
+        obd_log("link parameters now: interval %d x1.25 ms, latency %d, timeout %d x10 ms (status %d)", d.conn_itvl,
+                d.conn_latency, d.supervision_timeout, event->conn_update.status);
+      return 0;
+    }
+    case BLE_GAP_EVENT_MTU:
+    case BLE_GAP_EVENT_NOTIFY_TX:
+      return 0;
     default:
+      obd_log("gap event %d", event->type);
       return 0;
   }
 }

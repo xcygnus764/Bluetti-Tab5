@@ -644,13 +644,27 @@ static void car_check(void) {
   std::string a;
   s_cur_has = false;
   cmd("ATFCSM0", a);
-  cmd("ATSH7E0", a);
-  cmd("ATCRA7E8", a);
-  bool ok = cmd("0902", a, 4000);
+  // The VIN: the engine ECU first, then the hybrid ECU (the ZVW30 did not
+  // answer on 7E0 in the first try). The raw answer is logged only up to the
+  // service bytes, never the VIN.
+  static const char *const SH[] = {"ATSH7E0", "ATSH7E2"};
+  static const char *const RA[] = {"ATCRA7E8", "ATCRA7EA"};
+  uint8_t d[64];
+  int n = -1;
+  for (int k = 0; k < 2 && n < 18; k++) {
+    cmd(SH[k], a);
+    cmd(RA[k], a);
+    bool ok = cmd("0902", a, 4000);
+    n = ok ? payload(a, 0x09, 0x02, d, sizeof(d)) : -1;
+    if (n < 18) {
+      std::string head = ok ? a.substr(0, a.find("49 02") != std::string::npos ? a.find("49 02") + 5 : 20) : "no answer";
+      obd_log("car check %s: %s", SH[k] + 4, head.c_str());
+    } else {
+      obd_log("car check %s: VIN answered", SH[k] + 4);
+    }
+  }
   cmd("ATCRA", a);
   cmd("ATSH7DF", a);
-  uint8_t d[64];
-  int n = ok ? payload(a, 0x09, 0x02, d, sizeof(d)) : -1;
   if (n >= 18) {
     const char *v = (const char *)d + (n - 17);
     const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
@@ -680,6 +694,12 @@ static void vin_probe(void) {
   cmd_log("ATCRA7E8");
   cmd_log("0900");
   bool ok = cmd("0902", a, 4000);
+  if (!ok || payload(a, 0x09, 0x02, nullptr, 0) < 0) {  // not the engine ECU: the hybrid ECU
+    cmd_log("ATSH7E2");
+    cmd_log("ATCRA7EA");
+    cmd_log("0900");
+    ok = cmd("0902", a, 4000);
+  }
   cmd_log("ATCRA");
   cmd_log("ATSH7DF");
   if (!ok) return;
@@ -815,7 +835,7 @@ static int payload(const std::string &a, int svc, int pid, uint8_t *out, int max
   if (want < 2 || n < want || buf[0] != (uint8_t)(svc + 0x40) || buf[1] != (uint8_t)pid) return -1;
   int m = n - 2;
   if (m > maxn) m = maxn;
-  memcpy(out, buf + 2, m);
+  if (m > 0) memcpy(out, buf + 2, m);
   return m;
 }
 

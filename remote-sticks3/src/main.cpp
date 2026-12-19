@@ -207,13 +207,16 @@ static int vinBytes(const String &a, uint8_t *out, int maxn) {
 // fingerprint and the last 4 characters when it answered.
 static bool readVin(uint8_t fp[32], char tail[5]) {
   String a;
-  elm("ATSH7E0", a);
-  elm("ATCRA7E8", a);
-  bool ok = elm("0902", a, 3000);
-  elm("ATCRA", a);
-  if (!ok) return false;
   uint8_t d[40];
-  int n = vinBytes(a, d, sizeof(d));
+  int n = -1;
+  const char *sh[] = {"ATSH7E0", "ATSH7E2"};  // engine ECU, then hybrid ECU
+  const char *ra[] = {"ATCRA7E8", "ATCRA7EA"};
+  for (int k = 0; k < 2 && n < 18; k++) {
+    elm(sh[k], a);
+    elm(ra[k], a);
+    n = elm("0902", a, 3000) ? vinBytes(a, d, sizeof(d)) : -1;
+  }
+  elm("ATCRA", a);
   if (n < 18) return false;
   const char *v = (const char *)d + (n - 17);
   mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), g_key, 16, (const uint8_t *)v, 17, fp);

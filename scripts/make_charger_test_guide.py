@@ -46,6 +46,7 @@ def charger2():
     box(sc, 940, 134, 337, 150, GREEN, 'TO STATION', '542 W', '25.6 V  21.17 A')
     box(sc, 940, 300, 337, 150, PURPLE, 'BATTERY PORT', '+200 W', '25.9 V  charging')
     arrow(sc, 562, 214, AMBER); arrow(sc, 562, 356, AMBER); arrow(sc, 882, 214, GREEN); arrow(sc, 882, 356, PURPLE)
+    sc.text(228, 466, 'DC5  12.8 V  45 W      DC6  0.0 V  0 W', 20, DIM)
     for i, (n, on) in enumerate([('POWER', True), ('SILENT', False)]):
         x = 228 + i * 357
         sc.rect(x, 504, 335, 202, '#06261B' if on else '#0C141B', GREEN if on else '#3a4a56', sw=2)
@@ -56,7 +57,7 @@ def charger2():
     sc.text(1109, 600, 'TOP-UP 150 W', 28, AMBER, 'middle')
     sc.text(1109, 650, 'view only (BLUETTI app)', 20, DIM, 'middle')
     sc.mark(214, 210, 1); sc.mark(214, 376, 2); sc.mark(1262, 140, 3); sc.mark(1262, 306, 4)
-    sc.mark(1010, 96, 5); sc.mark(743, 196, 6); sc.mark(214, 600, 7); sc.mark(1262, 600, 8)
+    sc.mark(1010, 96, 5); sc.mark(743, 196, 6); sc.mark(214, 600, 7); sc.mark(1262, 600, 8); sc.mark(640, 476, 9)
     return sc
 
 
@@ -188,13 +189,15 @@ def body():
                                (5, '充電しているポータブル電源の残量。わからないときは NO STATION。'),
                                (6, 'アプリで設定した充電電圧と最大電力。'),
                                (7, 'POWER / SILENT：押すと本体の電源・静音が切り替わります（10秒ほどで反映）。'),
-                               (8, 'REVERSE：逆充電の設定。表示だけで、Tab5 からは変えられません。')])])
+                               (8, 'REVERSE：逆充電の設定。表示だけで、Tab5 からは変えられません。'),
+                               (9, 'DC5 / DC6：まだ意味の分かっていない場所の生の数値です。DC HUB をお使いの方は、ここを見てください。')])])
     p('見比べ用のスマホで BLUETTI アプリを開き、同じ時の数値を次の表に書き込んでください（多少ずれても大丈夫です）。')
     raw(lambda: [check_table(['① ソーラーの電力（W）', '② 車のバッテリーの電力（W）と＋／－の向き',
                               '③ ポータブル電源への電力（W）', '④ 電池ポートの電力（W）と＋／－の向き',
                               '⑤ ポータブル電源の残量（%）', '⑥ 設定の充電電圧・最大電力',
                               '⑦ POWER を押すと本体が切り替わる', '⑦ SILENT を押すと本体が切り替わる',
                               '⑧ 逆充電の ON/OFF・方式']), Spacer(0, 6)])
+    c('DC HUB をお使いの方へ', 'HUB から何も使っていないときと、HUB から機器（USB・冷蔵庫など）に電気を出しているときの2回、Charger 2 の画面をスクリーンショットで撮ってください（7章）。DC5 / DC6 のどちらが動くかで、HUB の場所が分かります。拡張バッテリー側の HUB D1 も、使っていれば同じように撮ってください。')
     c('POWER を押すと充電が止まります', '確認が終わったら、もう一度押して ON に戻してください。SILENT も元の設定に戻します。')
 
     h('6. Charger 1 の確認', 150 * mm)

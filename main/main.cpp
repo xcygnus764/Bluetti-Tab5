@@ -1216,7 +1216,7 @@ static int cgSig(const bluetti_live_t &L) {
   const int f[] = {L.cgSolarDV, L.cgSolarW, L.cgOutDV, L.cgOutW, L.cgBatDV, L.cgBatW, L.cgAltDV, L.cgAltW,
                    L.cgSetDV, L.cgSetW, cgState(L, 0), cgState(L, 1), L.cgRev, L.cgRevMode, L.cgTopUpW, L.soc,
                    (int)L.connected, L.cgKind, L.cgCarDV, L.cgFlow, L.cgState, L.cgFault, L.cgBatType,
-                   L.cgEnIn, L.cgEnOut, bluetti_ble_cg1_type_get()};
+                   L.cgEnIn, L.cgEnOut, bluetti_ble_cg1_type_get(), L.cgPortW[4], L.cgPortW[5], L.cgPortDV[4], L.cgPortDV[5]};
   for (int v : f) h = h * 31 + v;
   return h;
 }
@@ -1291,6 +1291,10 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   cgArrow(scr, 562, 356, L.cgAltW > 5 ? 1 : L.cgAltW < -5 ? -1 : 0, C_AMBER);
   cgArrow(scr, 882, 214, L.cgOutW > 5 ? 1 : 0, C_GREEN);
   cgArrow(scr, 882, 356, L.cgBatW > 5 ? 1 : L.cgBatW < -5 ? -1 : 0, 0xC58CFF);
+  // DC5 / DC6 raw (where the DC HUB is expected; not decoded yet)
+  snprintf(sub, sizeof(sub), "DC5  %d.%d V  %d W      DC6  %d.%d V  %d W", L.cgPortDV[4] / 10, abs(L.cgPortDV[4] % 10),
+           L.cgPortW[4], L.cgPortDV[5] / 10, abs(L.cgPortDV[5] % 10), L.cgPortW[5]);
+  lbl(scr, sub, C_DIM, CG_SMALL, mx, 466);
   // buttons: POWER and SILENT share register 15600; REVERSE is shown only
   int by = 504, bh = 202, bw = 335, gx = 22;
   const char *names[2] = {"POWER", "SILENT"};

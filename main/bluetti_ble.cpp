@@ -1835,7 +1835,7 @@ static void poll_one_charger(Link &lk) {
   cmd_run(lk);
   if (lk.charger == 1) { poll_one_charger1(lk); return; }
   Bytes a, s, c, rv, mn;
-  bool okA = read_regs(lk, 15531, 16, a);            // 15531-15546: solar, station, alternator, battery port
+  bool okA = read_regs(lk, 15531, 24, a);            // 15531-15554: DC1-DC6 (solar, station, alternator, battery port, DC5, DC6)
   bool okS = okA && read_regs(lk, 15584, 1, s);      // station SOC
   bool okC = okA && read_regs(lk, 15600, 4, c);      // 15600 switches, 15603 charging voltage
   bool okR = okA && read_regs(lk, 15620, 12, rv);    // 15620 charging power, 15626 reverse, 15631 top-up W
@@ -1870,6 +1870,15 @@ static void poll_one_charger(Link &lk) {
   v.cgAltW = sg(15542);
   v.cgBatDV = bluetti::u16(a, 15531, 15543);
   v.cgBatW = sg(15546);
+  // Raw DC1-DC6 as the firmware notes lay them out (DC5 / DC6 are not in bluetti-bt-lib;
+  // the DC HUB is expected on one of them). Shown small on the screen to find out which.
+  for (int k = 0; k < 6; k++) {
+    uint16_t b = 15531 + 4 * k;
+    v.cgPortDV[k] = (int16_t)bluetti::u16(a, 15531, b);
+    v.cgPortCA[k] = (int16_t)bluetti::u16(a, 15531, b + 1);
+    v.cgPortCA2[k] = (int16_t)bluetti::u16(a, 15531, b + 2);
+    v.cgPortW[k] = (int16_t)bluetti::u16(a, 15531, b + 3);
+  }
   if (okS) {
     int soc = bluetti::u16(s, 15584, 15584);
     v.soc = (soc >= 0 && soc <= 100) ? soc : -1;  // 0xFFFF = no station reported

@@ -52,6 +52,16 @@ typedef struct {
   int ecoAcOn, ecoAcW, ecoAcHrs;  // R2017 on, R2019 min W, R2018 hours 1-4
   int ecoDcOn, ecoDcW, ecoDcHrs;  // R2014 on, R2016 min W, R2015 hours 1-4
   int dispTimeout;                // R2067: 2=30s 3=1min 4=5min 5=never
+  // ---- BLUETTI Charger 2 (registers 15500-15631, per bluetti-bt-lib charger2.py) ----
+  // Signs: + = power flowing into the charger's battery side (charging), - = out.
+  bool isCharger;      // this unit is a Charger 2 (no AC/DC/LED, no cells, soc = station's)
+  int cgSolarDV, cgSolarCA, cgSolarW;   // 15531 V x0.1, 15532 A x0.01, 15534 W
+  int cgOutDV, cgOutCA, cgOutW;         // 15535 V, 15536 A, 15538 W  (to the power station)
+  int cgBatDV, cgBatW;                  // 15543 V, 15546 W           (battery port)
+  int cgAltDV, cgAltCA, cgAltW;         // 15539 V, 15540 A, 15542 W  (car / starter battery)
+  int cgSetDV, cgSetW;                  // 15603 charging voltage, 15620 charging power (app settings)
+  int cgOn, cgSilent;                   // 15600: 1 / 0, -1 = unknown word
+  int cgRev, cgRevMode, cgTopUpW;       // 15626 switch (1/0/-1), mode 1 trickle 2 pulse 4 top-up, 15631 W
 } bluetti_live_t;
 
 // Start the NimBLE host, scan, connect to every BLUETTI found (up to the max),
@@ -79,6 +89,8 @@ void bluetti_ble_set_led_mode(int idx, int mode);
 // Queued like the AC/DC/LED commands and applied on the next poll. No effect on
 // V1-layout units (the CONFIG screen is offered for V2 units only).
 void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val);
+// Charger 2: which 0 = system power, 1 = silent charging (both live in register 15600).
+void bluetti_ble_charger_set(int idx, int which, bool on);
 void bluetti_ble_select_pack(int idx, int pack);  // V1 multi-pack: select pack (write R3006 each poll); 0 = default
 void bluetti_ble_packscan_start(int idx);   // V1: scan all packs' models (auto expansion capacity)
 int bluetti_ble_packscan_state(void);       // -2 idle, -1 scanning, >=0 = number of packs found

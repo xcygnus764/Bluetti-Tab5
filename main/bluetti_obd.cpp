@@ -229,9 +229,50 @@ static void pick_pair(void) {
   s_write_rsp = !(s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
 }
 
+// Experiment: the adapter stops answering about 30 s after every connect.
+// (1) its own characteristics (FFD2-4, FFE1 ...) are read once and logged,
+// (2) the link is encrypted (Just Works, no bonding) - some adapters only keep
+// talking to a client that paired. If the adapter refuses, it is not tried again.
+static bool s_try_enc = true;
+static int on_vendor_read(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg);
+// one read at a time: the vendor characteristics (handle above 40), in order
+static void read_next_vendor(uint16_t conn, int after) {
+  for (int i = after + 1; i < s_nchr; i++)
+    if ((s_chrs[i].props & BLE_GATT_CHR_PROP_READ) && s_chrs[i].val_h > 40) {
+      if (ble_gattc_read(conn, s_chrs[i].val_h, on_vendor_read, (void *)(intptr_t)i) != 0) return;
+      return;
+    }
+}
+static int on_vendor_read(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
+  int idx = (int)(intptr_t)arg;
+  int h = s_chrs[idx].val_h;
+  if (err->status != 0 || !attr) {
+    if (err->status != BLE_HS_EDONE) obd_log("  read handle %d: status %d", h, err->status);
+    if (err->status != BLE_HS_EDONE) read_next_vendor(conn, idx);
+    return 0;
+  }
+  uint8_t b[64];
+  uint16_t n = 0;
+  ble_hs_mbuf_to_flat(attr->om, b, sizeof(b), &n);
+  char hex[3 * 64 + 1] = {0}, asc[65] = {0};
+  for (int i = 0; i < n && i < 64; i++) {
+    snprintf(hex + 3 * i, 4, "%02X ", b[i]);
+    asc[i] = (b[i] >= 32 && b[i] < 127) ? (char)b[i] : '.';
+  }
+  obd_log("  read handle %d (%d bytes): %s| %s", h, n, hex, asc);
+  read_next_vendor(conn, idx);
+  return 0;
+}
 static int on_subscribed(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
   s_subscribed = err->status == 0;
   obd_log("subscribed (status %d)", err->status);
+  if (err->status == 0) {
+    read_next_vendor(conn, -1);
+    if (s_try_enc) {
+      int rc = ble_gap_security_initiate(conn);
+      obd_log("encryption: asked (rc %d)", rc);
+    }
+  }
   return 0;
 }
 static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
@@ -341,6 +382,10 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
                 d.conn_latency, d.supervision_timeout, event->conn_update.status);
       return 0;
     }
+    case BLE_GAP_EVENT_ENC_CHANGE:
+      obd_log("encryption: %s (status %d)", event->enc_change.status == 0 ? "on" : "failed", event->enc_change.status);
+      if (event->enc_change.status != 0) s_try_enc = false;
+      return 0;
     case BLE_GAP_EVENT_MTU:
     case BLE_GAP_EVENT_NOTIFY_TX:
       return 0;

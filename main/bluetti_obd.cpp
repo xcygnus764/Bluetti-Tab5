@@ -16,6 +16,8 @@
 //    again only every 5 minutes, so neither the adapter nor the car is kept awake.
 #include "bluetti_obd.h"
 #include "mbedtls/sha256.h"
+#include "mbedtls/md.h"
+#include "esp_random.h"
 #include "nvs.h"
 
 #include <cstring>
@@ -61,6 +63,21 @@ static volatile int s_sweeps = 0;
 static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
 static volatile bool s_enabled = false;  // hidden PRIUS mode (NVS "obd"/"on")
+// "My car": the adapter's address and a fingerprint of the VIN (HMAC with a
+// random key made on this Tab5 - the VIN itself is never stored or logged).
+struct CarReg {
+  uint8_t used;
+  ble_addr_t mac;
+  uint8_t has_vin;
+  uint8_t fp[32];
+  char tail[5];  // last 4 characters of the VIN, for the screen
+};
+static CarReg s_car = {};
+static uint8_t s_hkey[16];
+static volatile int s_car_state = 0;  // 0 not checked, 1 match, 2 another car, 3 the car gave no VIN
+static bool s_cur_has = false;        // VIN read on this link
+static uint8_t s_cur_fp[32];
+static char s_cur_tail[5] = "";
 static volatile bool s_quiet = false;  // planned reconnect: no connection chatter in the log
 static int s_refreshes = 0;
 static volatile bool s_released = false;  // the pocket remote took the adapter: start over afterwards
@@ -183,6 +200,8 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
   if (f.name && f.name_len > 0) memcpy(n, f.name, f.name_len < 31 ? f.name_len : 31);
   if (!s_enabled) return false;  // hidden mode off: not ours, not even looked at
   if (!name_is_obd(n)) return false;
+  if (s_car.used && (d->addr.type != s_car.mac.type || memcmp(d->addr.val, s_car.mac.val, 6) != 0))
+    return true;  // someone else's adapter: never connect
   if (s_state == ST_REST && esp_timer_get_time() < s_rest_until) return true;
   if (s_state != ST_SEARCH && s_state != ST_REST) return true;  // already ours
   if (bluetti_ble_ext_connect(&d->addr, gap_cb, nullptr)) {
@@ -610,6 +629,45 @@ static void read_volts(void) {
 // One probe sweep: what answers where, written raw. READY only.
 static int payload(const std::string &a, int svc, int pid, uint8_t *out, int maxn);
 
+static void car_save(void) {
+  nvs_handle_t h;
+  if (nvs_open("obd", NVS_READWRITE, &h) != ESP_OK) return;
+  if (s_car.used) nvs_set_blob(h, "car", &s_car, sizeof(s_car));
+  else nvs_erase_key(h, "car");
+  nvs_commit(h);
+  nvs_close(h);
+}
+
+// Read the VIN from the engine ECU (only answers with the car switched on),
+// fingerprint it, compare with the registered car.
+static void car_check(void) {
+  std::string a;
+  s_cur_has = false;
+  cmd("ATFCSM0", a);
+  cmd("ATSH7E0", a);
+  cmd("ATCRA7E8", a);
+  bool ok = cmd("0902", a, 4000);
+  cmd("ATCRA", a);
+  cmd("ATSH7DF", a);
+  uint8_t d[64];
+  int n = ok ? payload(a, 0x09, 0x02, d, sizeof(d)) : -1;
+  if (n >= 18) {
+    const char *v = (const char *)d + (n - 17);
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (md && mbedtls_md_hmac(md, s_hkey, sizeof(s_hkey), (const unsigned char *)v, 17, s_cur_fp) == 0) {
+      s_cur_has = true;
+      memcpy(s_cur_tail, v + 13, 4);
+      s_cur_tail[4] = 0;
+    }
+  }
+  if (!s_car.used) s_car_state = s_cur_has ? 0 : 3;
+  else if (!s_cur_has || !s_car.has_vin) s_car_state = 3;
+  else s_car_state = memcmp(s_cur_fp, s_car.fp, 32) == 0 ? 1 : 2;
+  obd_log("car check: %s", s_car_state == 1 ? "my car" : s_car_state == 2 ? "ANOTHER CAR - doors blocked" :
+                           s_car_state == 3 ? "no VIN answer (car off?) - the adapter address decides" :
+                           "VIN read (not registered yet)");
+}
+
 // "Is this my car?" - the VIN (mode 09 PID 02). Never written out in full:
 // the log gets the make code, the last 4 characters and a short fingerprint
 // (SHA-256), which is what a later check would compare against.
@@ -959,6 +1017,7 @@ static void obd_task(void *) {
       last_volt = 0;
       parked_since = 0;
       live = false;
+      car_check();
     }
     if (s_silent >= 3) {  // the adapter stopped answering anything (even ATRV): start the link over
       obd_log("adapter silent (%d commands) - reconnecting", s_silent);
@@ -1059,6 +1118,20 @@ void bluetti_obd_start(void) {
     }
     s_enabled = v != 0;
   }
+  {
+    nvs_handle_t h;
+    if (nvs_open("obd", NVS_READWRITE, &h) == ESP_OK) {
+      size_t n = sizeof(s_hkey);
+      if (nvs_get_blob(h, "hkey", s_hkey, &n) != ESP_OK || n != sizeof(s_hkey)) {
+        esp_fill_random(s_hkey, sizeof(s_hkey));
+        nvs_set_blob(h, "hkey", s_hkey, sizeof(s_hkey));
+        nvs_commit(h);
+      }
+      n = sizeof(s_car);
+      if (nvs_get_blob(h, "car", &s_car, &n) != ESP_OK || n != sizeof(s_car)) memset(&s_car, 0, sizeof(s_car));
+      nvs_close(h);
+    }
+  }
   s_rx_lock = xSemaphoreCreateMutex();
   s_log_lock = xSemaphoreCreateMutex();
   s_log = (char *)heap_caps_malloc(LOG_MAX + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1087,6 +1160,10 @@ int bluetti_obd_log(char *out, int maxn) {
 }
 
 bool bluetti_obd_door(bool lock) {
+  if (s_car_state == 2) {  // the VIN says this is not the registered car
+    obd_log("door %s refused: not my car", lock ? "LOCK" : "UNLOCK");
+    return false;
+  }
   // during a 25 s link refresh the request waits a second or two for the link
   if ((s_state != ST_READY && !s_quiet) || s_door_state == 1 || s_door_req) return false;
   s_door_state = 1;
@@ -1097,6 +1174,39 @@ int bluetti_obd_door_nrc(void) { return s_door_nrc; }
 int bluetti_obd_door_state(int *what) {
   if (what) *what = s_door_what;
   return s_door_state;
+}
+
+void bluetti_obd_car(bluetti_obd_car_t *o) {
+  o->registered = s_car.used != 0;
+  o->has_vin = s_car.has_vin != 0;
+  snprintf(o->reg_tail, sizeof(o->reg_tail), "%s", s_car.tail);
+  o->state = s_car_state;
+  o->linked = s_linked;
+  o->cur_has_vin = s_cur_has;
+  snprintf(o->cur_tail, sizeof(o->cur_tail), "%s", s_cur_tail);
+}
+bool bluetti_obd_car_register(void) {
+  if (!s_linked) return false;
+  CarReg c = {};
+  c.used = 1;
+  c.mac = s_addr;
+  if (s_cur_has) {
+    c.has_vin = 1;
+    memcpy(c.fp, s_cur_fp, 32);
+    memcpy(c.tail, s_cur_tail, 5);
+  }
+  s_car = c;
+  car_save();
+  s_car_state = s_cur_has ? 1 : 3;
+  obd_log("my car registered: adapter %02X:%02X:%02X:%02X:%02X:%02X%s", c.mac.val[5], c.mac.val[4], c.mac.val[3],
+          c.mac.val[2], c.mac.val[1], c.mac.val[0], s_cur_has ? " + VIN fingerprint" : " (no VIN: car off?)");
+  return true;
+}
+void bluetti_obd_car_forget(void) {
+  memset(&s_car, 0, sizeof(s_car));
+  car_save();
+  s_car_state = s_cur_has ? 0 : 3;
+  obd_log("my car forgotten: any adapter again");
 }
 
 void bluetti_obd_release(int seconds) {

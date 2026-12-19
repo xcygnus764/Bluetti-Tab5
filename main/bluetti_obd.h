@@ -75,5 +75,18 @@ int bluetti_obd_door_nrc(void);
 // Let go of the adapter and leave it alone for a while: the pocket remote
 // (StickS3) connects to it itself to lock / unlock the doors.
 void bluetti_obd_release(int seconds);
+// "My car": connect only to the registered adapter, and refuse door commands
+// when the VIN (read with the car on) is another car's.
+struct bluetti_obd_car_t {
+  bool registered, has_vin;
+  char reg_tail[5];   // last 4 of the registered VIN ("" without)
+  int state;          // 0 not checked, 1 match, 2 another car, 3 no VIN answer
+  bool linked;        // adapter connected now (registering is possible)
+  bool cur_has_vin;   // VIN read on this link
+  char cur_tail[5];
+};
+void bluetti_obd_car(bluetti_obd_car_t *out);
+bool bluetti_obd_car_register(void);  // this adapter (+ this car's VIN when it answered)
+void bluetti_obd_car_forget(void);
 // A line in the OBD log (for the pocket remote).
 void bluetti_obd_note(const char *fmt, ...);

@@ -4086,12 +4086,48 @@ static unsigned priusSig() {
   int age = bluetti_remote_last(last, sizeof(last));
   unsigned rs = (unsigned)bluetti_remote_pair_left() * 7u + (age >= 0 && age < 20 ? 1u + (unsigned)strlen(last) * 3u + (unsigned)last[0] : 0u) +
                 (unsigned)bluetti_remote_count() * 101u;
-  return ((sig * 31u + (unsigned)p.aux_mv) * 31u + (unsigned)(ds * 4 + dw)) * 31u + rs;
+  bluetti_obd_car_t cr;
+  bluetti_obd_car(&cr);
+  unsigned cs = (cr.registered ? 1u : 0u) + (unsigned)cr.state * 2u + (cr.linked ? 16u : 0u) + (cr.cur_has_vin ? 32u : 0u);
+  return (((sig * 31u + (unsigned)p.aux_mv) * 31u + (unsigned)(ds * 4 + dw)) * 31u + rs) * 31u + cs;
 }
 static void priusTick() {
   if (uiBusy() || lv_tick_elaps(g_priusAt) < 1000) return;
   if (priusSig() != g_priusSig) showPrius();
 }
+// "My car" line: what the Tab5 knows about the car it is talking to. Hold it to
+// register this adapter (+ VIN) as mine, or to forget the registration.
+static lv_obj_t *carLine(lv_obj_t *parent, int x, int y) {
+  bluetti_obd_car_t c;
+  bluetti_obd_car(&c);
+  char b[160];
+  uint32_t col = C_DIM;
+  if (!c.registered) {
+    if (c.linked)
+      snprintf(b, sizeof(b), "my car: not registered - hold here to register this one%s%s%s",
+               c.cur_has_vin ? " (VIN ...." : "", c.cur_has_vin ? c.cur_tail : "", c.cur_has_vin ? ")" : " (adapter only)");
+    else snprintf(b, sizeof(b), "my car: not registered (connect to the adapter first)");
+    col = C_AMBER;
+  } else {
+    const char *st = c.state == 1 ? "this is my car" : c.state == 2 ? "ANOTHER CAR - doors blocked" :
+                     c.state == 3 ? "VIN not checked (car off?) - adapter matches" : "checking";
+    snprintf(b, sizeof(b), "my car: adapter%s%s%s - %s   (hold to forget)", c.has_vin ? " + VIN ...." : "",
+             c.has_vin ? c.reg_tail : "", "", st);
+    col = c.state == 2 ? C_RED : c.state == 1 ? C_GREEN : C_DIM;
+  }
+  lv_obj_t *l = lbl(parent, b, col, &lv_font_montserrat_14, x, y);
+  lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_ext_click_area(l, 12);
+  lv_obj_add_event_cb(l, [](lv_event_t *) {
+    bluetti_obd_car_t c;
+    bluetti_obd_car(&c);
+    if (c.registered) bluetti_obd_car_forget();
+    else bluetti_obd_car_register();
+    showPrius();
+  }, LV_EVENT_LONG_PRESSED, nullptr);
+  return l;
+}
+
 static void showPrius() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -4191,6 +4227,7 @@ static void showPrius() {
     lbl(scr, "Values appear while the car is READY.", C_SKY, &lv_font_montserrat_28, 250, 160);
     lbl(scr, "Adapter: NEXAS NexLink (or another BLE ELM327) in the OBD port.", C_DIM, &lv_font_montserrat_28, 250, 210);
     lbl(scr, "BLUETTI units keep first call on the radio.", C_DIM, &lv_font_montserrat_28, 250, 250);
+    carLine(scr, 250, 320);
     return;
   }
   // top tiles
@@ -4239,6 +4276,7 @@ static void showPrius() {
   snprintf(b, sizeof(b), "low #%d %.2f V   high #%d %.2f V%s", p.min_i + 1, p.min_mv / 1000.0, p.max_i + 1,
            p.max_mv / 1000.0, p.res_valid ? "   m = internal resistance (mOhm)" : "");
   lbl(box, b, C_DIM, &lv_font_montserrat_14, 12, 8);
+  carLine(box, 12, 428);
   if (p.temp_valid) {
     snprintf(b, sizeof(b), "intake %.1f  TB1 %.1f  TB2 %.1f  TB3 %.1f C", p.t10[0] / 10.0, p.t10[1] / 10.0,
              p.t10[2] / 10.0, p.t10[3] / 10.0);

@@ -12,7 +12,11 @@ the power station and the Tab5 are flat.
      body ECU command (750 / 40: 30 11 06 80 00 lock, 30 11 06 40 00 unlock),
      resets the adapter (ATZ) and lets go,
   3. the screen shows the car's answer (OK / refused / no answer).
-- The adapter's address is found by name the first time and remembered.
+- My car: the first time, the stick finds the adapter by name, reads the VIN
+  (car on) and asks "MY CAR?" - A: yes. From then on it uses only that
+  adapter, and when the VIN answers (car on) it must match, or nothing is
+  sent ("NOT MY CAR"). The VIN is kept only as a fingerprint.
+  Hold **A** for 5 s to forget the car.
 - Each "let go" message uses a new number signed with a key made on the stick
   at random, so nobody else can make the Tab5 let go. The key is sent only
   when you pair.

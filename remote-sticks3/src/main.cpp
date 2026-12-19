@@ -1,6 +1,7 @@
 // Display Plus pocket remote - M5Stack StickS3
 //
-// Power button: wake up. A: LOCK. B: UNLOCK. Hold B 3 s: pair with the Tab5
+// Power button: wake up. A: LOCK. B: UNLOCK. Hold A 5 s: forget my car.
+// Hold B 3 s: pair with the Tab5
 // (press PAIR on the Tab5's PRIUS screen first). Switches itself off after a
 // few seconds, so the 250 mAh battery lasts months.
 //
@@ -119,12 +120,18 @@ static bool nameIsObd(const std::string &n) {
 }
 
 // The adapter's address: remembered after the first time, else a short scan.
+// "My car": the adapter's address (only this one is ever used once registered)
+// and a fingerprint of the VIN (HMAC with the stick's key; the VIN itself is
+// never stored). Registered on the first use, after a yes on the screen.
+static bool g_newAdapter = false;
 static bool findAdapter(NimBLEAddress &out) {
   String a = prefs.getString("obd", "");
+  g_newAdapter = false;
   if (a.length()) {
     out = NimBLEAddress(std::string(a.c_str()), (uint8_t)prefs.getUChar("obdt", 0));
     return true;
   }
+  g_newAdapter = true;
   show("searching", TFT_YELLOW, "OBD adapter...");
   NimBLEScan *sc = NimBLEDevice::getScan();
   sc->setActiveScan(true);
@@ -132,9 +139,7 @@ static bool findAdapter(NimBLEAddress &out) {
   for (int i = 0; i < r.getCount(); i++) {
     NimBLEAdvertisedDevice d = r.getDevice(i);
     if (d.haveName() && nameIsObd(d.getName())) {
-      out = d.getAddress();
-      prefs.putString("obd", out.toString().c_str());
-      prefs.putUChar("obdt", out.getType());
+      out = d.getAddress();  // saved only when the car is registered (yes on the screen)
       return true;
     }
   }
@@ -162,6 +167,74 @@ static bool elm(const char *c, String &ans, uint32_t ms = 2500) {
   ans.replace("\r", " ");
   ans.trim();
   return true;
+}
+
+// ISO 15765 answer "7E8 10 14 49 02 01 4A .. 7E8 21 .." -> bytes after 49 02.
+static int vinBytes(const String &a, uint8_t *out, int maxn) {
+  uint8_t buf[64];
+  int n = 0, want = -1;
+  int i = 0, len = a.length();
+  auto tok = [&](String &t) -> bool {
+    while (i < len && a[i] == ' ') i++;
+    t = "";
+    while (i < len && a[i] != ' ') t += a[i++];
+    return t.length() > 0;
+  };
+  String t;
+  while (tok(t)) {
+    if (t.length() == 3) {  // header, then the PCI byte
+      String p;
+      if (!tok(p)) break;
+      int pci = strtol(p.c_str(), nullptr, 16);
+      if ((pci >> 4) == 0) { n = 0; want = pci & 0x0F; }
+      else if ((pci >> 4) == 1) {
+        String l2;
+        if (!tok(l2)) break;
+        n = 0;
+        want = ((pci & 0x0F) << 8) | strtol(l2.c_str(), nullptr, 16);
+      }
+      continue;
+    }
+    if (t.length() == 2 && want >= 0 && n < want && n < (int)sizeof(buf)) buf[n++] = strtol(t.c_str(), nullptr, 16);
+  }
+  if (want < 2 || n < want || buf[0] != 0x49 || buf[1] != 0x02) return -1;
+  int m = n - 2 < maxn ? n - 2 : maxn;
+  memcpy(out, buf + 2, m);
+  return m;
+}
+
+// The VIN from the engine ECU (only with the car switched on). True + the
+// fingerprint and the last 4 characters when it answered.
+static bool readVin(uint8_t fp[32], char tail[5]) {
+  String a;
+  elm("ATSH7E0", a);
+  elm("ATCRA7E8", a);
+  bool ok = elm("0902", a, 3000);
+  elm("ATCRA", a);
+  if (!ok) return false;
+  uint8_t d[40];
+  int n = vinBytes(a, d, sizeof(d));
+  if (n < 18) return false;
+  const char *v = (const char *)d + (n - 17);
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), g_key, 16, (const uint8_t *)v, 17, fp);
+  memcpy(tail, v + 13, 4);
+  tail[4] = 0;
+  return true;
+}
+
+// First use: "register this car?" A = yes, B = no (10 s).
+static bool askRegister(const NimBLEAddress &addr, bool hasVin, const char *tail) {
+  char s1[64];
+  snprintf(s1, sizeof(s1), "%s  %s%s  A:yes B:no", addr.toString().c_str(), hasVin ? "VIN .." : "no VIN", hasVin ? tail : "");
+  show("MY CAR?", TFT_YELLOW, s1);
+  uint32_t t0 = millis();
+  while (millis() - t0 < 10000) {
+    M5.update();
+    if (M5.BtnA.wasClicked()) return true;
+    if (M5.BtnB.wasClicked()) return false;
+    delay(10);
+  }
+  return false;
 }
 
 // Connect, send the door command, put the adapter back (ATZ) and let go.
@@ -196,6 +269,31 @@ static int obdDoor(bool lock) {
   elm("ATSP6", a);   // CAN 11 bit 500 k (ZVW30)
   elm("ATH1", a);
   elm("ATS1", a);
+  // is this my car?
+  uint8_t fp[32];
+  char tail[5] = "";
+  bool hasVin = readVin(fp, tail);
+  if (g_newAdapter) {
+    if (!askRegister(addr, hasVin, tail)) {
+      elm("ATZ", a, 3000);
+      g_cli->disconnect();
+      return 6;
+    }
+    prefs.putString("obd", addr.toString().c_str());
+    prefs.putUChar("obdt", addr.getType());
+    if (hasVin) prefs.putBytes("vinfp", fp, 32);
+    else prefs.remove("vinfp");
+    show(lock ? "LOCK ..." : "UNLOCK ...", lock ? TFT_ORANGE : TFT_SKYBLUE, "my car registered");
+  } else if (hasVin && prefs.getBytesLength("vinfp") == 32) {
+    uint8_t reg[32];
+    prefs.getBytes("vinfp", reg, 32);
+    if (memcmp(reg, fp, 32) != 0) {  // the adapter is in another car now
+      elm("ATZ", a, 3000);
+      g_cli->disconnect();
+      return 7;
+    }
+  }
+  // (car off: no VIN answer - the registered adapter address is the check)
   // body ECU 750, extended address 40, answers on 758 with 40
   elm("ATSH750", a);
   elm("ATCRA758", a);
@@ -222,7 +320,8 @@ static void doDoor(bool lock) {
   if (r == 2) snprintf(big, sizeof(big), "%s OK", w);
   else snprintf(big, sizeof(big), "%s ?", w);
   snprintf(small, sizeof(small), "%s", r == 2 ? "the car said OK" : r == 3 ? "the car refused" :
-                                      r == 4 ? "no answer from the car" : "adapter not found");
+                                      r == 4 ? "no answer from the car" : r == 6 ? "not registered - nothing sent" :
+                                      r == 7 ? "NOT MY CAR - nothing sent" : "adapter not found");
   show(big, r == 2 ? TFT_GREEN : TFT_RED, small);
 }
 
@@ -244,7 +343,15 @@ void setup() {
 
 void loop() {
   M5.update();
-  if (M5.BtnA.wasClicked()) {
+  if (M5.BtnA.pressedFor(5000)) {  // forget my car (adapter + VIN)
+    prefs.remove("obd");
+    prefs.remove("obdt");
+    prefs.remove("vinfp");
+    show("car forgotten", TFT_YELLOW, "next press: registers again");
+    while (M5.BtnA.isPressed()) { M5.update(); delay(10); }
+    M5.update();
+    g_lastPress = millis();
+  } else if (M5.BtnA.wasClicked()) {
     doDoor(true);
     g_lastPress = millis();
   }

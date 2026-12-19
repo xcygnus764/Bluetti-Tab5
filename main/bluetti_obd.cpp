@@ -15,6 +15,7 @@
 //  - parked (12 V not charging) for 2 minutes: lets go of the adapter and looks
 //    again only every 5 minutes, so neither the adapter nor the car is kept awake.
 #include "bluetti_obd.h"
+#include "mbedtls/sha256.h"
 #include "nvs.h"
 
 #include <cstring>
@@ -188,7 +189,9 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
     s_addr = d->addr;
     snprintf(s_name, sizeof(s_name), "%s", n);
     s_state = ST_CONNECTING;
-    if (!s_quiet) obd_log("adapter %s (rssi %d): connecting", n, d->rssi);
+    if (!s_quiet)
+      obd_log("adapter %s %02X:%02X:%02X:%02X:%02X:%02X (rssi %d): connecting", n, d->addr.val[5], d->addr.val[4],
+              d->addr.val[3], d->addr.val[2], d->addr.val[1], d->addr.val[0], d->rssi);
   }
   return true;
 }
@@ -430,7 +433,7 @@ static bool allowed(const char *c) {
                                    "ATDPN", "ATCAF1", "ATAT1", "ATST64", "ATSH7DF", "ATSH7E0", "ATSH7E2", "ATSH7E3",
                                    // receive filter and flow control: only change how the adapter
                                    // listens and asks for the rest of a long answer
-                                   "ATCRA", "ATCRA7EA", "ATCRA7EB", "ATFCSH7E2", "ATFCSH7E3", "ATFCSD300000",
+                                   "ATCRA", "ATCRA7E8", "ATCRA7EA", "ATCRA7EB", "ATFCSH7E2", "ATFCSH7E3", "ATFCSD300000",
                                    "ATFCSM0", "ATFCSM1",
                                    // body ECU (750, extended address 40, answers on 758): reads only
                                    "ATSH750", "ATCRA758", "ATCEA40", "ATCEA", "ATCERF1", "ATCER40"};
@@ -440,6 +443,7 @@ static bool allowed(const char *c) {
   if (n != 4) return false;
   for (size_t i = 0; i < n; i++)
     if (!isxdigit((unsigned char)c[i])) return false;
+  if (strcmp(c, "0900") == 0 || strcmp(c, "0902") == 0) return true;  // which car is this (VIN), read only
   return (c[0] == '0' && c[1] == '1') || (c[0] == '2' && c[1] == '1');
 }
 
@@ -604,17 +608,47 @@ static void read_volts(void) {
 }
 
 // One probe sweep: what answers where, written raw. READY only.
+static int payload(const std::string &a, int svc, int pid, uint8_t *out, int maxn);
+
+// "Is this my car?" - the VIN (mode 09 PID 02). Never written out in full:
+// the log gets the make code, the last 4 characters and a short fingerprint
+// (SHA-256), which is what a later check would compare against.
+static void vin_probe(void) {
+  std::string a;
+  // engine ECU only (7E0 -> 7E8), so two ECUs' multi-frame answers do not mix;
+  // the adapter's own flow control (the live reads may have set 7E2's)
+  cmd_log("ATFCSM0");
+  cmd_log("ATSH7E0");
+  cmd_log("ATCRA7E8");
+  cmd_log("0900");
+  bool ok = cmd("0902", a, 4000);
+  cmd_log("ATCRA");
+  cmd_log("ATSH7DF");
+  if (!ok) return;
+  uint8_t d[64];
+  int n = payload(a, 0x09, 0x02, d, sizeof(d));
+  if (n < 18) {
+    obd_log("0902 (VIN): %s", n < 0 ? "no proper answer" : "too short");
+    if (n < 0) obd_log("  raw starts: %s", a.substr(0, 24).c_str());
+    return;
+  }
+  const char *v = (const char *)d + (n - 17);  // first byte: number of VINs (01)
+  uint8_t h[32];
+  mbedtls_sha256((const unsigned char *)v, 17, h, 0);
+  obd_log("0902 (VIN): %.3s**********%.4s  fingerprint %02X%02X%02X%02X", v, v + 13, h[0], h[1], h[2], h[3]);
+}
+
 static void sweep(void) {
   s_sweeping = true;
   s_sweeps = s_sweeps + 1;
   obd_log("==== probe v3 sweep %d (%.2f V) ====", s_sweeps, s_volt100 / 100.0f);
-  // (no 0902: the VIN is not needed and should not end up in shared logs)
   static const char *const STD[] = {"0100", "0120", "0140", "0142", "015B", "0105", "0146", "010D", "010C"};
   cmd_log("ATSH7DF");
   for (const char *c : STD) {
     if (!s_ready_car || !s_linked) break;
     cmd_log(c);
   }
+  if (s_ready_car && s_linked) vin_probe();
   if (s_ready_car && s_linked) {
     static const uint8_t BATT[] = {0x01, 0xCE, 0xCF, 0xD0, 0xD1, 0xD2, 0xD3};
     sweep_ecu("ATSH7E3", "ATCRA7EB", "ATFCSH7E3", BATT, sizeof(BATT));  // HV battery ECU

@@ -356,7 +356,11 @@ static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
   int64_t t0 = esp_timer_get_time();
   while (!s_prompt) {
     if (!s_linked || esp_timer_get_time() - t0 > (int64_t)timeout_ms * 1000) {
-      obd_log("%s: no answer", c);
+      // A late answer would land in the next command's buffer and every read
+      // after it would be one behind. Give it 1.5 s more to finish, then drop it.
+      int64_t t1 = esp_timer_get_time();
+      while (s_linked && !s_prompt && esp_timer_get_time() - t1 < 1500000) vTaskDelay(pdMS_TO_TICKS(20));
+      obd_log("%s: no answer%s", c, s_prompt ? " (came late, dropped)" : "");
       return false;
     }
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -554,10 +558,16 @@ static int payload(const std::string &a, int svc, int pid, uint8_t *out, int max
   return m;
 }
 
+static int s_bad_logged = 0;  // raw failures written to the log since the last setup
 static bool ask(const char *c, int svc, int pid, uint8_t *out, int maxn, int *got) {
   std::string a;
-  if (!cmd(c, a, 2000)) return false;
+  *got = 0;
+  if (!cmd(c, a, 2500)) return false;
   *got = payload(a, svc, pid, out, maxn);
+  if (*got <= 0 && s_bad_logged < 8) {
+    s_bad_logged++;
+    obd_log("live: %s -> %s", c, a.substr(0, 200).c_str());
+  }
   return *got > 0;
 }
 
@@ -675,6 +685,7 @@ static void pr_reset(void) {
 static void obd_task(void *) {
   bool inited = false;
   bool live = false;  // receive filter / flow control set for the live reads
+  bool drive = false; // READY seen since the car was last off
   int64_t last_volt = 0, parked_since = 0, last_round = 0;
   pr_reset();
   for (;;) {
@@ -712,22 +723,29 @@ static void obd_task(void *) {
         sweep();
         live = false;  // the sweep changed the header and filters
       }
+      if (!drive) {  // a new drive: no values from the last one
+        drive = true;
+        pr_reset();
+      }
       if (!live) {
         live = live_setup();
-        pr_reset();  // no values from the last drive
+        s_bad_logged = 0;
         s_round = 0;
         s_live_fail = 0;
       }
       if (live && now - last_round >= 3000000LL) {
         last_round = now;
         live_poll();
-        if (s_live_fail >= 10) {  // ECU silent for 30 s: set the adapter up again
+        if (s_live_fail >= 10) {  // ECU silent for 30 s: start the adapter over
+          obd_log("live: no block voltages for 30 s - ELM327 init again");
           live = false;
+          inited = false;
           s_live_fail = 0;
         }
       }
     } else {
       s_probe_req = false;
+      drive = false;
       if (live) {
         live = false;
         std::string a;
@@ -780,7 +798,7 @@ void bluetti_obd_prius(bluetti_prius_t *o) {
   int64_t t = s_pr_us;
   portEXIT_CRITICAL(&s_pr_mux);
   o->age_s = t ? (int)((esp_timer_get_time() - t) / 1000000) : -1;
-  if (!s_ready_car) o->valid = false;
+  if (!s_ready_car || !s_linked) o->valid = false;
 }
 
 bool bluetti_obd_probe_request(void) {

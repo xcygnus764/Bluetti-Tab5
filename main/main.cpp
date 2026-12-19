@@ -4072,7 +4072,8 @@ static unsigned priusSig() {
   bluetti_obd_prius(&p);
   bluetti_obd_status_t st;
   bluetti_obd_status(&st);
-  unsigned sig = (p.valid ? 1u : 0u) + st.state * 2u + (st.ready ? 16u : 0u) + (unsigned)p.soc10 * 31u;
+  unsigned sig = (p.valid ? 1u : 0u) + st.state * 2u + (st.ready ? 16u : 0u) + (unsigned)p.soc10 * 31u +
+                 (p.age_s > 10 ? (unsigned)p.age_s / 5u * 977u : 0u);
   for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sig = sig * 31u + (unsigned)p.block_mv[i] + (unsigned)p.res_mohm[i];
   for (int i = 0; i < 4; i++) sig = sig * 31u + (unsigned)p.t10[i];
   return sig * 31u + (unsigned)p.aux_mv;
@@ -4098,8 +4099,15 @@ static void showPrius() {
   {
     static const char *const S[] = {"searching for the adapter", "connecting", "adapter OK", "car parked - resting"};
     const char *s = st.state >= 0 && st.state <= 3 ? S[st.state] : "?";
-    if (st.state == 2) s = st.ready ? (p.valid ? "READY - live" : "READY - reading") : "car off";
-    lv_obj_t *l = lbl(scr, s, p.valid ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
+    bool fresh = p.valid && p.age_s >= 0 && p.age_s <= 10;
+    char old[40];
+    if (st.state == 2) {
+      if (!st.ready) s = "car off";
+      else if (fresh) s = "READY - live";
+      else if (p.valid) { snprintf(old, sizeof(old), "READY - no reply %d s", p.age_s); s = old; }
+      else s = "READY - reading";
+    }
+    lv_obj_t *l = lbl(scr, s, fresh ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -24, 72);
   }
   if (!p.valid) {

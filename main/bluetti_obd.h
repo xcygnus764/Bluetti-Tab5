@@ -1,0 +1,37 @@
+// OBD-II over a Bluetooth LE ELM327 adapter (NEXAS NexLink and similar),
+// for the Toyota Prius (ZVW30) hybrid battery - investigation build.
+//
+// Rules (see bluetti_obd.cpp):
+//  - BLUETTI comes first: the adapter only takes a link when the Tab5's own
+//    radio has a free one, and it never delays the BLUETTI polling.
+//  - Read only: only a fixed list of AT commands and OBD reads (mode 01,
+//    and Toyota mode 21 "read data by local id") can be sent. Nothing that
+//    clears codes, controls outputs or writes to the car.
+//  - The car is not woken while parked: ATRV (the adapter's own voltage
+//    reading, no CAN traffic) decides; ECU reads only while the 12 V system is
+//    being charged (READY, about 13.2 V and up).
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+struct ble_gap_disc_desc;
+
+// Called for every advert the Tab5 hears. True if it was an OBD adapter
+// (it is then not a BLUETTI).
+bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d);
+// 1 while the adapter holds (or is opening) a link on the Tab5's own radio.
+int bluetti_obd_links(void);
+void bluetti_obd_start(void);
+
+// For the /obd web page.
+struct bluetti_obd_status_t {
+  int state;          // 0 searching, 1 connecting, 2 ready (ELM answered), 3 resting (car off)
+  char name[32];      // advertised name of the adapter
+  int volt100;        // ATRV x100, -1 unknown
+  bool ready;         // the car looks READY (12 V system charging)
+  int sweeps;         // probe sweeps done since boot
+  bool sweeping;      // a probe sweep is running
+};
+void bluetti_obd_status(bluetti_obd_status_t *out);
+int bluetti_obd_log(char *out, int maxn);  // recent lines (newest last)
+bool bluetti_obd_probe_request(void);       // run a probe sweep now (only when READY)

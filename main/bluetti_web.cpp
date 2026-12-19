@@ -19,6 +19,7 @@
 #include "qrcode.h"
 
 #include "bluetti_ble.h"
+#include "bluetti_obd.h"
 #include "bluetti_light.h"
 #include "bluetti_wifi.h"
 
@@ -473,6 +474,7 @@ static esp_err_t h_sd(httpd_req_t *req) {
   h += "<h2>SD / ログ</h2>";
   h += "<p><b><a href='/connlog'>接続ログ (BLE connection log)</a></b> — "
        "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
+  h += "<p><b><a href='/obd'>プリウス（OBD-II 調査版）</a></b> — OBD アダプターの状態と、読み取った生の値。</p>";
   DIR *d = opendir("/sdcard");
   if (!d) {
     h += "<p>SD カードがありません。</p>";
@@ -492,6 +494,7 @@ static esp_err_t h_sd(httpd_req_t *req) {
                     strcasecmp(e->d_name + L - 4, ".txt") == 0;           // frame-logger diagnostic
       bool isShot = strncasecmp(e->d_name, "scr", 3) == 0 && L >= 5 &&
                     strcasecmp(e->d_name + L - 4, ".bmp") == 0;           // screenshot (status bar hold)
+      if (strcasecmp(e->d_name, "obdlog.txt") == 0) isDump = true;         // Prius / OBD-II log
       bool isDay = isCsv && L == 12 && isdigit((unsigned char)e->d_name[0]);  // YYYYMMDD.CSV
       int kind = isDay ? 0 : isCsv ? 1 : isShot ? 2 : isBoot ? 3 : isDump ? 4 : isFlog ? 5 : -1;
       if (kind < 0) continue;
@@ -597,6 +600,7 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   bool dump = strncasecmp(name, "regdump", 7) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
   bool flog = strncasecmp(name, "flog", 4) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
   bool shot = strncasecmp(name, "scr", 3) == 0 && L >= 5 && strcasecmp(name + L - 4, ".bmp") == 0;
+  if (strcasecmp(name, "obdlog.txt") == 0) dump = true;  // Prius / OBD-II log: plain text
   if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump && !flog && !shot))
     return sendText(req, "bad name");
   char full[300];
@@ -641,6 +645,43 @@ static esp_err_t h_connlog(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// /obd — the OBD-II adapter (Prius investigation): state and the recent raw lines.
+// ?probe=1 runs one probe sweep (only while the car is READY).
+static esp_err_t h_obd(httpd_req_t *req) {
+  char a[8] = {0};
+  std::string note;
+  if (qarg(req, "probe", a, sizeof(a)) && a[0] == '1')
+    note = bluetti_obd_probe_request() ? "調査を始めました（1分ほどかかります）。" : "READY のときだけ調査できます。";
+  bluetti_obd_status_t st;
+  bluetti_obd_status(&st);
+  static const char *const S[] = {"探しています", "接続中", "接続済み", "休止中（駐車中）"};
+  std::string h = PAGE_HEAD;
+  h += "<h2>プリウス（OBD-II 調査版）</h2>";
+  if (!note.empty()) h += "<p><b>" + note + "</b></p>";
+  char b[200];
+  snprintf(b, sizeof(b), "<p>アダプター：%s %s<br>電圧：%s<br>車：%s<br>調査：%d 回%s</p>",
+           st.state >= 0 && st.state <= 3 ? S[st.state] : "?", st.name,
+           st.volt100 > 0 ? (std::to_string(st.volt100 / 100) + "." + (st.volt100 % 100 < 10 ? "0" : "") +
+                             std::to_string(st.volt100 % 100) + " V").c_str() : "-",
+           st.ready ? "READY" : "停止中", st.sweeps, st.sweeping ? "（実行中）" : "");
+  h += b;
+  h += "<p><a class=b href='/obd?probe=1'>もう一度調査する（READY のとき）</a></p>"
+       "<p class=s>読むだけの命令しか送りません。駐車中は電圧だけを見て、車を起こしません。"
+       "記録は SD の OBDLOG.TXT にも残ります（<a href='/sd/file?name=OBDLOG.TXT'>ダウンロード</a>）。</p>";
+  static char logbuf[12001];
+  int n = bluetti_obd_log(logbuf, sizeof(logbuf) - 1);
+  logbuf[n] = 0;
+  h += "<pre style='white-space:pre-wrap;font-size:12px'>";
+  for (int i = 0; i < n; i++) {
+    char c = logbuf[i];
+    if (c == '<') h += "&lt;";
+    else if (c == '&') h += "&amp;";
+    else h += c;
+  }
+  h += "</pre><p><a href='/obd'>更新</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
 static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t *)) {
   httpd_uri_t u = {};
   u.uri = path;
@@ -652,7 +693,7 @@ static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t 
 void bluetti_web_begin(void) {
   if (s_httpd) return;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 24;
+  cfg.max_uri_handlers = 26;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
@@ -678,6 +719,7 @@ void bluetti_web_begin(void) {
   reg("/sd", HTTP_GET, h_sd);
   reg("/sd/file", HTTP_GET, h_sdfile);
   reg("/connlog", HTTP_GET, h_connlog);
+  reg("/obd", HTTP_GET, h_obd);
   reg("/api/dump", HTTP_GET, h_dump);
   reg("/api/templog", HTTP_GET, h_templog);
 

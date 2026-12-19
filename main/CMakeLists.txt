@@ -4,6 +4,7 @@ idf_component_register(
         "bluetti_crypto.cpp"
         "bluetti_modbus.cpp"
         "bluetti_ble.cpp"
+        "bluetti_obd.cpp"
         "bluetti_relay.cpp"
         "bluetti_subfw.cpp"
         "bluetti_c6.cpp"

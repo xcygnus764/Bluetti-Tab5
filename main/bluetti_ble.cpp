@@ -34,6 +34,7 @@
 #include "host/ble_uuid.h"
 
 #include "bluetti_c6.h"
+#include "bluetti_obd.h"
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
 #include "bluetti_relay.h"
@@ -587,6 +588,7 @@ static bool route_room(int i, bool relay) {
     if (L[k].in_use) used += L[k].relay == relay;
     else if (slots[k].valid && s_route[k] == fixed && s_route[i] != fixed) used++;
   }
+  if (!relay) used += bluetti_obd_links();  // the OBD adapter (Prius page) holds one too
   return used < cap;
 }
 static bool route_allows(int i, bool relay, int64_t now) {
@@ -768,6 +770,37 @@ static void start_scan(void) {
 static void maybe_scan(void) {
   // keep scanning to refresh the nearby list and reconnect registered slots
   if (!s_scanning && !s_connecting) start_scan();
+}
+
+// ---- a link for something other than a BLUETTI (the OBD-II adapter) ----
+// Same one-connect-at-a-time rule as the stations, and only while the Tab5's
+// own radio has room left after the registered stations: BLUETTI comes first.
+bool bluetti_ble_ext_connect(const ble_addr_t *addr, ble_gap_event_fn *cb, void *arg) {
+  if (s_connecting || s_shutdown) return false;
+  int used = 0, waiting = 0;
+  for (int k = 0; k < BLUETTI_MAX_UNITS; k++) {
+    if (L[k].in_use && !L[k].relay) used++;
+    else if (!L[k].in_use && slots[k].valid && s_route[k] == BT_ROUTE_TAB5) waiting++;  // keeps its place
+  }
+  if (used + waiting + 1 > DIRECT_MAX) return false;
+  s_connecting = true;
+  s_connect_at = esp_timer_get_time();
+  s_connect_slot = -2;  // not a station: the watchdog only clears the flag
+  ble_gap_disc_cancel();
+  s_scanning = false;
+  ble_addr_t a = *addr;
+  int rc = ble_gap_connect(s_own_addr_type, &a, 8000, NULL, cb, arg);
+  if (rc != 0) {
+    s_connecting = false;
+    maybe_scan();
+    return false;
+  }
+  return true;
+}
+// The connect finished (either way), or that link went away: carry on scanning.
+void bluetti_ble_ext_done(bool connecting_done) {
+  if (connecting_done) s_connecting = false;
+  maybe_scan();
 }
 
 static bool starts_ci(const char *s, const char *p) {
@@ -2488,6 +2521,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
 
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
+  if (bluetti_obd_on_adv(&event->disc)) return 0;  // an OBD-II adapter, not a BLUETTI
   char name[32] = {0};
   int inUse = -1;
   uint16_t devId = 0;
@@ -2813,6 +2847,7 @@ void bluetti_ble_start(void) {
     ESP_LOGI(T, "%d registered slot(s) loaded", rc);
   }
 
+  bluetti_obd_start();  // OBD-II adapter (Prius page): its task and buffers, before the host runs
   esp_err_t e = nimble_port_init();
   if (e != ESP_OK) {
     ESP_LOGE(T, "nimble_port_init failed (%d) — is Hosted BT enabled and the C6 link up?", (int)e);

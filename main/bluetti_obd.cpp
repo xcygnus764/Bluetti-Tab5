@@ -1,0 +1,521 @@
+// OBD-II over a Bluetooth LE ELM327 adapter, for the Prius (ZVW30) hybrid
+// battery: investigation build. See bluetti_obd.h for the rules.
+//
+// What it does now:
+//  - finds the adapter by its advertised name (NEXAS NexLink and the usual
+//    ELM327 BLE names), opens a link when the Tab5's own radio has room,
+//    finds its serial-over-BLE characteristics (notify + write) and
+//    initialises the ELM327;
+//  - reads ATRV (the adapter's own 12 V reading, no CAN traffic) every 30 s;
+//  - while the car is READY (12 V system charging, >= 13.2 V): the first time
+//    in each drive, and on request from /obd, runs one probe sweep: standard
+//    mode 01 PIDs on 7DF, and Toyota mode 21 local ids on the hybrid ECU (7E2)
+//    and the HV battery ECU (7E3). Every answer goes, raw, to /sdcard/OBDLOG.TXT
+//    and to the /obd page, so the block voltages etc. can be located;
+//  - parked (12 V not charging) for 2 minutes: lets go of the adapter and looks
+//    again only every 5 minutes, so neither the adapter nor the car is kept awake.
+#include "bluetti_obd.h"
+
+#include <cstring>
+#include <cstdio>
+#include <cstdarg>
+#include <cctype>
+#include <ctime>
+#include <string>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#include "host/ble_hs.h"
+#include "host/ble_gap.h"
+#include "host/ble_gatt.h"
+#include "host/ble_uuid.h"
+
+static const char *T = "obd";
+
+// bluetti_ble.cpp
+bool bluetti_ble_ext_connect(const ble_addr_t *addr, ble_gap_event_fn *cb, void *arg);
+void bluetti_ble_ext_done(bool connecting_done);
+
+// ---- state ----
+enum { ST_SEARCH = 0, ST_CONNECTING = 1, ST_READY = 2, ST_REST = 3 };
+static volatile int s_state = ST_SEARCH;
+static volatile bool s_linked = false;  // GAP link up (discovery may still run)
+static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+static ble_addr_t s_addr;
+static char s_name[32] = "";
+static uint16_t s_notify_h = 0, s_write_h = 0, s_cccd_h = 0, s_notify_end = 0;
+static bool s_write_rsp = false;  // the write characteristic wants a write with response
+static bool s_notify_ind = false; // the reply characteristic only indicates
+static volatile bool s_subscribed = false;
+static int64_t s_rest_until = 0;  // ST_REST: no new link before this time
+static volatile int s_volt100 = -1;
+static volatile bool s_ready_car = false;
+static volatile int s_sweeps = 0;
+static volatile bool s_sweeping = false;
+static volatile bool s_probe_req = false;
+
+// chars found during discovery: pick the serial pair afterwards
+struct Chr {
+  uint16_t def_h, val_h;
+  uint8_t props;
+  ble_uuid_any_t uuid;
+};
+static Chr s_chrs[24];
+static int s_nchr = 0;
+
+// ---- received text (ELM327 answers end with the '>' prompt) ----
+static SemaphoreHandle_t s_rx_lock = nullptr;
+static char s_rx[1024];
+static volatile int s_rxn = 0;
+static volatile bool s_prompt = false;
+
+// ---- recent lines for /obd, and the SD log ----
+static SemaphoreHandle_t s_log_lock = nullptr;
+static char *s_log = nullptr;  // ring of text, PSRAM
+static const int LOG_MAX = 12000;
+static int s_logn = 0;
+static const char *SD_LOG = "/sdcard/OBDLOG.TXT";
+static const long SD_LOG_MAX = 512 * 1024;
+// Lines also wait here for the OBD task to append them to the SD card: many
+// come from the Bluetooth host task, which must never wait on the card.
+static char *s_pend = nullptr;
+static const int PEND_MAX = 6000;
+static int s_pendn = 0;
+
+static void obd_log(const char *fmt, ...) {
+  char line[400];
+  int64_t s = esp_timer_get_time() / 1000000;
+  int n = snprintf(line, sizeof(line), "[%5lld] ", (long long)s);
+  va_list ap;
+  va_start(ap, fmt);
+  n += vsnprintf(line + n, sizeof(line) - n, fmt, ap);
+  va_end(ap);
+  if (n > (int)sizeof(line) - 2) n = sizeof(line) - 2;
+  line[n++] = '\n';
+  line[n] = 0;
+  ESP_LOGI(T, "%s", line);
+  if (s_log && s_log_lock && xSemaphoreTake(s_log_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+    if (s_logn + n > LOG_MAX) {  // drop the oldest half
+      int cut = s_logn / 2;
+      while (cut < s_logn && s_log[cut] != '\n') cut++;
+      if (cut < s_logn) cut++;
+      memmove(s_log, s_log + cut, s_logn - cut);
+      s_logn -= cut;
+    }
+    memcpy(s_log + s_logn, line, n);
+    s_logn += n;
+    if (s_pend) {  // wall-clock stamp for the SD copy
+      time_t now = time(nullptr);
+      struct tm tmv;
+      localtime_r(&now, &tmv);
+      char ts[24];
+      int tn = (int)strftime(ts, sizeof(ts), "%m/%d %H:%M:%S ", &tmv);
+      if (s_pendn + tn + n <= PEND_MAX) {
+        memcpy(s_pend + s_pendn, ts, tn);
+        memcpy(s_pend + s_pendn + tn, line, n);
+        s_pendn += tn + n;
+      }
+    }
+    xSemaphoreGive(s_log_lock);
+  }
+}
+
+// OBD task only: append the waiting lines to the card (no card: dropped, the page keeps them)
+static void sd_flush(void) {
+  static char *buf = nullptr;  // PSRAM: the P4's internal RAM is short
+  if (!buf) buf = (char *)heap_caps_malloc(PEND_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf) return;
+  int n = 0;
+  xSemaphoreTake(s_log_lock, portMAX_DELAY);
+  if (s_pend && s_pendn) {
+    memcpy(buf, s_pend, s_pendn);
+    n = s_pendn;
+    s_pendn = 0;
+  }
+  xSemaphoreGive(s_log_lock);
+  if (!n) return;
+  FILE *f = fopen(SD_LOG, "a");
+  if (!f) return;
+  if (ftell(f) < SD_LOG_MAX) fwrite(buf, 1, n, f);
+  fclose(f);
+}
+
+// ---- adapter recognition ----
+static bool name_is_obd(const char *n) {
+  if (!n[0]) return false;
+  static const char *const K[] = {"NEXAS", "NEXLINK", "OBD", "ELM", "VLINK", "V-LINK", "VEEPEAK", "ICAR", "VGATE", "KONNWEI"};
+  char up[32];
+  int k = 0;
+  for (; n[k] && k < 31; k++) up[k] = (char)toupper((unsigned char)n[k]);
+  up[k] = 0;
+  for (const char *w : K)
+    if (strstr(up, w)) return true;
+  return false;
+}
+
+static int gap_cb(struct ble_gap_event *event, void *arg);
+
+bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
+  struct ble_hs_adv_fields f;
+  if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return false;
+  char n[32] = {0};
+  if (f.name && f.name_len > 0) memcpy(n, f.name, f.name_len < 31 ? f.name_len : 31);
+  if (!name_is_obd(n)) return false;
+  if (s_state == ST_REST && esp_timer_get_time() < s_rest_until) return true;
+  if (s_state != ST_SEARCH && s_state != ST_REST) return true;  // already ours
+  if (bluetti_ble_ext_connect(&d->addr, gap_cb, nullptr)) {
+    s_addr = d->addr;
+    snprintf(s_name, sizeof(s_name), "%s", n);
+    s_state = ST_CONNECTING;
+    obd_log("adapter %s (rssi %d): connecting", n, d->rssi);
+  }
+  return true;
+}
+
+int bluetti_obd_links(void) { return (s_state == ST_CONNECTING || s_linked) ? 1 : 0; }
+
+// ---- GATT: find the serial-over-BLE pair ----
+static bool uuid16_is(const ble_uuid_any_t &u, uint16_t v) {
+  return u.u.type == BLE_UUID_TYPE_16 && u.u16.value == v;
+}
+// Microchip BM78 (inside the NexLink) "transparent UART": 49535343-...
+static bool uuid128_head(const ble_uuid_any_t &u, uint32_t head) {
+  if (u.u.type != BLE_UUID_TYPE_128) return false;
+  const uint8_t *b = u.u128.value;  // little-endian: the first group is the last 4 bytes
+  uint32_t h = ((uint32_t)b[15] << 24) | ((uint32_t)b[14] << 16) | ((uint32_t)b[13] << 8) | b[12];
+  uint16_t h2 = ((uint16_t)b[11] << 8) | b[10];
+  return h == 0x49535343 && h2 == head;
+}
+static void pick_pair(void) {
+  int ni = -1, wi = -1;
+  // 1) known pairs
+  for (int i = 0; i < s_nchr; i++) {
+    const Chr &c = s_chrs[i];
+    if (uuid128_head(c.uuid, 0x1E4D) || uuid16_is(c.uuid, 0xFFF1) || uuid16_is(c.uuid, 0xFFE1) || uuid16_is(c.uuid, 0x2AF0))
+      if (ni < 0 && (c.props & (BLE_GATT_CHR_PROP_NOTIFY | BLE_GATT_CHR_PROP_INDICATE))) ni = i;
+    if (uuid128_head(c.uuid, 0x8841) || uuid16_is(c.uuid, 0xFFF2) || uuid16_is(c.uuid, 0xFFE1) || uuid16_is(c.uuid, 0x2AF1))
+      if (wi < 0 && (c.props & (BLE_GATT_CHR_PROP_WRITE | BLE_GATT_CHR_PROP_WRITE_NO_RSP))) wi = i;
+  }
+  // 2) otherwise: the first notify and the first write outside the standard 0x2Axx range
+  for (int i = 0; i < s_nchr && (ni < 0 || wi < 0); i++) {
+    const Chr &c = s_chrs[i];
+    bool std16 = c.uuid.u.type == BLE_UUID_TYPE_16 && (c.uuid.u16.value & 0xFF00) == 0x2A00;
+    if (std16) continue;
+    if (ni < 0 && (c.props & (BLE_GATT_CHR_PROP_NOTIFY | BLE_GATT_CHR_PROP_INDICATE))) ni = i;
+    if (wi < 0 && (c.props & (BLE_GATT_CHR_PROP_WRITE | BLE_GATT_CHR_PROP_WRITE_NO_RSP))) wi = i;
+  }
+  if (ni < 0 || wi < 0) return;
+  s_notify_h = s_chrs[ni].val_h;
+  s_notify_ind = !(s_chrs[ni].props & BLE_GATT_CHR_PROP_NOTIFY);
+  s_notify_end = 0xFFFF;
+  for (int i = 0; i < s_nchr; i++)  // descriptors run up to the next characteristic
+    if (s_chrs[i].def_h > s_chrs[ni].val_h && s_chrs[i].def_h - 1 < s_notify_end) s_notify_end = s_chrs[i].def_h - 1;
+  s_write_h = s_chrs[wi].val_h;
+  s_write_rsp = !(s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
+}
+
+static int on_subscribed(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
+  s_subscribed = err->status == 0;
+  obd_log("subscribed (status %d)", err->status);
+  return 0;
+}
+static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
+                  const struct ble_gatt_dsc *dsc, void *arg) {
+  if (err->status == 0 && dsc && !s_cccd_h && uuid16_is(dsc->uuid, 0x2902)) s_cccd_h = dsc->handle;
+  if (err->status == BLE_HS_EDONE) {
+    uint16_t h = s_cccd_h ? s_cccd_h : (uint16_t)(s_notify_h + 1);  // usual place if not listed
+    uint8_t v[2] = {(uint8_t)(s_notify_ind ? 0x02 : 0x01), 0x00};  // indications if that is all it has
+    ble_gattc_write_flat(conn, h, v, sizeof(v), on_subscribed, nullptr);
+  }
+  return 0;
+}
+static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *chr, void *arg) {
+  if (err->status == 0 && chr && s_nchr < (int)(sizeof(s_chrs) / sizeof(s_chrs[0]))) {
+    Chr &c = s_chrs[s_nchr++];
+    c.def_h = chr->def_handle;
+    c.val_h = chr->val_handle;
+    c.props = chr->properties;
+    c.uuid = chr->uuid;
+    char us[BLE_UUID_STR_LEN];
+    obd_log("  chr %s handle %u props 0x%02x", ble_uuid_to_str(&chr->uuid.u, us), chr->val_handle, chr->properties);
+  }
+  if (err->status == BLE_HS_EDONE) {
+    pick_pair();
+    if (s_notify_h && s_write_h) {
+      obd_log("serial pair: notify %u, write %u (%s)", s_notify_h, s_write_h, s_write_rsp ? "with response" : "no response");
+      ble_gattc_disc_all_dscs(conn, s_notify_h, s_notify_end, on_dsc, nullptr);
+    } else {
+      obd_log("ERROR: no notify + write pair found - not an ELM327 serial adapter?");
+      ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
+  }
+  return 0;
+}
+static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu, void *arg) {
+  obd_log("MTU %u - discovering characteristics", mtu);
+  s_nchr = 0;
+  ble_gattc_disc_all_chrs(conn, 1, 0xFFFF, on_chr, nullptr);
+  return 0;
+}
+
+static int gap_cb(struct ble_gap_event *event, void *arg) {
+  switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+      if (event->connect.status == 0) {
+        s_conn = event->connect.conn_handle;
+        s_linked = true;
+        s_notify_h = s_write_h = s_cccd_h = 0;
+        s_subscribed = false;
+        obd_log("connected - exchanging MTU");
+        ble_gattc_exchange_mtu(s_conn, on_mtu, nullptr);
+      } else {
+        obd_log("connect failed (status %d)", event->connect.status);
+        s_state = ST_SEARCH;
+      }
+      bluetti_ble_ext_done(true);
+      return 0;
+    case BLE_GAP_EVENT_DISCONNECT:
+      obd_log("disconnected (reason %d)", event->disconnect.reason);
+      s_conn = BLE_HS_CONN_HANDLE_NONE;
+      s_linked = false;
+      s_subscribed = false;
+      if (s_state != ST_REST) s_state = ST_SEARCH;
+      bluetti_ble_ext_done(false);
+      return 0;
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+      if (event->notify_rx.conn_handle != s_conn || event->notify_rx.attr_handle != s_notify_h) return 0;
+      uint8_t buf[260];
+      uint16_t len = 0;
+      if (ble_hs_mbuf_to_flat(event->notify_rx.om, buf, sizeof(buf), &len) != 0) return 0;
+      if (xSemaphoreTake(s_rx_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
+        for (int i = 0; i < len; i++) {
+          if (buf[i] == '>') s_prompt = true;
+          if (s_rxn < (int)sizeof(s_rx) - 1) s_rx[s_rxn++] = (char)buf[i];
+        }
+        xSemaphoreGive(s_rx_lock);
+      }
+      return 0;
+    }
+    default:
+      return 0;
+  }
+}
+
+// ---- commands: a fixed, read-only list ----
+// AT: only setup and the voltage reading. OBD: mode 01 (current data) and
+// Toyota 21 (read data by local id). Anything else - clearing
+// codes (04 / 14), output control (2F / 30), routines (31), writes (2E / 3B) -
+// is refused here, whoever asks.
+static bool allowed(const char *c) {
+  static const char *const AT[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATS1", "ATH0", "ATH1", "ATSP6", "ATRV", "ATI",
+                                   "ATDPN", "ATCAF1", "ATAT1", "ATST64", "ATSH7DF", "ATSH7E0", "ATSH7E2", "ATSH7E3"};
+  for (const char *a : AT)
+    if (strcmp(c, a) == 0) return true;
+  size_t n = strlen(c);
+  if (n != 4) return false;
+  for (size_t i = 0; i < n; i++)
+    if (!isxdigit((unsigned char)c[i])) return false;
+  return (c[0] == '0' && c[1] == '1') || (c[0] == '2' && c[1] == '1');
+}
+
+// Send one command, wait for the '>' prompt. The answer (prompt and echo
+// stripped) goes to out. False on timeout, refusal or a lost link.
+static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
+  out.clear();
+  if (!allowed(c)) {
+    obd_log("REFUSED (not on the read-only list): %s", c);
+    return false;
+  }
+  if (!s_linked || !s_subscribed) return false;
+  xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+  s_rxn = 0;
+  s_prompt = false;
+  xSemaphoreGive(s_rx_lock);
+  char line[24];
+  int n = snprintf(line, sizeof(line), "%s\r", c);
+  int rc = s_write_rsp ? ble_gattc_write_flat(s_conn, s_write_h, line, n, nullptr, nullptr)
+                       : ble_gattc_write_no_rsp_flat(s_conn, s_write_h, line, n);
+  if (rc != 0) {
+    obd_log("%s: write failed (%d)", c, rc);
+    return false;
+  }
+  int64_t t0 = esp_timer_get_time();
+  while (!s_prompt) {
+    if (!s_linked || esp_timer_get_time() - t0 > (int64_t)timeout_ms * 1000) {
+      obd_log("%s: no answer", c);
+      return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+  for (int i = 0; i < s_rxn; i++) {
+    char ch = s_rx[i];
+    if (ch == '>') break;
+    if (ch == '\r' || ch == '\n') {
+      if (!out.empty() && out.back() != ' ') out += " | ";
+      continue;
+    }
+    out += ch;
+  }
+  xSemaphoreGive(s_rx_lock);
+  while (!out.empty() && (out.back() == ' ' || out.back() == '|')) out.pop_back();
+  return true;
+}
+
+static bool cmd_log(const char *c, int timeout_ms = 3000) {
+  std::string a;
+  bool ok = cmd(c, a, timeout_ms);
+  if (ok) obd_log("%s -> %s", c, a.c_str());
+  return ok && a.find("ERROR") == std::string::npos;
+}
+
+static bool elm_init(void) {
+  obd_log("ELM327 init");
+  if (!cmd_log("ATZ", 5000)) return false;
+  vTaskDelay(pdMS_TO_TICKS(300));
+  cmd_log("ATE0");
+  cmd_log("ATL0");
+  cmd_log("ATS1");   // spaces between bytes: easier to read in the log
+  cmd_log("ATH1");   // show which ECU answered (7E8 / 7EA / 7EB)
+  cmd_log("ATI");
+  cmd_log("ATSP6");  // ISO 15765-4 CAN 11 bit 500 k (Prius ZVW30)
+  cmd_log("ATST64"); // answer timeout 400 ms
+  return true;
+}
+
+static void read_volts(void) {
+  std::string a;
+  if (!cmd("ATRV", a)) return;
+  float v = 0;
+  if (sscanf(a.c_str(), "%f", &v) == 1 && v > 5 && v < 20) {
+    s_volt100 = (int)(v * 100 + 0.5f);
+    bool was = s_ready_car;
+    // 30 Prius: about 12.0-12.8 V parked, 13.5-14.5 V while READY (DC-DC charging)
+    if (v >= 13.2f) s_ready_car = true;
+    else if (v < 13.0f) s_ready_car = false;
+    if (was != s_ready_car) obd_log("car %s (%.2f V)", s_ready_car ? "READY" : "off", v);
+  }
+}
+
+// One probe sweep: what answers where, written raw. READY only.
+static void sweep(void) {
+  s_sweeping = true;
+  s_sweeps++;
+  obd_log("==== probe sweep %d (%.2f V) ====", s_sweeps, s_volt100 / 100.0f);
+  // (no 0902: the VIN is not needed and should not end up in shared logs)
+  static const char *const STD[] = {"0100", "0120", "0140", "0142", "015B", "0105", "0146", "010D", "010C"};
+  cmd_log("ATSH7DF");
+  for (const char *c : STD) {
+    if (!s_ready_car || !s_linked) break;
+    cmd_log(c);
+  }
+  static const char *const ECU[] = {"ATSH7E3", "ATSH7E2"};  // HV battery ECU, hybrid ECU
+  for (const char *e : ECU) {
+    if (!s_ready_car || !s_linked) break;
+    cmd_log(e);
+    for (int lid = 0x80; lid <= 0xCF; lid++) {
+      if (lid == 0xA0) lid = 0xC0;  // 80-9F and C0-CF
+      if (!s_ready_car || !s_linked) break;
+      char c[8];
+      snprintf(c, sizeof(c), "21%02X", lid);
+      cmd_log(c);
+      sd_flush();
+      vTaskDelay(pdMS_TO_TICKS(50));  // leave the radio to the stations in between
+    }
+  }
+  cmd_log("ATSH7DF");
+  obd_log("==== sweep %d done ====", s_sweeps);
+  s_sweeping = false;
+}
+
+static void obd_task(void *) {
+  bool inited = false;
+  bool swept_this_drive = false;
+  int64_t last_volt = 0, parked_since = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    sd_flush();
+    if (s_state == ST_REST && esp_timer_get_time() >= s_rest_until) s_state = ST_SEARCH;
+    if (!s_linked || !s_subscribed) {
+      inited = false;
+      if (s_state == ST_READY) s_state = ST_SEARCH;
+      continue;
+    }
+    if (!inited) {
+      vTaskDelay(pdMS_TO_TICKS(500));
+      inited = elm_init();
+      if (!inited) {
+        obd_log("ELM327 did not answer - letting go");
+        ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+        continue;
+      }
+      s_state = ST_READY;
+      last_volt = 0;
+      parked_since = 0;
+    }
+    int64_t now = esp_timer_get_time();
+    if (now - last_volt > 30000000LL || last_volt == 0) {
+      read_volts();
+      last_volt = now;
+    }
+    if (s_ready_car) {
+      parked_since = 0;
+      if (!swept_this_drive || s_probe_req) {
+        s_probe_req = false;
+        swept_this_drive = true;
+        sweep();
+      }
+    } else {
+      swept_this_drive = false;
+      s_probe_req = false;
+      if (!parked_since) parked_since = now;
+      if (now - parked_since > 120000000LL) {  // parked 2 min: let the adapter (and car) sleep
+        obd_log("parked: letting go of the adapter, next look in 5 min");
+        s_rest_until = now + 300000000LL;
+        s_state = ST_REST;
+        ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+        inited = false;
+      }
+    }
+  }
+}
+
+void bluetti_obd_start(void) {
+  if (s_rx_lock) return;
+  s_rx_lock = xSemaphoreCreateMutex();
+  s_log_lock = xSemaphoreCreateMutex();
+  s_log = (char *)heap_caps_malloc(LOG_MAX + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_log) s_log = (char *)malloc(LOG_MAX + 1);
+  s_pend = (char *)heap_caps_malloc(PEND_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  // priority 1, like the BLUETTI polling; stack in PSRAM (internal RAM is short)
+  xTaskCreateWithCaps(obd_task, "obd", 6144, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+void bluetti_obd_status(bluetti_obd_status_t *o) {
+  o->state = s_state;
+  snprintf(o->name, sizeof(o->name), "%s", s_name);
+  o->volt100 = s_volt100;
+  o->ready = s_ready_car;
+  o->sweeps = s_sweeps;
+  o->sweeping = s_sweeping;
+}
+
+int bluetti_obd_log(char *out, int maxn) {
+  if (!s_log || maxn <= 0) return 0;
+  xSemaphoreTake(s_log_lock, portMAX_DELAY);
+  int n = s_logn < maxn ? s_logn : maxn;
+  memcpy(out, s_log + (s_logn - n), n);  // the newest part
+  xSemaphoreGive(s_log_lock);
+  return n;
+}
+
+bool bluetti_obd_probe_request(void) {
+  if (s_state != ST_READY || !s_ready_car || s_sweeping) return false;
+  s_probe_req = true;
+  return true;
+}

@@ -32,6 +32,7 @@
 #include "bluetti_backup.h"
 #include "bluetti_ota.h"
 #include "bluetti_obd.h"
+#include "bluetti_remote.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -4078,7 +4079,11 @@ static unsigned priusSig() {
   for (int i = 0; i < 4; i++) sig = sig * 31u + (unsigned)p.t10[i];
   int dw = 0;
   int ds = bluetti_obd_door_state(&dw);
-  return (sig * 31u + (unsigned)p.aux_mv) * 31u + (unsigned)(ds * 4 + dw);
+  char last[64];
+  int age = bluetti_remote_last(last, sizeof(last));
+  unsigned rs = (unsigned)bluetti_remote_pair_left() * 7u + (age >= 0 && age < 20 ? 1u + (unsigned)strlen(last) * 3u + (unsigned)last[0] : 0u) +
+                (unsigned)bluetti_remote_count() * 101u;
+  return ((sig * 31u + (unsigned)p.aux_mv) * 31u + (unsigned)(ds * 4 + dw)) * 31u + rs;
 }
 static void priusTick() {
   if (uiBusy() || lv_tick_elaps(g_priusAt) < 1000) return;
@@ -4103,7 +4108,7 @@ static void showPrius() {
     bool can = st.state == 2 || (p.valid && p.age_s >= 0 && p.age_s <= 10);
     for (int k = 0; k < 2; k++) {
       uint32_t c = !can ? C_GRAY : k == 0 ? C_AMBER : C_SKY;
-      lv_obj_t *bt = panel(scr, 520 + k * 170, 62, 156, 52, 0x0C141B, c);
+      lv_obj_t *bt = panel(scr, 500 + k * 150, 62, k == 0 ? 136 : 150, 52, 0x0C141B, c);
       lv_obj_set_style_border_width(bt, 2, 0);
       lv_obj_t *t = lbl(bt, k == 0 ? "LOCK" : "UNLOCK", c, &lv_font_montserrat_28, 0, 0);
       lv_obj_center(t);
@@ -4112,6 +4117,17 @@ static void showPrius() {
               bluetti_obd_door(lv_event_get_user_data(e) != nullptr);
               showPrius();
             }, LV_EVENT_LONG_PRESSED, k == 0 ? (void *)1 : nullptr);
+    }
+    {  // pocket remote: tap = pairing for 30 s, hold = forget all
+      int pl = bluetti_remote_pair_left();
+      uint32_t c = pl > 0 ? C_GREEN : C_DIM;
+      lv_obj_t *bt = panel(scr, 810, 62, 104, 52, 0x0C141B, c);
+      lv_obj_set_style_border_width(bt, 2, 0);
+      lv_obj_t *t = lbl(bt, "PAIR", c, &lv_font_montserrat_28, 0, 0);
+      lv_obj_center(t);
+      clk(bt, [](lv_event_t *) { bluetti_remote_pair_start(); showPrius(); }, LV_EVENT_SHORT_CLICKED, nullptr);
+      lv_obj_add_event_cb(bt, [](lv_event_t *) { bluetti_remote_forget_all(); showPrius(); }, LV_EVENT_LONG_PRESSED,
+                          nullptr);
     }
     int dw = 0;
     int ds = bluetti_obd_door_state(&dw);
@@ -4124,6 +4140,25 @@ static void showPrius() {
       m = rf;
     } else if (ds == 4) m = "no answer";
     else m = can ? "hold to send" : "adapter not ready";
+    // the pocket remote's latest news wins while it is fresh (or pairing runs)
+    char rm[96];
+    int pl = bluetti_remote_pair_left();
+    if (pl > 0) {
+      snprintf(rm, sizeof(rm), "pairing %d s: hold B on the stick", pl);
+      m = rm;
+    } else {
+      char last[64];
+      int age = bluetti_remote_last(last, sizeof(last));
+      if (age >= 0 && age < 20) {
+        // the car's answer once there is one, else what the remote asked for
+        bool door = ds >= 1 && strstr(last, "sent to the car");
+        snprintf(rm, sizeof(rm), "remote: %s", door ? m : last);
+        m = rm;
+      } else if (ds == 0) {
+        snprintf(rm, sizeof(rm), "%s  (remotes: %d)", m, bluetti_remote_count());
+        m = rm;
+      }
+    }
     lv_obj_t *ml = lbl(scr, m, ds == 2 ? C_GREEN : ds >= 3 ? C_RED : C_DIM, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -24, 100);
   }

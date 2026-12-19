@@ -66,3 +66,6 @@ bool bluetti_obd_door(bool lock);
 int bluetti_obd_door_state(int *what);
 // The car's reason code when it refused (negative response 7F 30 xx), 0 none.
 int bluetti_obd_door_nrc(void);
+
+// A line in the OBD log (for the pocket remote).
+void bluetti_obd_note(const char *fmt, ...);

@@ -1025,6 +1025,15 @@ int bluetti_obd_door_state(int *what) {
   return s_door_state;
 }
 
+void bluetti_obd_note(const char *fmt, ...) {
+  char b[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof(b), fmt, ap);
+  va_end(ap);
+  obd_log("%s", b);
+}
+
 void bluetti_obd_prius(bluetti_prius_t *o) {
   portENTER_CRITICAL(&s_pr_mux);
   *o = s_pr;

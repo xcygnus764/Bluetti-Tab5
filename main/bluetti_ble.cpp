@@ -35,6 +35,7 @@
 
 #include "bluetti_c6.h"
 #include "bluetti_obd.h"
+#include "bluetti_remote.h"
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
 #include "bluetti_relay.h"
@@ -2521,6 +2522,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
 
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
+  if (bluetti_remote_on_adv(&event->disc)) return 0;  // the pocket remote (StickS3)
   if (bluetti_obd_on_adv(&event->disc)) return 0;  // an OBD-II adapter, not a BLUETTI
   char name[32] = {0};
   int inUse = -1;
@@ -2848,6 +2850,7 @@ void bluetti_ble_start(void) {
   }
 
   bluetti_obd_start();  // OBD-II adapter (Prius page): its task and buffers, before the host runs
+  bluetti_remote_start();  // pocket remote: the paired sticks (NVS)
   esp_err_t e = nimble_port_init();
   if (e != ESP_OK) {
     ESP_LOGE(T, "nimble_port_init failed (%d) — is Hosted BT enabled and the C6 link up?", (int)e);

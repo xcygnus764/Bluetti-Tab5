@@ -58,6 +58,8 @@ static volatile bool s_ready_car = false;
 static volatile int s_sweeps = 0;
 static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
+static volatile bool s_quiet = false;  // planned reconnect: no connection chatter in the log
+static int s_refreshes = 0;
 static int s_silent = 0;  // commands in a row with no answer at all
 static volatile int s_door_req = 0;    // 1 lock, 2 unlock (from the screen)
 static volatile int s_door_state = 0;  // bluetti_obd_door_state()
@@ -182,7 +184,7 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
     s_addr = d->addr;
     snprintf(s_name, sizeof(s_name), "%s", n);
     s_state = ST_CONNECTING;
-    obd_log("adapter %s (rssi %d): connecting", n, d->rssi);
+    if (!s_quiet) obd_log("adapter %s (rssi %d): connecting", n, d->rssi);
   }
   return true;
 }
@@ -233,7 +235,9 @@ static void pick_pair(void) {
 // (1) its own characteristics (FFD2-4, FFE1 ...) are read once and logged,
 // (2) the link is encrypted (Just Works, no bonding) - some adapters only keep
 // talking to a client that paired. If the adapter refuses, it is not tried again.
-static bool s_try_enc = true;
+static bool s_try_enc = false;  // tried in v5.6: encryption works but does not stop the silence
+static volatile int64_t s_link_us = 0;   // when the serial pair was subscribed (link usable)
+static volatile bool s_fresh_link = false;  // a new link: check whether the ELM327 kept its settings
 static int on_vendor_read(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg);
 // one read at a time: the vendor characteristics (handle above 40), in order
 static void read_next_vendor(uint16_t conn, int after) {
@@ -265,9 +269,11 @@ static int on_vendor_read(uint16_t conn, const struct ble_gatt_error *err, struc
 }
 static int on_subscribed(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg) {
   s_subscribed = err->status == 0;
-  obd_log("subscribed (status %d)", err->status);
+  if (!s_quiet) obd_log("subscribed (status %d)", err->status);
   if (err->status == 0) {
-    read_next_vendor(conn, -1);
+    s_link_us = esp_timer_get_time();
+    s_fresh_link = true;
+    if (s_try_enc) read_next_vendor(conn, -1);
     if (s_try_enc) {
       int rc = ble_gap_security_initiate(conn);
       obd_log("encryption: asked (rc %d)", rc);
@@ -293,12 +299,12 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct 
     c.props = chr->properties;
     c.uuid = chr->uuid;
     char us[BLE_UUID_STR_LEN];
-    obd_log("  chr %s handle %u props 0x%02x", ble_uuid_to_str(&chr->uuid.u, us), chr->val_handle, chr->properties);
+    if (!s_quiet) obd_log("  chr %s handle %u props 0x%02x", ble_uuid_to_str(&chr->uuid.u, us), chr->val_handle, chr->properties);
   }
   if (err->status == BLE_HS_EDONE) {
     pick_pair();
     if (s_notify_h && s_write_h) {
-      obd_log("serial pair: notify %u, write %u (%s)", s_notify_h, s_write_h, s_write_rsp ? "with response" : "no response");
+      if (!s_quiet) obd_log("serial pair: notify %u, write %u (%s)", s_notify_h, s_write_h, s_write_rsp ? "with response" : "no response");
       ble_gattc_disc_all_dscs(conn, s_notify_h, s_notify_end, on_dsc, nullptr);
     } else {
       obd_log("ERROR: no notify + write pair found - not an ELM327 serial adapter?");
@@ -308,7 +314,7 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct 
   return 0;
 }
 static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu, void *arg) {
-  obd_log("MTU %u - discovering characteristics", mtu);
+  if (!s_quiet) obd_log("MTU %u - discovering characteristics", mtu);
   s_nchr = 0;
   ble_gattc_disc_all_chrs(conn, 1, 0xFFFF, on_chr, nullptr);
   return 0;
@@ -322,7 +328,7 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
         s_linked = true;
         s_notify_h = s_write_h = s_cccd_h = 0;
         s_subscribed = false;
-        obd_log("connected - exchanging MTU");
+        if (!s_quiet) obd_log("connected - exchanging MTU");
         ble_gattc_exchange_mtu(s_conn, on_mtu, nullptr);
       } else {
         obd_log("connect failed (status %d)", event->connect.status);
@@ -331,7 +337,7 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
       bluetti_ble_ext_done(true);
       return 0;
     case BLE_GAP_EVENT_DISCONNECT:
-      obd_log("disconnected (reason %d)", event->disconnect.reason);
+      if (!s_quiet) obd_log("disconnected (reason %d)", event->disconnect.reason);
       s_conn = BLE_HS_CONN_HANDLE_NONE;
       s_linked = false;
       s_subscribed = false;
@@ -361,7 +367,7 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_L2CAP_UPDATE_REQ: {
       const ble_gap_upd_params *pp = event->conn_update_req.peer_params;
       ble_gap_upd_params *sp = event->conn_update_req.self_params;
-      obd_log("adapter asks: interval %d-%d x1.25 ms, latency %d, timeout %d x10 ms", pp->itvl_min, pp->itvl_max,
+      if (!s_quiet) obd_log("adapter asks: interval %d-%d x1.25 ms, latency %d, timeout %d x10 ms", pp->itvl_min, pp->itvl_max,
               pp->latency, pp->supervision_timeout);
       if (sp) {
         sp->itvl_min = pp->itvl_min < 24 ? pp->itvl_min : 24;  // at most 30 ms
@@ -371,14 +377,14 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
         sp->supervision_timeout = 400;  // 4 s
         sp->min_ce_len = pp->min_ce_len;
         sp->max_ce_len = pp->max_ce_len;
-        obd_log("  -> using interval %d-%d, latency 0, timeout 400", sp->itvl_min, sp->itvl_max);
+        if (!s_quiet) obd_log("  -> using interval %d-%d, latency 0, timeout 400", sp->itvl_min, sp->itvl_max);
       }
       return 0;
     }
     case BLE_GAP_EVENT_CONN_UPDATE: {
       ble_gap_conn_desc d;
       if (ble_gap_conn_find(event->conn_update.conn_handle, &d) == 0)
-        obd_log("link parameters now: interval %d x1.25 ms, latency %d, timeout %d x10 ms (status %d)", d.conn_itvl,
+        if (!s_quiet) obd_log("link parameters now: interval %d x1.25 ms, latency %d, timeout %d x10 ms (status %d)", d.conn_itvl,
                 d.conn_latency, d.supervision_timeout, event->conn_update.status);
       return 0;
     }
@@ -390,7 +396,7 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_NOTIFY_TX:
       return 0;
     default:
-      obd_log("gap event %d", event->type);
+      if (!s_quiet) obd_log("gap event %d", event->type);
       return 0;
   }
 }
@@ -842,6 +848,7 @@ static void obd_task(void *) {
   bool inited = false;
   bool live = false;  // receive filter / flow control set for the live reads
   bool drive = false; // READY seen since the car was last off
+  bool planned = false;  // we dropped the link on purpose (25 s refresh)
   int64_t last_volt = 0, parked_since = 0, last_round = 0;
   pr_reset();
   for (;;) {
@@ -849,9 +856,44 @@ static void obd_task(void *) {
     sd_flush();
     if (s_state == ST_REST && esp_timer_get_time() >= s_rest_until) s_state = ST_SEARCH;
     if (!s_linked || !s_subscribed) {
-      inited = false;
-      live = false;
+      if (!planned) {
+        inited = false;
+        live = false;
+      }
       if (s_state == ST_READY) s_state = ST_SEARCH;
+      continue;
+    }
+    if (s_fresh_link) {
+      s_fresh_link = false;
+      if (planned && inited) {
+        // Planned reconnect: the ELM327 behind the radio usually keeps its
+        // settings. ATI answers without an echo if so (after a reset echo is on).
+        planned = false;
+        vTaskDelay(pdMS_TO_TICKS(300));
+        std::string a;
+        s_quiet = false;
+        if (cmd("ATI", a, 1500) && a.find("ELM327") != std::string::npos && a.find("ATI") == std::string::npos) {
+          s_state = ST_READY;
+        } else {
+          obd_log("adapter was reset - full init");
+          inited = false;
+          live = false;
+        }
+      }
+      planned = false;
+      s_quiet = false;
+    }
+    // The adapter stops answering about 30 s after every connect (encryption,
+    // link parameters and command mix ruled out). Go before that: drop the link
+    // at 25 s and come straight back.
+    if (inited && !s_sweeping && s_door_state != 1 && !s_door_req &&
+        esp_timer_get_time() - s_link_us > 25000000LL) {
+      planned = true;
+      s_quiet = true;
+      s_silent = 0;
+      if (++s_refreshes % 20 == 1) obd_log("link refresh #%d (every 25 s: the adapter goes quiet ~30 s after a connect)", s_refreshes);
+      ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+      vTaskDelay(pdMS_TO_TICKS(300));
       continue;
     }
     if (!inited) {
@@ -971,7 +1013,8 @@ int bluetti_obd_log(char *out, int maxn) {
 }
 
 bool bluetti_obd_door(bool lock) {
-  if (s_state != ST_READY || !s_linked || s_door_state == 1 || s_door_req) return false;
+  // during a 25 s link refresh the request waits a second or two for the link
+  if ((s_state != ST_READY && !s_quiet) || s_door_state == 1 || s_door_req) return false;
   s_door_state = 1;
   s_door_req = lock ? 1 : 2;
   return true;

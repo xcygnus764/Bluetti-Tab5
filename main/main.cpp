@@ -4100,7 +4100,7 @@ static void showPrius() {
   char b[96];
   // door lock / unlock: hold the button (a brush of the finger does nothing)
   {
-    bool can = st.state == 2;
+    bool can = st.state == 2 || (p.valid && p.age_s >= 0 && p.age_s <= 10);
     for (int k = 0; k < 2; k++) {
       uint32_t c = !can ? C_GRAY : k == 0 ? C_AMBER : C_SKY;
       lv_obj_t *bt = panel(scr, 520 + k * 170, 62, 156, 52, 0x0C141B, c);
@@ -4132,7 +4132,8 @@ static void showPrius() {
     const char *s = st.state >= 0 && st.state <= 3 ? S[st.state] : "?";
     bool fresh = p.valid && p.age_s >= 0 && p.age_s <= 10;
     char old[40];
-    if (st.state == 2) {
+    if (fresh) s = "READY - live";  // also across the 25 s link refresh
+    else if (st.state == 2) {
       if (!st.ready) s = "car off";
       else if (fresh) s = "READY - live";
       else if (p.valid) { snprintf(old, sizeof(old), "READY - no reply %d s", p.age_s); s = old; }

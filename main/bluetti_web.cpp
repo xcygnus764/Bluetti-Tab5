@@ -650,6 +650,8 @@ static esp_err_t h_connlog(httpd_req_t *req) {
 static esp_err_t h_obd(httpd_req_t *req) {
   char a[8] = {0};
   std::string note;
+  char lg[4] = {0};
+  bool logmode = qarg(req, "log", lg, sizeof(lg)) && lg[0] == '1';  // log page: no auto refresh
   if (qarg(req, "probe", a, sizeof(a)) && a[0] == '1')
     note = bluetti_obd_probe_request() ? "調査を始めました（1分ほどかかります）。" : "READY のときだけ調査できます。";
   bluetti_obd_status_t st;
@@ -668,7 +670,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
   bluetti_prius_t p;
   bluetti_obd_prius(&p);
   if (p.valid) {
-    h += "<meta http-equiv='refresh' content='5'>";
+    if (!logmode) h += "<meta http-equiv='refresh' content='5'>";
     int sum = 0;
     for (int i = 0; i < p.nblocks; i++) sum += p.block_mv[i];
     char t[400];
@@ -705,8 +707,13 @@ static esp_err_t h_obd(httpd_req_t *req) {
   } else {
     h += "<p>READY にすると、ハイブリッド電池の値がここに出ます。</p>";
   }
-  h += "<details><summary>調査ログ</summary>"
-       "<p><a class=b href='/obd?probe=1'>調査する（READY のとき）</a></p>"
+  if (!logmode) {
+    h += "<p><a class=b href='/obd?log=1'>調査ログを見る</a>（ログの画面は自動で更新しません）</p>"
+         "<p><a href='/'>戻る</a></p></body></html>";
+    return sendHtml(req, h);
+  }
+  h += "<h3>調査ログ</h3><p><a class=b href='/obd?log=1'>ログを更新</a> <a class=b href='/obd'>値の画面に戻る</a></p>"
+       "<p><a class=b href='/obd?log=1&probe=1'>調査する（READY のとき）</a></p>"
        "<p class=s>読むだけの命令しか送りません。駐車中は電圧だけを見て、車を起こしません。"
        "記録は SD の OBDLOG.TXT にも残ります（<a href='/sd/file?name=OBDLOG.TXT'>ダウンロード</a>）。</p>";
   static char logbuf[12001];
@@ -719,7 +726,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
     else if (c == '&') h += "&amp;";
     else h += c;
   }
-  h += "</pre></details><p><a href='/obd'>更新</a> ・ <a href='/'>戻る</a></p></body></html>";
+  h += "</pre><p><a href='/obd?log=1'>ログを更新</a> ・ <a href='/obd'>値の画面</a> ・ <a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 

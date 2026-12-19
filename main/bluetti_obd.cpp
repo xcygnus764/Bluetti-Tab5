@@ -58,6 +58,7 @@ static volatile bool s_ready_car = false;
 static volatile int s_sweeps = 0;
 static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
+static int s_silent = 0;  // commands in a row with no answer at all
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
 static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -361,10 +362,12 @@ static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
       int64_t t1 = esp_timer_get_time();
       while (s_linked && !s_prompt && esp_timer_get_time() - t1 < 1500000) vTaskDelay(pdMS_TO_TICKS(20));
       obd_log("%s: no answer%s", c, s_prompt ? " (came late, dropped)" : "");
+      if (!s_prompt) s_silent++;
       return false;
     }
     vTaskDelay(pdMS_TO_TICKS(20));
   }
+  s_silent = 0;
   xSemaphoreTake(s_rx_lock, portMAX_DELAY);
   for (int i = 0; i < s_rxn; i++) {
     char ch = s_rx[i];
@@ -458,6 +461,7 @@ static void sweep_ecu(const char *sh, const char *cra, const char *fcsh, const u
 
 static bool elm_init(void) {
   obd_log("ELM327 init");
+  s_silent = 0;
   if (!cmd_log("ATZ", 5000)) return false;
   vTaskDelay(pdMS_TO_TICKS(300));
   cmd_log("ATE0");
@@ -711,6 +715,15 @@ static void obd_task(void *) {
       parked_since = 0;
       live = false;
     }
+    if (s_silent >= 4) {  // the adapter stopped answering anything (even ATRV): start the link over
+      obd_log("adapter silent (%d commands) - reconnecting", s_silent);
+      s_silent = 0;
+      inited = false;
+      live = false;
+      ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
     int64_t now = esp_timer_get_time();
     if (now - last_volt > 30000000LL || last_volt == 0) {
       read_volts();
@@ -729,6 +742,7 @@ static void obd_task(void *) {
       }
       if (!live) {
         live = live_setup();
+        if (!live) inited = false;  // setup refused: init the ELM327 again (or reconnect)
         s_bad_logged = 0;
         s_round = 0;
         s_live_fail = 0;

@@ -4163,7 +4163,7 @@ static void showPrius() {
     lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -24, 100);
   }
   {
-    static const char *const S[] = {"searching for the adapter", "connecting", "adapter OK", "car parked - resting"};
+    static const char *const S[] = {"searching for the adapter", "connecting", "adapter OK", "adapter resting / lent to the stick"};
     const char *s = st.state >= 0 && st.state <= 3 ? S[st.state] : "?";
     bool fresh = p.valid && p.age_s >= 0 && p.age_s <= 10;
     char old[40];

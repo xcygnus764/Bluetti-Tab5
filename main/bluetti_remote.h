@@ -21,6 +21,10 @@ struct ble_gap_disc_desc;
 
 #define BLUETTI_REMOTE_LOCK 1
 #define BLUETTI_REMOTE_UNLOCK 2
+// The stick does the door itself (works with the Tab5 flat too): these only
+// tell the Tab5 to let go of the OBD adapter for 20 s.
+#define BLUETTI_REMOTE_STICK_LOCK 3
+#define BLUETTI_REMOTE_STICK_UNLOCK 4
 // 10.. reserved for the BLUETTI units (AC / DC switch) later
 
 void bluetti_remote_start(void);  // load the paired remotes (NVS)

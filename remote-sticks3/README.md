@@ -1,22 +1,30 @@
 # Display Plus pocket remote (M5Stack StickS3)
 
-Door LOCK / UNLOCK for the Prius from your pocket, through the Tab5 in the car.
+Door LOCK / UNLOCK for the Prius, from the stick itself - it works even when
+the power station and the Tab5 are flat.
 
 - Power button: wake up. **A**: LOCK. **B**: UNLOCK. **Hold B 3 s**: pair.
 - Switches itself off 8 s after the last press (250 mAh: months of standby).
-- No Wi-Fi, no connection: one signed message is sent in Bluetooth adverts for
-  2.5 s; the Tab5 picks it up. Each press uses a new number, so a recorded
-  message cannot be played back to open the car.
-- The key is made on the stick at random on first start. It is sent only when
-  you pair, close to the Tab5, while PAIR is on (30 s).
+- What a press does:
+  1. a signed "let go of the adapter" message in Bluetooth adverts (1.5 s) -
+     a Tab5 that holds the OBD adapter releases it for 20 s,
+  2. the stick connects to the OBD adapter (NEXAS NexLink) itself, sends the
+     body ECU command (750 / 40: 30 11 06 80 00 lock, 30 11 06 40 00 unlock),
+     resets the adapter (ATZ) and lets go,
+  3. the screen shows the car's answer (OK / refused / no answer).
+- The adapter's address is found by name the first time and remembered.
+- Each "let go" message uses a new number signed with a key made on the stick
+  at random, so nobody else can make the Tab5 let go. The key is sent only
+  when you pair.
 
-## Pairing
+## Pairing with the Tab5 (for the "let go" message)
 1. Tab5: hold DEVICE -> PRIUS HV screen -> tap **PAIR** (30 s countdown).
 2. Stick: hold **B** for 3 s. The Tab5 shows `remote: paired XXXXXXXX`.
 3. Hold PAIR on the Tab5 to forget all remotes.
+Without a Tab5 (or unpaired) the stick still works when the adapter is free.
 
 ## Build
 PlatformIO: `pio run -t upload` in this folder.
 
-The car part works while the Tab5 holds the OBD adapter (car READY, and for
-about 2 minutes after parking).
+Still to try: whether the body ECU takes the command with the car switched
+off and parked.

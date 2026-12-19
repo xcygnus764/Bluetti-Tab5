@@ -172,6 +172,9 @@ bool bluetti_remote_on_adv(const struct ble_gap_disc_desc *d) {
       bool lock = cmd == BLUETTI_REMOTE_LOCK;
       bool ok = bluetti_obd_door(lock);
       note("%s %s", lock ? "LOCK" : "UNLOCK", ok ? "sent to the car" : "- adapter not ready");
+    } else if (cmd == BLUETTI_REMOTE_STICK_LOCK || cmd == BLUETTI_REMOTE_STICK_UNLOCK) {
+      bluetti_obd_release(20);
+      note("stick %s: adapter handed over (20 s)", cmd == BLUETTI_REMOTE_STICK_LOCK ? "LOCK" : "UNLOCK");
     } else {
       note("command %d (not used yet)", cmd);
     }

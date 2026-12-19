@@ -67,5 +67,8 @@ int bluetti_obd_door_state(int *what);
 // The car's reason code when it refused (negative response 7F 30 xx), 0 none.
 int bluetti_obd_door_nrc(void);
 
+// Let go of the adapter and leave it alone for a while: the pocket remote
+// (StickS3) connects to it itself to lock / unlock the doors.
+void bluetti_obd_release(int seconds);
 // A line in the OBD log (for the pocket remote).
 void bluetti_obd_note(const char *fmt, ...);

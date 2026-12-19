@@ -60,6 +60,7 @@ static volatile bool s_sweeping = false;
 static volatile bool s_probe_req = false;
 static volatile bool s_quiet = false;  // planned reconnect: no connection chatter in the log
 static int s_refreshes = 0;
+static volatile bool s_released = false;  // the pocket remote took the adapter: start over afterwards
 static int s_silent = 0;  // commands in a row with no answer at all
 static volatile int s_door_req = 0;    // 1 lock, 2 unlock (from the screen)
 static volatile int s_door_state = 0;  // bluetti_obd_door_state()
@@ -323,6 +324,12 @@ static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu,
 static int gap_cb(struct ble_gap_event *event, void *arg) {
   switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
+      if (event->connect.status == 0 && s_state == ST_REST && esp_timer_get_time() < s_rest_until) {
+        // released to the pocket remote while this connect was under way
+        ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        bluetti_ble_ext_done(true);
+        return 0;
+      }
       if (event->connect.status == 0) {
         s_conn = event->connect.conn_handle;
         s_linked = true;
@@ -855,6 +862,13 @@ static void obd_task(void *) {
     vTaskDelay(pdMS_TO_TICKS(200));
     sd_flush();
     if (s_state == ST_REST && esp_timer_get_time() >= s_rest_until) s_state = ST_SEARCH;
+    if (s_released) {  // the stick used the adapter (and reset it): full start next time
+      s_released = false;
+      planned = false;
+      inited = false;
+      live = false;
+      s_quiet = false;
+    }
     if (!s_linked || !s_subscribed) {
       if (!planned) {
         inited = false;
@@ -1023,6 +1037,14 @@ int bluetti_obd_door_nrc(void) { return s_door_nrc; }
 int bluetti_obd_door_state(int *what) {
   if (what) *what = s_door_what;
   return s_door_state;
+}
+
+void bluetti_obd_release(int seconds) {
+  s_rest_until = esp_timer_get_time() + (int64_t)seconds * 1000000;
+  s_released = true;
+  s_state = ST_REST;
+  obd_log("adapter released for %d s (the pocket remote uses it)", seconds);
+  if (s_linked) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
 }
 
 void bluetti_obd_note(const char *fmt, ...) {

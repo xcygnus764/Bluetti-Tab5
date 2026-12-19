@@ -4,9 +4,12 @@
 // (press PAIR on the Tab5's PRIUS screen first). Switches itself off after a
 // few seconds, so the 250 mAh battery lasts months.
 //
-// It never connects: one signed message is sent in Bluetooth adverts for
-// 2.5 s and the Tab5 (always scanning) picks it up. Format: see
-// main/bluetti_remote.h in the Tab5 project.
+// The stick does the door itself: it connects to the OBD-II adapter (NEXAS
+// NexLink, ELM327 over BLE) and sends the body ECU command - so it works even
+// with the Tab5 and the power station flat. The adapter takes one link only:
+// first a signed message goes out in adverts for 1.5 s, telling a Tab5 that
+// holds the adapter to let go for 20 s (format: main/bluetti_remote.h in the
+// Tab5 project). No Tab5 around: the stick just goes ahead.
 //   command: FF FF 'D' 'P' 'R' 01 01 id[4] counter[4] cmd mac[8]
 //   pairing: FF FF 'D' 'P' 'R' 01 02 id[4] key[16]
 // The key is made here at random on the first start and kept in flash.
@@ -17,7 +20,9 @@
 #include "esp_random.h"
 
 static const uint32_t IDLE_OFF_MS = 8000;  // switch off after this long without a press
-static const uint32_t ADV_MS = 2500;       // how long one message is sent
+static const uint32_t ADV_MS = 1500;       // how long the "let go" message is sent
+static const uint8_t CMD_STICK_LOCK = 3;    // to the Tab5: "release the adapter, the stick locks"
+static const uint8_t CMD_STICK_UNLOCK = 4;
 
 static Preferences prefs;
 static uint8_t g_id[4], g_key[16];
@@ -56,7 +61,7 @@ static void loadKeys() {
   g_ctr = prefs.getUInt("ctr", 0);
 }
 
-static void advertise(const uint8_t *payload, size_t n) {
+static void advertise(const uint8_t *payload, size_t n, uint32_t ms = ADV_MS) {
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   NimBLEAdvertisementData d;
   d.setManufacturerData(std::string((const char *)payload, n));  // AD type FF
@@ -66,11 +71,11 @@ static void advertise(const uint8_t *payload, size_t n) {
   adv->setMinInterval(32);                           // 20 ms
   adv->setMaxInterval(48);                           // 30 ms
   adv->start();
-  delay(ADV_MS);
+  delay(ms);
   adv->stop();
 }
 
-static void sendCmd(uint8_t cmd) {
+static void sendCmd(uint8_t cmd) {  // the signed "let go" message for the Tab5
   g_ctr++;
   prefs.putUInt("ctr", g_ctr);  // stored before sending: a counter is never used twice
   uint8_t p[7 + 17];
@@ -95,7 +100,130 @@ static void sendPair() {
   memcpy(p, head, 7);
   memcpy(p + 7, g_id, 4);
   memcpy(p + 11, g_key, 16);
-  advertise(p, sizeof(p));
+  advertise(p, sizeof(p), 2500);
+}
+
+// ---- the OBD-II adapter (ELM327 over BLE) ----
+static NimBLEClient *g_cli = nullptr;
+static NimBLERemoteCharacteristic *g_wr = nullptr;
+static String g_rx;
+static volatile bool g_prompt = false;
+
+static bool nameIsObd(const std::string &n) {
+  String s = String(n.c_str());
+  s.toUpperCase();
+  const char *k[] = {"NEXAS", "NEXLINK", "OBD", "ELM", "VLINK", "V-LINK", "VEEPEAK", "VGATE", "KONNWEI", "ICAR"};
+  for (auto x : k)
+    if (s.indexOf(x) >= 0) return true;
+  return false;
+}
+
+// The adapter's address: remembered after the first time, else a short scan.
+static bool findAdapter(NimBLEAddress &out) {
+  String a = prefs.getString("obd", "");
+  if (a.length()) {
+    out = NimBLEAddress(std::string(a.c_str()), (uint8_t)prefs.getUChar("obdt", 0));
+    return true;
+  }
+  show("searching", TFT_YELLOW, "OBD adapter...");
+  NimBLEScan *sc = NimBLEDevice::getScan();
+  sc->setActiveScan(true);
+  NimBLEScanResults r = sc->start(5, false);
+  for (int i = 0; i < r.getCount(); i++) {
+    NimBLEAdvertisedDevice d = r.getDevice(i);
+    if (d.haveName() && nameIsObd(d.getName())) {
+      out = d.getAddress();
+      prefs.putString("obd", out.toString().c_str());
+      prefs.putUChar("obdt", out.getType());
+      return true;
+    }
+  }
+  return false;
+}
+
+static void onRx(NimBLERemoteCharacteristic *, uint8_t *d, size_t n, bool) {
+  for (size_t i = 0; i < n; i++) {
+    if (d[i] == '>') g_prompt = true;
+    else if (g_rx.length() < 600) g_rx += (char)d[i];
+  }
+}
+
+static bool elm(const char *c, String &ans, uint32_t ms = 2500) {
+  g_rx = "";
+  g_prompt = false;
+  String line = String(c) + "\r";
+  if (!g_wr->writeValue((const uint8_t *)line.c_str(), line.length(), !g_wr->canWriteNoResponse())) return false;
+  uint32_t t0 = millis();
+  while (!g_prompt) {
+    if (millis() - t0 > ms || !g_cli->isConnected()) return false;
+    delay(10);
+  }
+  ans = g_rx;
+  ans.replace("\r", " ");
+  ans.trim();
+  return true;
+}
+
+// Connect, send the door command, put the adapter back (ATZ) and let go.
+// Returns: 2 OK, 3 refused, 4 no answer, 5 adapter not found / not connected.
+static int obdDoor(bool lock) {
+  NimBLEAddress addr;
+  if (!findAdapter(addr)) return 5;
+  show(lock ? "LOCK ..." : "UNLOCK ...", lock ? TFT_ORANGE : TFT_SKYBLUE, "connecting to the adapter");
+  if (!g_cli) g_cli = NimBLEDevice::createClient();
+  g_cli->setConnectTimeout(3);
+  bool up = false;
+  for (int i = 0; i < 4 && !up; i++) up = g_cli->connect(addr);  // a Tab5 may still be letting go
+  if (!up) return 5;
+  g_wr = nullptr;
+  NimBLERemoteCharacteristic *nt = nullptr;
+  auto *svcs = g_cli->getServices(true);
+  for (auto *sv : *svcs) {
+    auto *chrs = sv->getCharacteristics(true);
+    for (auto *ch : *chrs) {
+      if (ch->getUUID() == NimBLEUUID((uint16_t)0xFFF1) && ch->canNotify() && !nt) nt = ch;
+      if (ch->getUUID() == NimBLEUUID((uint16_t)0xFFF2) && !g_wr) g_wr = ch;
+    }
+  }
+  if (!nt || !g_wr || !nt->subscribe(true, onRx)) {
+    g_cli->disconnect();
+    return 5;
+  }
+  String a;
+  elm("ATZ", a, 3000);
+  delay(200);
+  elm("ATE0", a);
+  elm("ATSP6", a);   // CAN 11 bit 500 k (ZVW30)
+  elm("ATH1", a);
+  elm("ATS1", a);
+  // body ECU 750, extended address 40, answers on 758 with 40
+  elm("ATSH750", a);
+  elm("ATCRA758", a);
+  elm("ATCEA40", a);
+  elm("ATCER40", a);
+  int res = 4;
+  for (int tryn = 0; tryn < 2 && res == 4; tryn++) {  // a sleeping bus may need a second go
+    if (elm(lock ? "3011068000" : "3011064000", a, 3000)) {
+      if (a.indexOf(" 70 ") >= 0 || a.endsWith(" 70") || a.indexOf(" 70 11") >= 0) res = 2;
+      else if (a.indexOf("7F") >= 0) res = 3;
+    }
+    Serial.printf("door: %s\n", a.c_str());
+  }
+  elm("ATZ", a, 3000);  // back to factory settings: the Tab5 starts it over cleanly
+  g_cli->disconnect();
+  return res;
+}
+
+static void doDoor(bool lock) {
+  sendCmd(lock ? CMD_STICK_LOCK : CMD_STICK_UNLOCK);  // a Tab5 holding the adapter lets go
+  int r = obdDoor(lock);
+  const char *w = lock ? "LOCK" : "UNLOCK";
+  char big[24], small[48];
+  if (r == 2) snprintf(big, sizeof(big), "%s OK", w);
+  else snprintf(big, sizeof(big), "%s ?", w);
+  snprintf(small, sizeof(small), "%s", r == 2 ? "the car said OK" : r == 3 ? "the car refused" :
+                                      r == 4 ? "no answer from the car" : "adapter not found");
+  show(big, r == 2 ? TFT_GREEN : TFT_RED, small);
 }
 
 void setup() {
@@ -117,9 +245,7 @@ void setup() {
 void loop() {
   M5.update();
   if (M5.BtnA.wasClicked()) {
-    show("LOCK ...", TFT_ORANGE);
-    sendCmd(1);
-    show("LOCK sent", TFT_ORANGE);
+    doDoor(true);
     g_lastPress = millis();
   }
   if (M5.BtnB.pressedFor(3000)) {
@@ -130,9 +256,7 @@ void loop() {
     M5.update();  // drop the release of this long press
     g_lastPress = millis();
   } else if (M5.BtnB.wasClicked()) {
-    show("UNLOCK ...", TFT_SKYBLUE);
-    sendCmd(2);
-    show("UNLOCK sent", TFT_SKYBLUE);
+    doDoor(false);
     g_lastPress = millis();
   }
   if (millis() - g_lastPress > IDLE_OFF_MS) {

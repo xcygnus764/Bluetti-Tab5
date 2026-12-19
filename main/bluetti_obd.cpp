@@ -70,7 +70,7 @@ static int s_nchr = 0;
 
 // ---- received text (ELM327 answers end with the '>' prompt) ----
 static SemaphoreHandle_t s_rx_lock = nullptr;
-static char s_rx[1024];
+static char s_rx[3072];  // 21D0 (block voltages) comes back in many frames
 static volatile int s_rxn = 0;
 static volatile bool s_prompt = false;
 
@@ -313,7 +313,11 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
 // is refused here, whoever asks.
 static bool allowed(const char *c) {
   static const char *const AT[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATS1", "ATH0", "ATH1", "ATSP6", "ATRV", "ATI",
-                                   "ATDPN", "ATCAF1", "ATAT1", "ATST64", "ATSH7DF", "ATSH7E0", "ATSH7E2", "ATSH7E3"};
+                                   "ATDPN", "ATCAF1", "ATAT1", "ATST64", "ATSH7DF", "ATSH7E0", "ATSH7E2", "ATSH7E3",
+                                   // receive filter and flow control: only change how the adapter
+                                   // listens and asks for the rest of a long answer
+                                   "ATCRA", "ATCRA7EA", "ATCRA7EB", "ATFCSH7E2", "ATFCSH7E3", "ATFCSD300000",
+                                   "ATFCSM0", "ATFCSM1"};
   for (const char *a : AT)
     if (strcmp(c, a) == 0) return true;
   size_t n = strlen(c);
@@ -367,11 +371,80 @@ static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
   return true;
 }
 
-static bool cmd_log(const char *c, int timeout_ms = 3000) {
+static bool cmd_log(const char *c, int timeout_ms = 3000, std::string *keep = nullptr) {
   std::string a;
   bool ok = cmd(c, a, timeout_ms);
-  if (ok) obd_log("%s -> %s", c, a.c_str());
+  if (ok) {
+    // long answers (many frames) are written in pieces, the log line has a limit
+    const size_t PIECE = 300;
+    if (a.size() <= PIECE) obd_log("%s -> %s", c, a.c_str());
+    else
+      for (size_t i = 0; i < a.size(); i += PIECE)
+        obd_log("%s %s %s", c, i ? "  ..." : "->", a.substr(i, PIECE).c_str());
+  }
+  if (keep) *keep = a;
   return ok && a.find("ERROR") == std::string::npos;
+}
+
+// "7EB 06 61 00 BE 3F A8 13" (or a multi-frame answer): the 4 bytes after
+// "61 <id>". False when the ECU did not give them.
+static bool bitmask(const std::string &a, int id, uint8_t m[4]) {
+  char key[8];
+  snprintf(key, sizeof(key), "61 %02X", id);
+  size_t p = a.find(key);
+  if (p == std::string::npos) return false;
+  p += 5;
+  for (int i = 0; i < 4; i++) {
+    while (p < a.size() && !isxdigit((unsigned char)a[p])) p++;
+    if (p + 1 >= a.size() || !isxdigit((unsigned char)a[p + 1])) return false;
+    m[i] = (uint8_t)strtol(a.substr(p, 2).c_str(), nullptr, 16);
+    p += 2;
+  }
+  return true;
+}
+
+// One Toyota ECU: mode 21 asks "which ids do you have" at 00, 20, ... E0
+// (a 32-bit list each), then every id it lists. A few known ones are always
+// asked too (30 Prius HV battery: CE SOC, CF temperatures, D0 block voltages).
+static void sweep_ecu(const char *sh, const char *cra, const char *fcsh, const uint8_t *always, int nalways) {
+  obd_log("---- %s ----", sh + 4);
+  cmd_log(sh);
+  cmd_log(cra);
+  cmd_log(fcsh);
+  cmd_log("ATFCSD300000");  // "send the rest, no wait" (30 00 00)
+  cmd_log("ATFCSM1");
+  bool want[256] = {};
+  for (int i = 0; i < nalways; i++) want[always[i]] = true;
+  int listed = 0;
+  for (int base = 0x00; base <= 0xE0; base += 0x20) {
+    if (!s_ready_car || !s_linked) break;
+    char c[8];
+    snprintf(c, sizeof(c), "21%02X", base);
+    std::string a;
+    cmd_log(c, 3000, &a);
+    uint8_t m[4];
+    if (!bitmask(a, base, m)) continue;
+    for (int b = 0; b < 32; b++)
+      if (m[b / 8] & (0x80 >> (b % 8))) {
+        int id = base + 1 + b;
+        if (id <= 0xFF && (id & 0x1F)) { want[id] = true; listed++; }
+      }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  obd_log("%s lists %d ids", sh + 4, listed);
+  int asked = 0;
+  for (int id = 1; id <= 0xFF && asked < 64; id++) {
+    if (!want[id] || !(id & 0x1F)) continue;
+    if (!s_ready_car || !s_linked) break;
+    char c[8];
+    snprintf(c, sizeof(c), "21%02X", id);
+    cmd_log(c, 4000);
+    asked++;
+    sd_flush();
+    vTaskDelay(pdMS_TO_TICKS(50));  // leave the radio to the stations in between
+  }
+  cmd_log("ATFCSM0");
+  cmd_log("ATCRA");
 }
 
 static bool elm_init(void) {
@@ -409,7 +482,7 @@ static void read_volts(void) {
 static void sweep(void) {
   s_sweeping = true;
   s_sweeps = s_sweeps + 1;
-  obd_log("==== probe sweep %d (%.2f V) ====", s_sweeps, s_volt100 / 100.0f);
+  obd_log("==== probe v3 sweep %d (%.2f V) ====", s_sweeps, s_volt100 / 100.0f);
   // (no 0902: the VIN is not needed and should not end up in shared logs)
   static const char *const STD[] = {"0100", "0120", "0140", "0142", "015B", "0105", "0146", "010D", "010C"};
   cmd_log("ATSH7DF");
@@ -417,19 +490,13 @@ static void sweep(void) {
     if (!s_ready_car || !s_linked) break;
     cmd_log(c);
   }
-  static const char *const ECU[] = {"ATSH7E3", "ATSH7E2"};  // HV battery ECU, hybrid ECU
-  for (const char *e : ECU) {
-    if (!s_ready_car || !s_linked) break;
-    cmd_log(e);
-    for (int lid = 0x80; lid <= 0xCF; lid++) {
-      if (lid == 0xA0) lid = 0xC0;  // 80-9F and C0-CF
-      if (!s_ready_car || !s_linked) break;
-      char c[8];
-      snprintf(c, sizeof(c), "21%02X", lid);
-      cmd_log(c);
-      sd_flush();
-      vTaskDelay(pdMS_TO_TICKS(50));  // leave the radio to the stations in between
-    }
+  if (s_ready_car && s_linked) {
+    static const uint8_t BATT[] = {0x01, 0xCE, 0xCF, 0xD0, 0xD1, 0xD2, 0xD3};
+    sweep_ecu("ATSH7E3", "ATCRA7EB", "ATFCSH7E3", BATT, sizeof(BATT));  // HV battery ECU
+  }
+  if (s_ready_car && s_linked) {
+    static const uint8_t HV[] = {0x01, 0x81, 0x8B, 0xC3, 0xC4};
+    sweep_ecu("ATSH7E2", "ATCRA7EA", "ATFCSH7E2", HV, sizeof(HV));  // hybrid ECU
   }
   cmd_log("ATSH7DF");
   obd_log("==== sweep %d done ====", s_sweeps);

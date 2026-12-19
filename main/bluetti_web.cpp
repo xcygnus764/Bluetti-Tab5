@@ -474,7 +474,7 @@ static esp_err_t h_sd(httpd_req_t *req) {
   h += "<h2>SD / ログ</h2>";
   h += "<p><b><a href='/connlog'>接続ログ (BLE connection log)</a></b> — "
        "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
-  h += "<p><b><a href='/obd'>プリウス（OBD-II 調査版）</a></b> — OBD アダプターの状態と、読み取った生の値。</p>";
+  h += "<p><b><a href='/obd'>プリウス（OBD-II 調査版 v3）</a></b> — OBD アダプターの状態と、読み取った生の値。</p>";
   DIR *d = opendir("/sdcard");
   if (!d) {
     h += "<p>SD カードがありません。</p>";
@@ -656,7 +656,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
   bluetti_obd_status(&st);
   static const char *const S[] = {"探しています", "接続中", "接続済み", "休止中（駐車中）"};
   std::string h = PAGE_HEAD;
-  h += "<h2>プリウス（OBD-II 調査版）</h2>";
+  h += "<h2>プリウス（OBD-II 調査版 v3）</h2>";
   if (!note.empty()) h += "<p><b>" + note + "</b></p>";
   char b[200];
   snprintf(b, sizeof(b), "<p>アダプター：%s %s<br>電圧：%s<br>車：%s<br>調査：%d 回%s</p>",

@@ -370,9 +370,9 @@ static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
   while (!s_prompt) {
     if (!s_linked || esp_timer_get_time() - t0 > (int64_t)timeout_ms * 1000) {
       // A late answer would land in the next command's buffer and every read
-      // after it would be one behind. Give it 1.5 s more to finish, then drop it.
+      // after it would be one behind. Give it 0.8 s more to finish, then drop it.
       int64_t t1 = esp_timer_get_time();
-      while (s_linked && !s_prompt && esp_timer_get_time() - t1 < 1500000) vTaskDelay(pdMS_TO_TICKS(20));
+      while (s_linked && !s_prompt && esp_timer_get_time() - t1 < 800000) vTaskDelay(pdMS_TO_TICKS(20));
       obd_log("%s: no answer%s", c, s_prompt ? " (came late, dropped)" : "");
       if (!s_prompt) s_silent++;
       return false;
@@ -490,7 +490,7 @@ static void read_volts(void) {
   std::string a;
   // An idle ELM327 may doze off (NexLink: "auto-sleep"): the first character
   // only wakes it and is lost. No answer: ask once more.
-  if (!cmd("ATRV", a) && !cmd("ATRV", a)) return;
+  if (!cmd("ATRV", a, 1500) && !cmd("ATRV", a, 1500)) return;
   float v = 0;
   if (sscanf(a.c_str(), "%f", &v) == 1 && v > 5 && v < 20) {
     s_volt100 = (int)(v * 100 + 0.5f);
@@ -606,7 +606,7 @@ static int s_bad_logged = 0;  // raw failures written to the log since the last 
 static bool ask(const char *c, int svc, int pid, uint8_t *out, int maxn, int *got) {
   std::string a;
   *got = 0;
-  if (!cmd(c, a, 2500)) return false;
+  if (!cmd(c, a, 1200)) return false;  // normal answers take 0.1-0.4 s
   *got = payload(a, svc, pid, out, maxn);
   if (*got <= 0 && s_bad_logged < 8) {
     s_bad_logged++;
@@ -755,7 +755,7 @@ static void obd_task(void *) {
       parked_since = 0;
       live = false;
     }
-    if (s_silent >= 4) {  // the adapter stopped answering anything (even ATRV): start the link over
+    if (s_silent >= 3) {  // the adapter stopped answering anything (even ATRV): start the link over
       obd_log("adapter silent (%d commands) - reconnecting", s_silent);
       s_silent = 0;
       inited = false;

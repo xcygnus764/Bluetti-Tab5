@@ -390,10 +390,13 @@ static bool elm_init(void) {
 
 static void read_volts(void) {
   std::string a;
-  if (!cmd("ATRV", a)) return;
+  // An idle ELM327 may doze off (NexLink: "auto-sleep"): the first character
+  // only wakes it and is lost. No answer: ask once more.
+  if (!cmd("ATRV", a) && !cmd("ATRV", a)) return;
   float v = 0;
   if (sscanf(a.c_str(), "%f", &v) == 1 && v > 5 && v < 20) {
     s_volt100 = (int)(v * 100 + 0.5f);
+    obd_log("12 V: %.2f V", v);
     bool was = s_ready_car;
     // 30 Prius: about 12.0-12.8 V parked, 13.5-14.5 V while READY (DC-DC charging)
     if (v >= 13.2f) s_ready_car = true;

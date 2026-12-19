@@ -335,7 +335,9 @@ static bool allowed(const char *c) {
                                    // receive filter and flow control: only change how the adapter
                                    // listens and asks for the rest of a long answer
                                    "ATCRA", "ATCRA7EA", "ATCRA7EB", "ATFCSH7E2", "ATFCSH7E3", "ATFCSD300000",
-                                   "ATFCSM0", "ATFCSM1"};
+                                   "ATFCSM0", "ATFCSM1",
+                                   // body ECU (750, extended address 40, answers on 758): reads only
+                                   "ATSH750", "ATCRA758", "ATCEA40", "ATCEA", "ATCERF1", "ATCER40"};
   for (const char *a : AT)
     if (strcmp(c, a) == 0) return true;
   size_t n = strlen(c);
@@ -522,6 +524,25 @@ static void sweep(void) {
   if (s_ready_car && s_linked) {
     static const uint8_t HV[] = {0x01, 0x81, 0x8B, 0xC3, 0xC4};
     sweep_ecu("ATSH7E2", "ATCRA7EA", "ATFCSH7E2", HV, sizeof(HV));  // hybrid ECU
+  }
+  if (s_ready_car && s_linked) {
+    // Body ECU (doors): does it answer at all, and in which form? Mode 21
+    // reads only: 00 = list of ids. Three ways of handling the extended
+    // address in the answer.
+    obd_log("---- body ECU 750 / 40 ----");
+    cmd_log("ATFCSM0");
+    cmd_log("ATSH750");
+    cmd_log("ATCEA40");
+    cmd_log("ATCRA758");
+    cmd_log("2100");
+    cmd_log("2101");
+    cmd_log("ATCERF1");
+    cmd_log("2100");
+    cmd_log("ATCER40");
+    cmd_log("2100");
+    cmd_log("ATCRA");
+    cmd_log("2100");
+    cmd_log("ATCEA");
   }
   cmd_log("ATSH7DF");
   obd_log("==== sweep %d done ====", s_sweeps);

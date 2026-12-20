@@ -1704,6 +1704,7 @@ static void showDashboard() {
   int capc = effCap(cur, Lc.model);  // main + expansion battery
   TimeEst te = timeEstimate(cur, Lc, capc);
   char lf[40];
+  const char *lword = nullptr;  // LEFT / FULL, drawn smaller in front of the time
   uint32_t tcol = 0xEAFFF8;
   if (!te.ok) {
     snprintf(lf, sizeof(lf), "---");
@@ -1714,11 +1715,19 @@ static void showDashboard() {
     char hb[16];
     hmText(te.hours, hb, sizeof(hb));
     // "~" marks our own estimate (no station figure); FULL when charging, else LEFT
-    snprintf(lf, sizeof(lf), "%s%s %s", te.station ? "" : "~", te.charging ? "FULL" : "LEFT", hb);
+    snprintf(lf, sizeof(lf), "%s%s", te.station ? "" : "~", hb);
+    lword = te.charging ? "FULL" : "LEFT";
     tcol = te.charging ? C_GREEN : 0xEAFFF8;
   }
   lv_obj_t *lft = lbl(scr, lf, tcol, &lv_font_montserrat_48, 0, 0);
   lv_obj_align(lft, LV_ALIGN_TOP_RIGHT, -24, hy);
+  if (lword) {  // the word in the 28 pt font, on the same baseline, left of the time
+    lv_obj_update_layout(lft);
+    lv_obj_t *lw = lbl(scr, lword, tcol, &lv_font_montserrat_28, 0, 0);
+    lv_obj_update_layout(lw);
+    lv_obj_set_pos(lw, lv_obj_get_x(lft) - lv_obj_get_width(lw) - 12, hy + 14);
+    lft = lw;  // the left end of the whole figure, for the overlap check below
+  }
   // long model names: the state ran into LEFT / FULL. Then the model goes to
   // 28 pt (same baseline) and the percent and state move left with it.
   lv_obj_update_layout(scr);

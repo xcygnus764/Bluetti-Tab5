@@ -1,4 +1,4 @@
-// Writing a ZIP (stored, no compression) to any sink, a piece at a time, and
+// Writing a ZIP (deflate, with the ROM's miniz) to any sink, a piece at a time, and
 // the list of log files a tester would send. Used by the web page /logs.zip
 // and by sending the logs to Discord.
 #pragma once
@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "esp_rom_crc.h"
+#include "miniz.h"  // ROM deflate (tdefl), no flash code
 #include "esp_heap_caps.h"
 #include "bluetti_ble.h"
 
@@ -21,8 +22,19 @@ struct ZipW {
   void *ctx = nullptr;
   uint32_t off = 0;
   bool ok = true;
-  struct Ent { std::string name; uint32_t crc, size, off; uint16_t tm, dt; };
+  struct Ent { std::string name; uint32_t crc, size, csize, off; uint16_t tm, dt, meth; };
   std::vector<Ent> ents;
+  // Deflate state (~100 KB) in PSRAM; if it can't be had, entries are stored.
+  tdefl_compressor *dz = nullptr;
+  bool deflate = false;
+  uint32_t csz = 0;
+  static mz_bool zput(const void *p, int n, void *u) {
+    ZipW *z = (ZipW *)u;
+    z->put(p, n);
+    z->csz += n;
+    return z->ok;
+  }
+  ~ZipW() { if (dz) heap_caps_free(dz); }
   void put(const void *p, size_t n) {
     if (ok && n && !sink(ctx, p, n)) ok = false;
     off += n;
@@ -36,11 +48,16 @@ struct ZipW {
     *dt = ((x.tm_year - 80) << 9) | ((x.tm_mon + 1) << 5) | x.tm_mday;
   }
   void begin(const std::string &name, time_t mt) {
-    Ent e{name, 0, 0, off, 0, 0};
+    Ent e{name, 0, 0, 0, off, 0, 0, 0};
     dos(mt, &e.tm, &e.dt);
+    if (!dz) dz = (tdefl_compressor *)heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    deflate = dz && tdefl_init(dz, zput, this, 32 | TDEFL_GREEDY_PARSING_FLAG) == TDEFL_STATUS_OKAY;
+    csz = 0;
     uint8_t h[30] = {0x50, 0x4b, 0x03, 0x04};
     u16(h + 4, 20);
     u16(h + 6, 0x0008);  // sizes and CRC follow the data
+    e.meth = deflate ? 8 : 0;
+    u16(h + 8, e.meth);
     u16(h + 10, e.tm);
     u16(h + 12, e.dt);
     u16(h + 26, (uint16_t)name.size());
@@ -52,13 +69,16 @@ struct ZipW {
     Ent &e = ents.back();
     e.crc = esp_rom_crc32_le(e.crc, (const uint8_t *)p, n);
     e.size += n;
-    put(p, n);
+    if (!deflate) { put(p, n); csz += n; return; }
+    if (ok && tdefl_compress_buffer(dz, p, n, TDEFL_NO_FLUSH) < 0) ok = false;
   }
   void end() {
     Ent &e = ents.back();
+    if (deflate && ok && tdefl_compress_buffer(dz, nullptr, 0, TDEFL_FINISH) != TDEFL_STATUS_DONE) ok = false;
+    e.csize = csz;
     uint8_t d[16] = {0x50, 0x4b, 0x07, 0x08};
     u32(d + 4, e.crc);
-    u32(d + 8, e.size);
+    u32(d + 8, e.csize);
     u32(d + 12, e.size);
     put(d, 16);
   }
@@ -69,10 +89,11 @@ struct ZipW {
       u16(c + 4, 20);
       u16(c + 6, 20);
       u16(c + 8, 0x0008);
+      u16(c + 10, e.meth);
       u16(c + 12, e.tm);
       u16(c + 14, e.dt);
       u32(c + 16, e.crc);
-      u32(c + 20, e.size);
+      u32(c + 20, e.csize);
       u32(c + 24, e.size);
       u16(c + 28, (uint16_t)e.name.size());
       u32(c + 42, e.off);
@@ -131,7 +152,8 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
                L.connected ? "connected   " : "not connected", L.soc, L.model[0] ? L.model : "-");
       t += line;
     }
-    t += "\nNEARBY (name, address, signal, registered, in use elsewhere, heard by)\n";
+    t += "\nNEARBY (advertised name, address, signal, which unit, in use by another device, heard now by, last heard)\n";
+    t += "  A unit that is connected to this Tab5 stops advertising, so it shows as not heard now.\n";
     int n = bluetti_ble_nearby_count();
     for (int i = 0; i < n; i++) {
       char mac[24] = "", nm[40] = "";
@@ -139,10 +161,18 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
       bool reg = false;
       if (!bluetti_ble_nearby_get(i, mac, sizeof(mac), nm, sizeof(nm), &rssi, &reg, &inUse)) continue;
       int via = bluetti_ble_nearby_via(i);
-      char line[160];
-      snprintf(line, sizeof(line), "  %-20s %s  %4d dBm  %s  %s  %s%s\n", nm[0] ? nm : "?", mac, rssi,
-               reg ? "registered" : "-         ", inUse == 1 ? "BUSY" : inUse == 0 ? "free" : "?   ",
-               (via & 1) ? "Tab5 " : "", (via & 2) ? "CoreS3" : "");
+      int sl = bluetti_ble_nearby_slot(i), age = bluetti_ble_nearby_age_s(i);
+      char who[40] = "not registered", heard[24], ago[16] = "?";
+      if (reg && sl >= 0) {
+        char un[24] = "";
+        bluetti_ble_slot_name(sl, un, sizeof(un));
+        snprintf(who, sizeof(who), "unit %d %s", sl + 1, un);
+      }
+      snprintf(heard, sizeof(heard), "%s%s%s", (via & 1) ? "Tab5 " : "", (via & 2) ? "CoreS3" : "", via ? "" : "-");
+      if (age >= 0) snprintf(ago, sizeof(ago), "%ds ago", age);
+      char line[200];
+      snprintf(line, sizeof(line), "  %-18s %s  %4d dBm  %-20s  %-7s  %-12s  %s\n", nm[0] ? nm : "?", mac, rssi, who,
+               inUse == 1 ? "in use" : inUse == 0 ? "free" : "unknown", heard, ago);
       t += line;
     }
     if (!n) t += "  (none heard)\n";

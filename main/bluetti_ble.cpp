@@ -2737,6 +2737,25 @@ bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, i
   xSemaphoreGive(s_reg_lock);
   return true;
 }
+int bluetti_ble_nearby_slot(int i) {  // which registered unit this is (-1: none)
+  if (!s_reg_lock) return -1;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  int r = (i >= 0 && i < nearby_n) ? slot_of(nearby[i].mac) : -1;
+  xSemaphoreGive(s_reg_lock);
+  return r;
+}
+int bluetti_ble_nearby_age_s(int i) {  // seconds since its last advert (-1: unknown)
+  if (!s_reg_lock) return -1;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  int r = -1;
+  if (i >= 0 && i < nearby_n) {
+    int64_t last = nearby[i].seen;
+    for (int k = 0; k < 2; k++) if (nearby[i].seenBy[k] > last) last = nearby[i].seenBy[k];
+    if (last) r = (int)((esp_timer_get_time() - last) / 1000000);
+  }
+  xSemaphoreGive(s_reg_lock);
+  return r;
+}
 int bluetti_ble_register_nearby(int i) {
   if (!s_reg_lock) return -1;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);

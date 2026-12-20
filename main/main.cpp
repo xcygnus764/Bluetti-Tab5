@@ -6633,6 +6633,10 @@ static void uiMain(void *) {
 // Run everything in a task of our own, with its stack in the fast RAM (the only
 // internal RAM with DMA). The main task ends; its stack becomes free memory.
 extern "C" void app_main(void) {
+  // The system clock runs in UTC (SNTP); the RTC and the screen are Japan time.
+  // With the zone set, every file and ZIP stamp uses the same Japan time.
+  setenv("TZ", "JST-9", 1);
+  tzset();
   en = (UEnergy *)heap_caps_calloc(BLUETTI_MAX_UNITS, sizeof(UEnergy), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!en) en = (UEnergy *)calloc(BLUETTI_MAX_UNITS, sizeof(UEnergy));
   int sp = 0;

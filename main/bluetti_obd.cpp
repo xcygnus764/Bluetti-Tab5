@@ -116,6 +116,7 @@ static const int LOG_MAX = 12000;
 static int s_logn = 0;
 static const char *SD_LOG = "/sdcard/OBDLOG.TXT";
 static const long SD_LOG_MAX = 512 * 1024;
+static const char *SD_LOG_OLD = "/sdcard/OBDLOG1.TXT";  // the previous full log
 // Lines also wait here for the OBD task to append them to the SD card: many
 // come from the Bluetooth host task, which must never wait on the card.
 static char *s_pend = nullptr;
@@ -176,7 +177,14 @@ static void sd_flush(void) {
   if (!n) return;
   FILE *f = fopen(SD_LOG, "a");
   if (!f) return;
-  if (ftell(f) < SD_LOG_MAX) fwrite(buf, 1, n, f);
+  if (ftell(f) >= SD_LOG_MAX) {  // full: keep it as OBDLOG1.TXT (one older file) and start a new one
+    fclose(f);
+    remove(SD_LOG_OLD);
+    rename(SD_LOG, SD_LOG_OLD);
+    f = fopen(SD_LOG, "a");
+    if (!f) return;
+  }
+  fwrite(buf, 1, n, f);
   fclose(f);
 }
 

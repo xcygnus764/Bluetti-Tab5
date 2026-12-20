@@ -496,7 +496,7 @@ static esp_err_t h_sd(httpd_req_t *req) {
                     strcasecmp(e->d_name + L - 4, ".txt") == 0;           // frame-logger diagnostic
       bool isShot = strncasecmp(e->d_name, "scr", 3) == 0 && L >= 5 &&
                     strcasecmp(e->d_name + L - 4, ".bmp") == 0;           // screenshot (status bar hold)
-      if (strcasecmp(e->d_name, "obdlog.txt") == 0) isDump = true;         // Prius / OBD-II log
+      if (strcasecmp(e->d_name, "obdlog.txt") == 0 || strcasecmp(e->d_name, "obdlog1.txt") == 0) isDump = true;  // Prius / OBD-II log
       bool isDay = isCsv && L == 12 && isdigit((unsigned char)e->d_name[0]);  // YYYYMMDD.CSV
       int kind = isDay ? 0 : isCsv ? 1 : isShot ? 2 : isBoot ? 3 : isDump ? 4 : isFlog ? 5 : -1;
       if (kind < 0) continue;
@@ -602,7 +602,7 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   bool dump = strncasecmp(name, "regdump", 7) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
   bool flog = strncasecmp(name, "flog", 4) == 0 && L >= 5 && strcasecmp(name + L - 4, ".txt") == 0;
   bool shot = strncasecmp(name, "scr", 3) == 0 && L >= 5 && strcasecmp(name + L - 4, ".bmp") == 0;
-  if (strcasecmp(name, "obdlog.txt") == 0) dump = true;  // Prius / OBD-II log: plain text
+  if (strcasecmp(name, "obdlog.txt") == 0 || strcasecmp(name, "obdlog1.txt") == 0) dump = true;  // Prius / OBD-II log: plain text
   if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump && !flog && !shot))
     return sendText(req, "bad name");
   char full[300];
@@ -724,7 +724,8 @@ static esp_err_t h_obd(httpd_req_t *req) {
   h += "<h3>調査ログ</h3><p><a class=b href='/obd?log=1'>ログを更新</a> <a class=b href='/obd'>値の画面に戻る</a></p>"
        "<p><a class=b href='/obd?log=1&probe=1'>調査する（READY のとき）</a></p>"
        "<p class=s>読むだけの命令しか送りません。駐車中は電圧だけを見て、車を起こしません。"
-       "記録は SD の OBDLOG.TXT にも残ります（<a href='/sd/file?name=OBDLOG.TXT'>ダウンロード</a>）。</p>";
+       "記録は SD の OBDLOG.TXT にも残ります（<a href='/sd/file?name=OBDLOG.TXT'>ダウンロード</a>）。"
+       "512KB になると、それまでの分を OBDLOG1.TXT（<a href='/sd/file?name=OBDLOG1.TXT'>ダウンロード</a>）に移して新しく始めます。</p>";
   static char logbuf[12001];
   int n = bluetti_obd_log(logbuf, sizeof(logbuf) - 1);
   logbuf[n] = 0;

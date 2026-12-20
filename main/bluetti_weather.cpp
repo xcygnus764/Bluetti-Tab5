@@ -15,7 +15,6 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
-#include "bluetti_obd.h"
 #include "bluetti_wifi.h"
 
 static const char *T = "weather";
@@ -244,7 +243,7 @@ static void task(void *) {
       else s_lk_state = 3;
       continue;
     }
-    if (!bluetti_obd_enabled() || !s_has_home) continue;
+    if (!s_has_home) continue;  // nothing set: no requests at all
     if (bluetti_wifi_state() != BW_CONNECTED) continue;
     if (s_ssid[0] && strcmp(bluetti_wifi_ssid(), s_ssid) != 0) continue;  // not at home
     int64_t now = esp_timer_get_time();

@@ -345,7 +345,7 @@ static esp_err_t h_root(httpd_req_t *req) {
        std::to_string(bluetti_light_get_freq()) + "' style='width:7em'> "
        "<button class=b type='submit'>設定</button></form>";
   h += "<p><a href='/'>更新</a> ・ <a href='/stats'>統計</a> ・ <a href='/settings'>設定</a> ・ "
-       "<a href='/sd'>SD/ログ</a> ・ <a href='/shortcuts'>Siri ショートカット</a></p>"
+       "<a href='/sd'>SD/ログ</a> ・ <a href='/shortcuts'>Siri ショートカット</a> ・ <a href='/weather'>外気温</a></p>"
        "<script>fetch('/api/time?epoch='+Math.floor(Date.now()/1000))</script></body></html>";
   return sendHtml(req, h);
 }
@@ -717,7 +717,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
   }
   if (!logmode) {
     h += "<p><a class=b href='/obd?log=1'>調査ログを見る</a>（ログの画面は自動で更新しません）</p>"
-         "<p><a class=b href='/obdhome'>家の場所（駐車中の外気温）</a></p>"
+         "<p><a class=b href='/weather'>外気温（駐車中は天気予報から）</a></p>"
          "<p><a href='/'>戻る</a></p></body></html>";
     return sendHtml(req, h);
   }
@@ -739,14 +739,12 @@ static esp_err_t h_obd(httpd_req_t *req) {
   return sendHtml(req, h);
 }
 
-// /obdhome — the home spot for the outside temperature while the car is off
-// (weather from Open-Meteo, fetched on the home Wi-Fi). Set by a 7-digit postal
-// code (no hyphen) or by tapping a map. ?zip=1000001  ?lat=35.68&lon=139.76  ?clear=1
-static esp_err_t h_obdhome(httpd_req_t *req) {
-  if (!bluetti_obd_enabled()) {
-    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
-    return ESP_OK;
-  }
+// /weather — the outside temperature from the weather forecast (Open-Meteo) at
+// a "home" spot, shown in the status bar. For everyone (no sensor needed); in
+// the hidden PRIUS mode it stands in for the car's sensor while the car is off.
+// Set by a 7-digit postal code (no hyphen) or by tapping a map.
+// ?zip=1000001  ?lat=35.68&lon=139.76  ?clear=1
+static esp_err_t h_weather(httpd_req_t *req) {
   char a[24] = {0}, b[24] = {0};
   std::string note;
   bool wait = false;
@@ -773,7 +771,7 @@ static esp_err_t h_obdhome(httpd_req_t *req) {
     int st = bluetti_weather_lookup_state(place, sizeof(place));
     if (st == 1) {
       std::string h = PAGE_HEAD;
-      h += "<meta http-equiv='refresh' content='2;url=/obdhome?wait=1'><h2>家の場所</h2><p>郵便番号を調べています…</p></body></html>";
+      h += "<meta http-equiv='refresh' content='2;url=/weather?wait=1'><h2>外気温</h2><p>郵便番号を調べています…</p></body></html>";
       return sendHtml(req, h);
     }
     note = st == 2 ? std::string("「") + place + "」を家にしました。" : "郵便番号が見つからないか、インターネットにつながりませんでした。";
@@ -785,7 +783,7 @@ static esp_err_t h_obdhome(httpd_req_t *req) {
   std::string h = PAGE_HEAD;
   h += "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>"
        "<script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script>";
-  h += "<h2>家の場所（駐車中の外気温）</h2>";
+  h += "<h2>外気温（天気予報から）</h2>";
   if (!note.empty()) h += "<p><b>" + note + "</b></p>";
   char t[512];
   if (has) {
@@ -794,15 +792,16 @@ static esp_err_t h_obdhome(httpd_req_t *req) {
              ss[0] ? ss : "（どの Wi-Fi でも）");
     h += t;
     if (wx) {
-      snprintf(t, sizeof(t), "<p>天気の外気温：<b>%.1f ℃</b>（%d 分前）</p>", t10 / 10.0, age / 60);
+      snprintf(t, sizeof(t), "<p>外気温：<b>%.1f ℃</b>（%d 分前）</p>", t10 / 10.0, age / 60);
       h += t;
     } else {
-      h += "<p>天気の外気温：まだ取れていません（家の Wi-Fi につながっているときに 15 分ごとに取ります）。</p>";
+      h += "<p>外気温：まだ取れていません（家の Wi-Fi につながっているときに 15 分ごとに取ります）。</p>";
     }
   } else {
-    h += "<p>まだ登録されていません。</p>";
+    h += "<p>家の場所を登録すると、その場所の気温を天気予報から取って、画面上のバーに表示します"
+         "（日付の場所に「OUT 12C」のように出ます）。センサーは要りません。</p>";
   }
-  h += "<h3>郵便番号で登録</h3><form action='/obdhome'><input name='zip' inputmode='numeric' maxlength='8' "
+  h += "<h3>郵便番号で登録</h3><form action='/weather'><input name='zip' inputmode='numeric' maxlength='8' "
        "placeholder='1000001' style='font-size:20px;width:9em'> <button class=b>登録</button></form>"
        "<p class=s>ハイフンなしの7けた。家の Wi-Fi につながっている Tab5 で登録してください（そのときの Wi-Fi を「家」とします）。</p>"
        "<h3>地図で登録</h3><div id=m style='height:320px'></div>"
@@ -813,14 +812,15 @@ static esp_err_t h_obdhome(httpd_req_t *req) {
            "attribution:'&copy; OpenStreetMap'}).addTo(m);%s"
            "m.on('click',function(e){var p=e.latlng;if(k)k.setLatLng(p);else k=L.marker(p).addTo(m);"
            "var g=document.getElementById('go');g.style.display='inline-block';"
-           "g.href='/obdhome?lat='+p.lat.toFixed(5)+'&lon='+p.lng.toFixed(5);});</script>",
+           "g.href='/weather?lat='+p.lat.toFixed(5)+'&lon='+p.lng.toFixed(5);});</script>",
            has ? std::to_string(la / 100000.0).c_str() : "36.2", has ? std::to_string(lo / 100000.0).c_str() : "138.2",
            has ? 13 : 5, has ? "k=L.marker(c).addTo(m);" : "");
   h += t;
   h += "<p class=s>場所は Tab5 の中だけに保存します。天気を聞くときに Open-Meteo へ、郵便番号を調べるときに "
        "HeartRails Geo API へ送ります。地図は OpenStreetMap です。</p>";
-  if (has) h += "<p><a class=b href='/obdhome?clear=1'>家の場所を消す</a></p>";
-  h += "<p><a href='/obd'>プリウスの画面に戻る</a></p></body></html>";
+  if (has) h += "<p><a class=b href='/weather?clear=1'>家の場所を消す（表示をやめる）</a></p>";
+  h += bluetti_obd_enabled() ? "<p><a href='/obd'>プリウスの画面</a> ・ <a href='/'>戻る</a></p></body></html>"
+                             : "<p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 
@@ -862,7 +862,7 @@ void bluetti_web_begin(void) {
   reg("/sd/file", HTTP_GET, h_sdfile);
   reg("/connlog", HTTP_GET, h_connlog);
   reg("/obd", HTTP_GET, h_obd);
-  reg("/obdhome", HTTP_GET, h_obdhome);
+  reg("/weather", HTTP_GET, h_weather);
   reg("/api/dump", HTTP_GET, h_dump);
   reg("/api/templog", HTTP_GET, h_templog);
 

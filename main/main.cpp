@@ -771,6 +771,7 @@ static void showUpdate();
 static void showStats();
 static void showWifi();
 static void showSiri();
+static void showZip();
 
 // event handlers
 static void onStationTap(lv_event_t *) {
@@ -1091,14 +1092,26 @@ static void bleDotsCreate(lv_obj_t *status) {
   bleDotsRefresh();
 }
 
-// The car's outside / cabin temperature (hidden PRIUS mode, car READY) in the
-// place of the date. Back to the date while there is nothing fresh to show.
+// Outside temperature in the place of the date: from the weather at home
+// (/weather page) for everyone; in the hidden PRIUS mode the car's own outside
+// and cabin sensors while it is READY. Back to the date with nothing to show.
 static lv_obj_t *g_dateLbl = nullptr, *g_carLbl = nullptr;
 static void carTempRefresh() {  // ~1 s, whatever screen is shown
   if (!g_carLbl || !g_dateLbl) return;
   char t[48] = "";
   bool live = false;
-  if (bluetti_obd_enabled()) {
+  int wt10 = 0, wage = -1;
+  bool wx = bluetti_weather_temp(&wt10, &wage) && wage < 30 * 60;  // weather at home (/weather page)
+  if (!bluetti_obd_enabled()) {
+    // keep the date (short) beside it: "20 Dec  12C"
+    if (wx) {
+      struct tm tmv;
+      char dd[12] = "";
+      if (nowTm(&tmv)) strftime(dd, sizeof(dd), "%d %b  ", &tmv);
+      snprintf(t, sizeof(t), "%s%dC", dd, (wt10 + (wt10 >= 0 ? 5 : -5)) / 10);
+    }
+    live = true;  // normal brightness
+  } else {
     bluetti_prius_t p;
     bluetti_obd_prius(&p);
     // OUT: the car's sensor while READY; car off: the weather at home (fetched
@@ -1106,8 +1119,6 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
     // IN: the car's A/C sensor while READY, its last reading for 20 min.
     live = p.valid && p.age_s >= 0 && p.age_s < 60;
     bool kept = live || (p.temp_age_s >= 0 && p.temp_age_s < 20 * 60);
-    int wt10 = 0, wage = -1;
-    bool wx = bluetti_weather_temp(&wt10, &wage) && wage < 30 * 60;
     char o[12] = "--", c[12] = "--";
     bool any = false;
     if (live && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
@@ -3209,6 +3220,19 @@ static void showSettings() {
                       uc, &lv_font_montserrat_14, 0, 0));
     clk(up, [](lv_event_t *) { g_cpwMsg[0] = 0; showCommonPw(); }, LV_EVENT_CLICKED, nullptr);
   }
+  {  // outside temperature from the weather at home: set by postal code
+    int wt = 0, wa = -1;
+    bool has = bluetti_weather_home(nullptr, nullptr, nullptr, 0);
+    bool got = has && bluetti_weather_temp(&wt, &wa);
+    uint32_t oc = has ? C_GREEN : C_SKY;
+    lv_obj_t *op = panel(scr, 600, 56, 340, 60, 0x0C141B, oc);
+    lv_obj_set_style_border_width(op, 2, 0);
+    char ot[40];
+    if (got) snprintf(ot, sizeof(ot), "OUTSIDE TEMP  %.1fC >", wt / 10.0);
+    else snprintf(ot, sizeof(ot), has ? "OUTSIDE TEMP  (set) >" : "OUTSIDE TEMP >");
+    lv_obj_center(lbl(op, ot, oc, &lv_font_montserrat_14, 0, 0));
+    clk(op, [](lv_event_t *) { showZip(); }, LV_EVENT_CLICKED, nullptr);
+  }
   // FIRMWARE opens by pressing SETUP again (g_settingsActive); the sidebar
   // SETUP tab also carries the NEW FW badge, so no separate button is needed.
 
@@ -3341,7 +3365,110 @@ static void showSettings() {
   lv_obj_center(dml);
   clk(dmb, [](lv_event_t *) { showDim(); }, LV_EVENT_CLICKED, nullptr);
 
-  if (g_setMsg[0]) lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_28, 760, 70);
+  if (g_setMsg[0]) lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_28, 250, 562);
+}
+
+// ---- outside temperature: home spot by postal code (SETUP > OUTSIDE TEMP) ----
+// 7 digits, no hyphen. The weather task looks the code up (HeartRails Geo) and
+// then fetches the temperature (Open-Meteo) every 15 min on this Wi-Fi.
+static char g_zipBuf[8] = "";
+static char g_zipMsg[64] = "";
+static bool g_zipWait = false;
+static void zipTick() {
+  if (!g_zipWait) return;
+  int st = bluetti_weather_lookup_state(nullptr, 0);  // 2: found -> home is saved here (UI task)
+  if (st == 1) return;
+  g_zipWait = false;
+  if (st == 2) {
+    snprintf(g_zipMsg, sizeof(g_zipMsg), "Saved - temperature in a moment");
+    g_zipBuf[0] = 0;
+  } else {
+    snprintf(g_zipMsg, sizeof(g_zipMsg), "Not found / no internet");
+  }
+  showZip();
+}
+static void onZipDigit(lv_event_t *e) {
+  size_t n = strlen(g_zipBuf);
+  if (n < 7) { g_zipBuf[n] = (char)('0' + (int)(intptr_t)lv_event_get_user_data(e)); g_zipBuf[n + 1] = 0; }
+  g_zipMsg[0] = 0;
+  showZip();
+}
+static void onZipDel(lv_event_t *) {
+  size_t n = strlen(g_zipBuf);
+  if (n) g_zipBuf[n - 1] = 0;
+  showZip();
+}
+static void onZipSet(lv_event_t *) {
+  if (bluetti_wifi_state() != BW_CONNECTED) snprintf(g_zipMsg, sizeof(g_zipMsg), "Connect Wi-Fi first");
+  else if (!bluetti_weather_lookup(g_zipBuf)) snprintf(g_zipMsg, sizeof(g_zipMsg), "Enter 7 digits");
+  else { snprintf(g_zipMsg, sizeof(g_zipMsg), "Looking up..."); g_zipWait = true; }
+  showZip();
+}
+static void showZip() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = zipTick;
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "OUTSIDE TEMP", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "Weather at home, by postal code", C_DIM, &lv_font_montserrat_28, 250, 112);
+
+  lv_obj_t *disp = panel(scr, 250, 160, 420, 110, C_TILE, C_CYAN);
+  lv_obj_set_style_border_width(disp, 2, 0);
+  char zv[12];
+  size_t n = strlen(g_zipBuf);
+  if (n > 3) snprintf(zv, sizeof(zv), "%.3s-%s", g_zipBuf, g_zipBuf + 3);
+  else snprintf(zv, sizeof(zv), "%s", n ? g_zipBuf : "-------");
+  lv_obj_center(lbl(disp, zv, n ? C_LIGHT : C_GRAY, &lv_font_montserrat_48, 0, 0));
+
+  // what is set now
+  int wt = 0, wa = -1;
+  char ss[33] = "";
+  bool has = bluetti_weather_home(nullptr, nullptr, ss, sizeof(ss));
+  char st[64];
+  if (!has) snprintf(st, sizeof(st), "Not set");
+  else if (bluetti_weather_temp(&wt, &wa)) snprintf(st, sizeof(st), "Now %.1f C  (%d min ago)", wt / 10.0, wa / 60);
+  else snprintf(st, sizeof(st), "Set - waiting for the first reading");
+  lbl(scr, st, has ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 290);
+  if (has) {
+    char hw[48];
+    snprintf(hw, sizeof(hw), "Home Wi-Fi: %s", ss[0] ? ss : "any");
+    lbl(scr, hw, C_DIM, &lv_font_montserrat_28, 250, 330);
+  }
+  if (g_zipMsg[0]) lbl(scr, g_zipMsg, C_AMBER, &lv_font_montserrat_28, 250, 370);
+
+  static const char *keys[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "DEL"};
+  for (int i = 0; i < 12; i++) {
+    if (i == 9) continue;
+    int x = 720 + (i % 3) * 160;
+    int y = 130 + (i / 3) * 120;
+    lv_obj_t *k = panel(scr, x, y, 140, 100, 0x0C141B, C_SKY);
+    lv_obj_set_style_border_width(k, 2, 0);
+    lv_obj_center(lbl(k, keys[i], C_LIGHT, &lv_font_montserrat_48, 0, 0));
+    if (i < 9) clk(k, onZipDigit, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
+    else if (i == 10) clk(k, onZipDigit, LV_EVENT_CLICKED, (void *)(intptr_t)0);
+    else clkFast(k, onZipDel, nullptr);
+  }
+
+  lv_obj_t *dn = panel(scr, 250, 420, 420, 80, 0x0C241B, C_GREEN);
+  lv_obj_set_style_border_width(dn, 2, 0);
+  lv_obj_center(lbl(dn, "SET", C_GREEN, &lv_font_montserrat_48, 0, 0));
+  clk(dn, onZipSet, LV_EVENT_CLICKED, nullptr);
+
+  if (has) {  // hold to remove (no more requests, back to the date)
+    lv_obj_t *rm = panel(scr, 250, 520, 200, 80, 0x0C141B, C_AMBER);
+    lv_obj_set_style_border_width(rm, 2, 0);
+    lv_obj_t *rl = lbl(rm, "REMOVE", C_AMBER, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(rl, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_t *rh = lbl(rm, "hold", C_DIM, &lv_font_montserrat_14, 0, 0);
+    lv_obj_align(rh, LV_ALIGN_BOTTOM_MID, 0, -8);
+    clk(rm, [](lv_event_t *) { bluetti_weather_clear(); snprintf(g_zipMsg, sizeof(g_zipMsg), "Removed"); showZip(); },
+        LV_EVENT_LONG_PRESSED, nullptr);
+  }
+  lv_obj_t *bk = panel(scr, 470, 520, 200, 80, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clk(bk, [](lv_event_t *) { g_zipMsg[0] = 0; showSettings(); }, LV_EVENT_CLICKED, nullptr);
+  lbl(scr, "Map / details: web page /weather", C_DIM, &lv_font_montserrat_14, 250, 620);
 }
 
 // ---- auto night-dim sub-screen ----

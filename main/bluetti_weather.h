@@ -1,6 +1,7 @@
 // Outside temperature from the weather (Open-Meteo, no account or key) at a
-// "home" spot set once on the /obdhome page. Part of the hidden PRIUS mode:
-// with the car off its ECUs sleep, so the status bar shows this instead.
+// "home" spot set once on the /weather page, shown in the status bar for
+// everyone. In the hidden PRIUS mode it stands in while the car is off (its
+// ECUs sleep then). Nothing is requested until a home spot is set.
 // Fetched about every 15 min, only while the Tab5 is on the Wi-Fi that was
 // in use when home was set (i.e. the car is at home). The spot stays on the
 // Tab5 (NVS); it is only sent to Open-Meteo, as part of the request.

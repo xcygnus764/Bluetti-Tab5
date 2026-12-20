@@ -5724,7 +5724,7 @@ static void uiMain(void *) {
   }
   lv_display_t *disp = lv_display_get_default();
   lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
-  tab5.brightness(80.0f);
+  tab5.brightness(0.0f);  // dark until the opening screen is drawn (no blue / blank screen at start)
 
   if (!tab5.initialize_touch()) {
     ESP_LOGW(TAG, "touch init failed (continuing without touch)");
@@ -5792,8 +5792,6 @@ static void uiMain(void *) {
   ui_settings_load();     // brightness + sleep timeout + volume + auto-dim + fast-charge
   g_battPresent = tab5.read_battery_status().is_present;  // charger still off: a clean reading
   qc_apply();             // start charging if enabled and a battery is present
-  tab5.brightness((float)g_brightness);
-  applyAutoDim(true);     // apply dim/normal level for the current time
   bluetti_sound_set_volume(g_volume);
 
   showDashboard();
@@ -5801,6 +5799,8 @@ static void uiMain(void *) {
   // empty dashboard is never seen while Bluetooth / Wi-Fi start
   showDonate();
   lv_refr_now(nullptr);
+  tab5.brightness((float)g_brightness);  // the light comes on with the opening screen already there
+  applyAutoDim(true);     // apply dim/normal level for the current time
   ESP_LOGI(TAG, "dashboard built — running LVGL");
   perfTest("quiet");
 

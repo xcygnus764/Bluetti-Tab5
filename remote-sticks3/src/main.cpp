@@ -130,6 +130,18 @@ static bool nameIsObd(const std::string &n) {
 // never stored). Registered on the first use, after a yes on the screen.
 static bool g_newAdapter = false;
 static String g_seen;  // what the last search heard (shown when no adapter was found)
+// Stop the scan the moment an adapter's name is heard (no waiting out the 6 s).
+static volatile bool g_hit = false;
+static NimBLEAddress g_hitAddr;
+class ScanCb : public NimBLEAdvertisedDeviceCallbacks {
+  void onResult(NimBLEAdvertisedDevice *d) override {
+    if (g_hit || !d->haveName() || !nameIsObd(d->getName())) return;
+    g_hitAddr = d->getAddress();
+    g_hit = true;
+    NimBLEDevice::getScan()->stop();
+  }
+};
+static ScanCb g_scanCb;
 static bool findAdapter(NimBLEAddress &out) {
   String a = prefs.getString("obd", "");
   g_newAdapter = false;
@@ -142,6 +154,8 @@ static bool findAdapter(NimBLEAddress &out) {
   sc->setActiveScan(true);   // the name often comes only in the scan response
   sc->setInterval(100);
   sc->setWindow(99);         // listen nearly all the time
+  sc->setAdvertisedDeviceCallbacks(&g_scanCb, false);
+  g_hit = false;
   g_seen = "";
   int seen = 0;
   // Two looks of 6 s: a Tab5 that held the adapter needs a moment to let go,
@@ -149,6 +163,11 @@ static bool findAdapter(NimBLEAddress &out) {
   for (int t = 0; t < 2; t++) {
     show("searching", TFT_YELLOW, t ? "OBD adapter... (2nd look)" : "OBD adapter...");
     NimBLEScanResults r = sc->start(6, false);
+    if (g_hit) {
+      out = g_hitAddr;
+      sc->clearResults();
+      return true;
+    }
     for (int i = 0; i < r.getCount(); i++) {
       NimBLEAdvertisedDevice d = r.getDevice(i);
       if (d.haveName() && nameIsObd(d.getName())) {

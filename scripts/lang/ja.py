@@ -96,6 +96,12 @@ JA = {
 "Checking...": "確認中...",
 # firmware
 "FIRMWARE UPDATE": "ファームウェア更新",
+"Current: %s   release build / beta channel": "現在：%s   リリース版の本体 ／ ベータ版を確認中",
+"Current: %s   release build / release channel": "現在：%s   リリース版",
+"Current: %s   beta build / beta channel": "現在：%s   ベータ版",
+"Current: %s   beta build / release channel": "現在：%s   ベータ版の本体 ／ リリース版を確認中",
+"Beta version: %s - press UPDATE to switch": "ベータ版 %s があります。「今すぐ更新」で切り替え",
+"Release version: %s - press UPDATE to switch": "リリース版 %s があります。「今すぐ更新」で切り替え",
 "Current: %s   (%s channel)": "現在：%s   （%s チャンネル）",
 "Wi-Fi not connected - connect first (SETTINGS -> WI-FI)": "Wi-Fi 未接続です。先に接続してください（設定 → Wi-Fi）",
 "Checking GitHub...": "GitHub を確認中...",

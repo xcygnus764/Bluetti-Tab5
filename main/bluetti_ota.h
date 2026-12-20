@@ -42,6 +42,7 @@ void bluetti_ota_begin(void);
 
 const char *bluetti_ota_version(void);  // this build's version, e.g. "2026-12-15"
 const char *bluetti_ota_channel(void);  // "release" or "beta"
+const char *bluetti_ota_build_channel(void);  // channel this firmware was built for
 // Switch the channel (FIRMWARE screen). False while an update is running.
 bool bluetti_ota_set_channel(const char *ch);
 

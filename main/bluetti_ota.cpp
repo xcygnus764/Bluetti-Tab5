@@ -54,6 +54,7 @@ const char *bluetti_ota_version(void) { return fw_version(); }
 // own FW_CHANNEL is the default. Read in bluetti_ota_boot_check (screen task).
 static char s_chan[12] = FW_CHANNEL;
 const char *bluetti_ota_channel(void) { return s_chan; }
+const char *bluetti_ota_build_channel(void) { return FW_CHANNEL; }
 bool bluetti_ota_set_channel(const char *ch) {
   if (s_busy || !ch || (strcmp(ch, "beta") != 0 && strcmp(ch, "release") != 0)) return false;
   snprintf(s_chan, sizeof(s_chan), "%s", ch);
@@ -173,9 +174,14 @@ static void check_task(void *) {
     // or older. Versions are "YYYY-MM-DD.N" (zero-padded date, single-digit
     // sequence), so a plain string compare orders them chronologically. This
     // stops a stale/older latest.txt from showing a phantom "downgrade".
-    bool newer = strcmp(body, fw_version()) > 0;
+    // Switching channel (running a beta build but following release, or the
+    // other way round): the other channel's build is a different firmware
+    // (e.g. release has no Charger 1/2), so offer it even when its version is
+    // older. Only the exact same version counts as up to date.
+    bool cross = strcmp(s_chan, FW_CHANNEL) != 0;
+    bool newer = cross ? strcmp(body, fw_version()) != 0 : strcmp(body, fw_version()) > 0;
     s_state = newer ? OTA_AVAILABLE : OTA_UPTODATE;
-    ESP_LOGI(T, "latest=%s current=%s -> %s", body, fw_version(), newer ? "update" : "up-to-date");
+    ESP_LOGI(T, "latest=%s current=%s -> %s", body, fw_version(), newer ? (cross ? "switch" : "update") : "up-to-date");
   } else {
     if (!s_error[0]) snprintf(s_error, sizeof(s_error), "read failed");
     s_state = OTA_ERROR;

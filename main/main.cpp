@@ -3090,7 +3090,12 @@ static void showUpdate() {
   lbl(scr, "FIRMWARE UPDATE", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   char cv[64];
-  snprintf(cv, sizeof(cv), "Current: %s   (%s channel)", bluetti_ota_version(), bluetti_ota_channel());
+  bool relBuild = strcmp(bluetti_ota_build_channel(), "release") == 0;
+  bool chanBeta = strcmp(bluetti_ota_channel(), "beta") == 0;
+  bool crossChan = relBuild == chanBeta;  // following the other channel than this build's
+  snprintf(cv, sizeof(cv), relBuild ? (chanBeta ? "Current: %s   release build / beta channel" : "Current: %s   release build / release channel")
+                                     : (chanBeta ? "Current: %s   beta build / beta channel" : "Current: %s   beta build / release channel"),
+           bluetti_ota_version());
   lbl(scr, cv, C_LIGHT, &lv_font_montserrat_28, 250, 140);
 
   bool wconn = bluetti_wifi_state() == BW_CONNECTED;
@@ -3102,6 +3107,7 @@ static void showUpdate() {
   if (!wconn) { snprintf(line, sizeof(line), "Wi-Fi not connected - connect first (SETTINGS -> WI-FI)"); lc = C_AMBER; }
   else if (st == OTA_CHECKING) { snprintf(line, sizeof(line), "Checking GitHub..."); lc = C_SKY; }
   else if (st == OTA_UPTODATE) { snprintf(line, sizeof(line), "Up to date."); lc = C_GREEN; }
+  else if (st == OTA_AVAILABLE && crossChan) { snprintf(line, sizeof(line), chanBeta ? "Beta version: %s - press UPDATE to switch" : "Release version: %s - press UPDATE to switch", bluetti_ota_latest()); lc = C_GREEN; }
   else if (st == OTA_AVAILABLE) { snprintf(line, sizeof(line), "Update available: %s", bluetti_ota_latest()); lc = C_GREEN; }
   else if (st == OTA_UPDATING) { snprintf(line, sizeof(line), "Updating... %d%%  (do not power off)", bluetti_ota_progress()); lc = C_SKY; }
   else if (st == OTA_DONE) { snprintf(line, sizeof(line), "Done - restarting..."); lc = C_GREEN; }

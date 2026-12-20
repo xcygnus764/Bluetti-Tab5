@@ -32,6 +32,7 @@
 #include "bluetti_backup.h"
 #include "bluetti_ota.h"
 #include "bluetti_obd.h"
+#include "bluetti_weather.h"
 #include "bluetti_remote.h"
 #include "qrcode.h"
 #include "nvs.h"
@@ -1100,20 +1101,28 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
   if (bluetti_obd_enabled()) {
     bluetti_prius_t p;
     bluetti_obd_prius(&p);
-    // READY: live values. Car off: the last reading (parked looks every ~15 min) for 20 min, dimmed.
+    // OUT: the car's sensor while READY; car off: the weather at home (fetched
+    // every 15 min on the home Wi-Fi), else the car's last reading for 20 min.
+    // IN: the car's A/C sensor while READY, its last reading for 20 min.
     live = p.valid && p.age_s >= 0 && p.age_s < 60;
-    bool kept = p.temp_age_s >= 0 && p.temp_age_s < 20 * 60;
-    if ((live || kept) && (p.ambient > -100 || p.cabin10 > -1000)) {
-      char o[12] = "--", c[12] = "--";
-      if (p.ambient > -100) snprintf(o, sizeof(o), "%d", p.ambient);
-      if (p.cabin10 > -1000) snprintf(c, sizeof(c), "%d", (p.cabin10 + (p.cabin10 >= 0 ? 5 : -5)) / 10);
-      snprintf(t, sizeof(t), "OUT %sC IN %sC", o, c);
+    bool kept = live || (p.temp_age_s >= 0 && p.temp_age_s < 20 * 60);
+    int wt10 = 0, wage = -1;
+    bool wx = bluetti_weather_temp(&wt10, &wage) && wage < 30 * 60;
+    char o[12] = "--", c[12] = "--";
+    bool any = false;
+    if (live && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
+    else if (wx) { snprintf(o, sizeof(o), "%d", (wt10 + (wt10 >= 0 ? 5 : -5)) / 10); any = true; }
+    else if (kept && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
+    if (kept && p.cabin10 > -1000) {
+      snprintf(c, sizeof(c), "%d", (p.cabin10 + (p.cabin10 >= 0 ? 5 : -5)) / 10);
+      any = true;
     }
+    if (any) snprintf(t, sizeof(t), "OUT %sC IN %sC", o, c);
   }
   bool car = t[0] != 0;
   if (car) {
     if (strcmp(lv_label_get_text(g_carLbl), t) != 0) lv_label_set_text(g_carLbl, t);
-    lv_color_t col = lv_color_hex(live ? C_LIGHT : 0x7FA6BA);  // dim = car off, last reading
+    lv_color_t col = lv_color_hex(live ? C_LIGHT : 0x7FA6BA);  // dim = car off (weather / last reading)
     if (!lv_color_eq(lv_obj_get_style_text_color(g_carLbl, LV_PART_MAIN), col)) lv_obj_set_style_text_color(g_carLbl, col, 0);
   }
   if (lv_obj_has_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN) == car) {

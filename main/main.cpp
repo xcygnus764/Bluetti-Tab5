@@ -3897,9 +3897,9 @@ static void showStats() {
   const char *pn[3] = {"DAY", "MONTH", "YEAR"};
   for (int i = 0; i < 3; i++) {
     bool on = g_statsPeriod == i;
-    lv_obj_t *b = panel(scr, 828 + i * 146, 52, 126, 60, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_t *b = panel(scr, 828 + i * 146, 58, 126, 52, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
-    lv_obj_set_ext_click_area(b, 10);  // easier to hit: a little beyond the drawn button
+    lv_obj_set_ext_click_area(b, 8);  // easier to hit: a little beyond the drawn button
     lv_obj_t *l = lbl(b, pn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
     clk(b, onStatsPeriod, LV_EVENT_CLICKED, (void *)(intptr_t)i);

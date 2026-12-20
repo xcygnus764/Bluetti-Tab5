@@ -5184,7 +5184,7 @@ static void onSdRmDir(lv_event_t *) {  // held: delete the folder on screen, the
   const char *sl = strrchr(g_sdDir, '/');
   snprintf(name, sizeof(name), "%.63s", sl ? sl + 1 : g_sdDir);
   int n = sdRmTree(g_sdDir);
-  if (n >= 0) snprintf(g_sdMsg, sizeof(g_sdMsg), "Deleted folder %.30s (%d files)", name, n);
+  if (n >= 0) snprintf(g_sdMsg, sizeof(g_sdMsg), "Deleted folder %.24s (%d files)", name, n);
   else { snprintf(g_sdMsg, sizeof(g_sdMsg), "Could not delete: %.40s", name); bluetti_sound_error(); }
   char *up = strrchr(g_sdDir, '/');
   if (up && up != g_sdDir) *up = 0;
@@ -5371,36 +5371,55 @@ static void showSdFile() {
     int ncols = 1;
     for (const char *c = lines[0]; nlines && *c; c++) if (*c == ',') ncols++;
     if (ncols > 16) ncols = 16;
-    lv_obj_t *tb = lv_table_create(scr);
-    lv_obj_set_pos(tb, 250, 146);
-    lv_obj_set_size(tb, 1000, 566);
-    lv_table_set_column_count(tb, ncols);
-    lv_table_set_row_count(tb, nlines);
-    lv_obj_set_style_text_font(tb, &lv_font_montserrat_20, LV_PART_ITEMS);
-    lv_obj_set_style_pad_all(tb, 6, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(tb, lv_color_hex(C_TILE), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(tb, lv_color_hex(C_TILE), LV_PART_ITEMS);
-    lv_obj_set_style_text_color(tb, lv_color_hex(C_LIGHT), LV_PART_ITEMS);
-    lv_obj_set_style_border_color(tb, lv_color_hex(C_TILE_BD), LV_PART_ITEMS);
-    int colw[16] = {0};
+    // One label per column (cells joined by line breaks), so the rows line up and
+    // LVGL holds a few texts instead of one object per cell (that ran it out of memory).
+    char *colTxt = (char *)heap_caps_malloc(got + 600, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    static char *cells[201][16];  // static: 13 KB is too much for the screen task stack
     for (int r = 0; r < nlines; r++) {
       char *c = lines[r];
-      for (int k = 0; k < ncols; k++) {
-        char *e = (k < ncols - 1) ? strchr(c, ',') : nullptr;
-        if (e) *e = 0;
-        lv_table_set_cell_value(tb, r, k, c);
-        int w = (int)strlen(c);
-        if (w > colw[k]) colw[k] = w;
-        if (!e) break;
-        c = e + 1;
+      for (int kk = 0; kk < ncols; kk++) {
+        cells[r][kk] = c;
+        char *e = (kk < ncols - 1 && c) ? strchr(c, ',') : nullptr;
+        if (e) { *e = 0; c = e + 1; }
+        else c = (char *)"";
       }
     }
-    for (int k = 0; k < ncols; k++) {
-      int w = colw[k] * 12 + 16;  // about 12 px a character in the 20 pt font
-      lv_table_set_column_width(tb, k, w < 60 ? 60 : w > 360 ? 360 : w);
+    lv_obj_t *box = lv_obj_create(scr);
+    lv_obj_set_pos(box, 250, 146);
+    lv_obj_set_size(box, 1000, 566);
+    lv_obj_set_style_bg_color(box, lv_color_hex(C_TILE), 0);
+    lv_obj_set_style_border_color(box, lv_color_hex(C_TILE_BD), 0);
+    lv_obj_set_style_pad_all(box, 12, 0);
+    lv_obj_set_scroll_dir(box, LV_DIR_ALL);
+    int x = 0;
+    for (int kk = 0; kk < ncols && colTxt; kk++) {
+      for (int part = 0; part < 2; part++) {  // 0: the header cell, 1: the rest of the column
+        size_t o = 0;
+        int r0 = part ? 1 : 0, r1 = part ? nlines : (nlines ? 1 : 0);
+        for (int r = r0; r < r1; r++) {
+          size_t L = strlen(cells[r][kk]);
+          if (o + L + 2 > (size_t)got + 600) break;
+          memcpy(colTxt + o, cells[r][kk], L);
+          o += L;
+          colTxt[o++] = '\n';
+        }
+        colTxt[o] = 0;
+        lv_obj_t *cl = lv_label_create(box);
+        lv_label_set_text(cl, colTxt);
+        lv_obj_set_style_text_font(cl, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(cl, lv_color_hex(part ? C_LIGHT : C_CYAN), 0);
+        lv_obj_set_pos(cl, x, part ? 32 : 0);
+        if (part) {
+          lv_obj_update_layout(cl);
+          lv_obj_update_layout(lv_obj_get_child(box, lv_obj_get_child_count(box) - 2));
+          int w1 = lv_obj_get_width(cl), w0 = lv_obj_get_width(lv_obj_get_child(box, lv_obj_get_child_count(box) - 2));
+          x += (w1 > w0 ? w1 : w0) + 28;
+        }
+      }
     }
+    free(colTxt);
     free(buf);
-    if (g_sdTail) { lv_obj_update_layout(tb); lv_obj_scroll_to_y(tb, LV_COORD_MAX, LV_ANIM_OFF); }
+    if (g_sdTail) { lv_obj_update_layout(box); lv_obj_scroll_to_y(box, LV_COORD_MAX, LV_ANIM_OFF); }
     return;
   }
   lv_obj_t *box = lv_obj_create(scr);

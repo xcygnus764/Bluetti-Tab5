@@ -4673,17 +4673,17 @@ static void showDevice() {
   lv_obj_scroll_to_y(reg, g_devScrollY, LV_ANIM_OFF);  // keep the scroll across redraws
 
   // right column: nearby devices (tap to register)
-  lbl(scr, "NEARBY  (tap to register)", C_DIM, &lv_font_montserrat_14, 770, 118);
-  lv_obj_t *rf = panel(scr, 1110, 108, 130, 46, 0x082630, C_CYAN);
+  lbl(scr, "NEARBY\n(tap to register)", C_DIM, &lv_font_montserrat_20, 770, 86);
+  lv_obj_t *rf = panel(scr, 1090, 62, 150, 92, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(rf, 2, 0);
-  lv_obj_t *rfl = lbl(rf, "RESCAN", C_CYAN, &lv_font_montserrat_14, 0, 0);
+  lv_obj_t *rfl = lbl(rf, "RESCAN", C_CYAN, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(rfl);
   clk(rf, onDeviceRefresh, LV_EVENT_CLICKED, nullptr);
   if (bluetti_relay_up()) {  // which radio the next added unit uses
-    lv_obj_t *ar = panel(scr, 966, 108, 136, 46, 0x082630, C_SKY);
+    lv_obj_t *ar = panel(scr, 930, 62, 150, 92, 0x082630, C_SKY);
     lv_obj_set_style_border_width(ar, 2, 0);
     lv_obj_t *arl = lbl(ar, g_addRoute == BT_ROUTE_TAB5 ? "ADD: TAB5" : g_addRoute == BT_ROUTE_CORES3 ? "ADD: CORES3" : "ADD: AUTO",
-                        C_SKY, &lv_font_montserrat_14, 0, 0);
+                        C_SKY, &lv_font_montserrat_20, 0, 0);
     lv_obj_center(arl);
     clk(ar, onAddRoute, LV_EVENT_CLICKED, nullptr);
   }
@@ -4715,14 +4715,14 @@ static void showDevice() {
     lv_obj_t *p = panel(near, 0, shown * 100, 470, 88, reg ? 0x0A1016 : C_TILE, reg ? C_TILE_BD : C_CYAN);
     lv_obj_set_style_border_width(p, reg ? 1 : 2, 0);
     lbl(p, name, reg ? C_DIM : C_LIGHT, &lv_font_montserrat_28, 18, 10);
-    lbl(p, mac, C_DIM, &lv_font_montserrat_14, 18, 52);
+    lbl(p, mac, C_DIM, &lv_font_montserrat_20, 18, 52);
     char rs[24];
     static const char *const by[4] = {"", "T5  ", "S3  ", "T5+S3  "};  // who hears it
     snprintf(rs, sizeof(rs), "%s%d dBm", bluetti_relay_up() ? by[bluetti_ble_nearby_via(i) & 3] : "", rssi);
-    lv_obj_t *rl = lbl(p, rs, C_DIM, &lv_font_montserrat_14, 0, 0);
+    lv_obj_t *rl = lbl(p, rs, C_DIM, &lv_font_montserrat_20, 0, 0);
     lv_obj_align(rl, LV_ALIGN_BOTTOM_RIGHT, -18, -12);
     if (reg) {
-      lv_obj_t *ok = lbl(p, "registered", C_GREEN, &lv_font_montserrat_14, 0, 0);
+      lv_obj_t *ok = lbl(p, "registered", C_GREEN, &lv_font_montserrat_20, 0, 0);
       lv_obj_align(ok, LV_ALIGN_TOP_RIGHT, -18, 14);
     } else {
       lv_obj_t *add = lbl(p, "+ ADD", C_CYAN, &lv_font_montserrat_28, 0, 0);

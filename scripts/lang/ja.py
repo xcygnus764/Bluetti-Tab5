@@ -251,7 +251,7 @@ JA = {
 "Another device may hold it (Display1, Charger 1, app). Hold the unit's power button to reset.": "ほかの機器（Display1、Charger 1、アプリ）がつかんでいるかも。号機の電源ボタン長押しでリセット。",
 "SOC %d%%": "残量 %d%%",
 "SETTINGS >": "設定 >",
-"NEARBY  (tap to register)": "近くの号機（タップで登録）",
+"NEARBY\n(tap to register)": "近くの号機\n（タップで登録）",
 "RESCAN": "再検索", "ADD: TAB5": "追加：Tab5", "ADD: CORES3": "追加：CoreS3", "ADD: AUTO": "追加：自動",
 "All slots are in use. Forget a unit first.": "空きがありません。先に号機を1台削除してください。",
 "Full. More units need the CoreS3 sub unit or the C6 update.": "満杯です。さらに追加するには CoreS3 サブユニットか C6 の更新が必要です。",

@@ -398,3 +398,6 @@ JA.update({
 "logs too large": "ログが大きすぎます", "Discord answered %d": "Discord の返事 %d",
 "sending broke off": "送信が途中で切れました", "no connection to Discord": "Discord につながりません",
 })
+JA.update({"TO RELEASE": "リリース版へ", "TO BETA": "ベータ版へ", "BETA CHANNEL": "ベータチャンネル",
+"Test builds, for testers. Enter the beta word.": "テスター向けの検証版です。合言葉を入れてください。",
+"Not the beta word": "合言葉が違います"})

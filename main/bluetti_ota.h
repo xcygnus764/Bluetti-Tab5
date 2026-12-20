@@ -3,8 +3,9 @@
 // Two channels live under one public GitHub path:
 //   .../ota/release/   general users
 //   .../ota/beta/      test builds (initial flash is password-gated on the web)
-// The channel is compiled into the firmware (FW_CHANNEL in bluetti_ota.cpp), so
-// a release unit only ever pulls release builds and never sees beta.
+// The build's channel (FW_CHANNEL in bluetti_ota.cpp) is the default; the user
+// can switch on the FIRMWARE screen (to beta only with the beta word, the same
+// one the beta web flasher asks for).
 //
 // Brick-safety: the new image is written to the INACTIVE OTA partition; the
 // running firmware is untouched until the image is fully downloaded and
@@ -41,6 +42,8 @@ void bluetti_ota_begin(void);
 
 const char *bluetti_ota_version(void);  // this build's version, e.g. "2026-12-15"
 const char *bluetti_ota_channel(void);  // "release" or "beta"
+// Switch the channel (FIRMWARE screen). False while an update is running.
+bool bluetti_ota_set_channel(const char *ch);
 
 void bluetti_ota_check(void);           // async: fetch latest version, set state
 void bluetti_ota_apply(void);           // async: download the latest, write, reboot on success

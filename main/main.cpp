@@ -893,6 +893,10 @@ static void showLight();
 static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
+static void showBetaWord();
+static void pwButton(lv_obj_t *scr, int x, int y, int w, const char *t, uint32_t col, lv_event_cb_t cb);
+static char g_betaBuf[24] = "";
+static char g_betaMsg[48] = "";
 static void showDiag();
 static void showNick(bool forced);
 static char g_nickBuf[21] = "";   // nickname being typed
@@ -1214,9 +1218,18 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
       else lv_obj_add_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN);
     }
     if (!show) continue;
-    char t[16];
-    snprintf(t, sizeof(t), "%s %d/%d", s == 0 ? "B" : "S", on[s], s == 0 ? bluetti_c6_links() : bluetti_relay_max_links());
-    if (strcmp(lv_label_get_text(g_bleTag[s]), t) != 0) lv_label_set_text(g_bleTag[s], t);  // only on a change
+    char t[64];
+    if (s == 0 && !bluetti_relay_up()) {  // no CoreS3: room for one dot per link, filled = connected
+      int max = bluetti_c6_links();
+      if (max > 8) max = 8;
+      int o = snprintf(t, sizeof(t), "B ");
+      for (int k = 0; k < max && o < (int)sizeof(t) - 4; k++)
+        o += snprintf(t + o, sizeof(t) - o, "%s", k < on[0] ? "\xE2\x97\x8F" : "\xE2\x97\x8B");  // ● / ○
+    } else {
+      snprintf(t, sizeof(t), "%s %d/%d", s == 0 ? "B" : "S", on[s], s == 0 ? bluetti_c6_links() : bluetti_relay_max_links());
+    }
+    bool dots = s == 0 && !bluetti_relay_up();  // the dots in the smaller font: clear of the battery text
+    if (strcmp(lv_label_get_text(g_bleTag[s]), t) != 0) setTxt(g_bleTag[s], t, dots ? &lv_font_montserrat_20 : &lv_font_montserrat_28);
     lv_color_t c = lv_color_hex(busy[s] ? C_AMBER : on[s] ? C_GREEN : 0x7FA6BA);
     if (!lv_color_eq(lv_obj_get_style_text_color(g_bleTag[s], LV_PART_MAIN), c)) lv_obj_set_style_text_color(g_bleTag[s], c, 0);
   }
@@ -3034,6 +3047,40 @@ static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
 static void onUpdApply(lv_event_t *) { bluetti_ota_apply(); showUpdate(); }
 static void onUpdBack(lv_event_t *) { showSettings(); }
 // ---- FIRMWARE UPDATE (OTA) ----
+// ---- the beta word (the same one the beta web flasher asks for) ----
+static void onBetaDone() {
+  if (strcmp(g_betaBuf, "BLUETTI") == 0) {
+    g_wifiReveal = false;
+    if (bluetti_ota_set_channel("beta") && bluetti_wifi_state() == BW_CONNECTED) bluetti_ota_check();
+    showUpdate();
+    return;
+  }
+  snprintf(g_betaMsg, sizeof(g_betaMsg), "Not the beta word");
+  bluetti_sound_error();
+  showBetaWord();
+}
+static void showBetaWord() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_wifiPwLbl = nullptr;
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "BETA CHANNEL", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "Test builds, for testers. Enter the beta word.", C_LIGHT, &lv_font_montserrat_28, 250, 130);
+  if (g_betaMsg[0]) lbl(scr, g_betaMsg, C_AMBER, &lv_font_montserrat_28, 250, 190);
+  lv_obj_t *box = panel(scr, 250, 270, 360, 60, C_TILE, C_TILE_BD);
+  g_wifiPwLbl = lbl(box, "(password)", C_LIGHT, &lv_font_montserrat_28, 12, 14);
+  g_kbBuf = g_betaBuf;
+  g_kbMax = (int)sizeof(g_betaBuf) - 1;
+  g_kbShow = showBetaWord;
+  g_kbDone = onBetaDone;
+  refreshPwLabel();
+  lv_obj_t *sh = panel(scr, 626, 270, 110, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
+  pwButton(scr, 756, 270, 200, "< BACK", C_SKY, [](lv_event_t *) { g_wifiReveal = false; showUpdate(); });
+  drawKeypad(scr);
+}
 static void showUpdate() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -3092,6 +3139,22 @@ static void showUpdate() {
     clk(ub, onUpdApply, LV_EVENT_CLICKED, nullptr);
   }
 
+  if (!busy && st != OTA_DONE) {  // switch beta <-> release (to beta: the beta word)
+    bool beta = strcmp(bluetti_ota_channel(), "beta") == 0;
+    lv_obj_t *chb = panel(scr, 960, 340, 290, 90, 0x0C141B, C_SKY);
+    lv_obj_set_style_border_width(chb, 2, 0);
+    lv_obj_center(lbl(chb, beta ? "TO RELEASE" : "TO BETA", C_SKY, &lv_font_montserrat_28, 0, 0));
+    clk(chb, [](lv_event_t *) {
+      if (strcmp(bluetti_ota_channel(), "beta") == 0) {
+        if (bluetti_ota_set_channel("release") && bluetti_wifi_state() == BW_CONNECTED) bluetti_ota_check();
+        showUpdate();
+      } else {
+        g_betaBuf[0] = 0;
+        g_betaMsg[0] = 0;
+        showBetaWord();
+      }
+    }, LV_EVENT_CLICKED, nullptr);
+  }
   lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_28, 250, 452);
   lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_28, 250, 494);
 

@@ -45,7 +45,24 @@ static char s_vers[3][24];            // recent versions from versions.txt (beta
 static volatile int s_verstate = -2;  // -1 loading, -2 error/none, >=0 = number of versions ready
 
 const char *bluetti_ota_version(void) { return fw_version(); }
-const char *bluetti_ota_channel(void) { return FW_CHANNEL; }
+// The channel can be switched on the FIRMWARE screen (kept in NVS); the build's
+// own FW_CHANNEL is the default. Read in bluetti_ota_boot_check (screen task).
+static char s_chan[12] = FW_CHANNEL;
+const char *bluetti_ota_channel(void) { return s_chan; }
+bool bluetti_ota_set_channel(const char *ch) {
+  if (s_busy || !ch || (strcmp(ch, "beta") != 0 && strcmp(ch, "release") != 0)) return false;
+  snprintf(s_chan, sizeof(s_chan), "%s", ch);
+  nvs_handle_t h;
+  if (nvs_open("btota", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_str(h, "chan", s_chan);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  s_state = OTA_IDLE;  // what was found belongs to the other channel
+  s_latest[0] = 0;
+  s_verstate = -2;
+  return true;
+}
 ota_state_t bluetti_ota_state(void) { return s_state; }
 int bluetti_ota_progress(void) { return s_progress; }
 const char *bluetti_ota_latest(void) { return s_latest; }
@@ -56,7 +73,7 @@ static void url_for(char *out, size_t n, const char *leaf) {
   // for ~5 min, so right after a publish it can hand back a stale latest.txt or
   // an old .bin. GitHub ignores the query but keys its cache on the full URL, so
   // a fresh value each call defeats the stale cache.
-  snprintf(out, n, OTA_BASE "%s/%s?cb=%u", FW_CHANNEL, leaf, (unsigned)esp_log_timestamp());
+  snprintf(out, n, OTA_BASE "%s/%s?cb=%u", s_chan, leaf, (unsigned)esp_log_timestamp());
 }
 
 // ---- rollback detection ----
@@ -75,6 +92,13 @@ static void target_save(const char *label) {
 }
 void bluetti_ota_boot_check(void) {
   nvs_handle_t h;
+  if (nvs_open("btota", NVS_READONLY, &h) == ESP_OK) {  // the channel picked on the FIRMWARE screen
+    char ch[12];
+    size_t L = sizeof(ch);
+    if (nvs_get_str(h, "chan", ch, &L) == ESP_OK && (strcmp(ch, "beta") == 0 || strcmp(ch, "release") == 0))
+      snprintf(s_chan, sizeof(s_chan), "%s", ch);
+    nvs_close(h);
+  }
   if (nvs_open("btota", NVS_READONLY, &h) != ESP_OK) return;  // no update has run yet
   char want[20] = "";
   size_t n = sizeof(want);

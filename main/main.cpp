@@ -1,3 +1,4 @@
+#include <sys/time.h>
 // BLUETTI controller — M5Stack Tab5 (ESP32-P4), cyber dashboard.
 //
 // Landscape 1280x720 via LVGL software rotation of the native-portrait panel.
@@ -1153,6 +1154,19 @@ static bool nowTm(struct tm *out) {
   if (!g_rtcReady) return false;
   if (!espp::M5StackTab5::get().get_rtc_time(*out)) return false;
   return (out->tm_year + 1900) >= 2023;
+}
+
+// Copy the RTC (Japan time) into the system clock when it isn't set yet (before
+// SNTP), so files written right after boot get the right date, not 1980.
+static void syncSysFromRtc(bool force) {
+  if (!force && time(nullptr) > 1700000000L) return;  // SNTP already set it
+  struct tm t;
+  if (!nowTm(&t)) return;
+  t.tm_isdst = -1;
+  time_t e = mktime(&t);  // local (TZ=JST-9) -> epoch
+  if (e < 1700000000L) return;
+  struct timeval tv = {e, 0};
+  settimeofday(&tv, nullptr);
 }
 
 static void ui_settings_save();              // defined later
@@ -2624,6 +2638,7 @@ static void onClockSave(lv_event_t *) {
   g_clkEdit.tm_sec = 0;
   g_clkEdit.tm_isdst = 0;
   if (g_rtcReady) espp::M5StackTab5::get().set_rtc_time(g_clkEdit);
+  syncSysFromRtc(true);  // set by hand: the system clock follows
   showSettings();
 }
 static void onClockBack(lv_event_t *) { showSettings(); }
@@ -6403,6 +6418,7 @@ static void uiMain(void *) {
 
   g_rtcReady = tab5.initialize_rtc();  // RX8130CE real-time clock
   ESP_LOGI(TAG, "RTC %s", g_rtcReady ? "ready" : "unavailable");
+  syncSysFromRtc(false);  // before the SD card: file dates right from boot
   {
     espp::M5StackTab5::SdCardConfig cfg;  // defaults: no format, 5 files
     g_sdOk = tab5.initialize_sdcard(cfg) && tab5.is_sd_card_available();

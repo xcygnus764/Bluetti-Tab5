@@ -3045,8 +3045,8 @@ static void showUpdate() {
     clk(ub, onUpdApply, LV_EVENT_CLICKED, nullptr);
   }
 
-  lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_14, 250, 470);
-  lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_14, 250, 496);
+  lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_28, 250, 452);
+  lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_28, 250, 494);
 
   if (st != OTA_UPDATING) {  // for speed reports: one photo of this screen tells where the time goes
     unsigned fk, mk;

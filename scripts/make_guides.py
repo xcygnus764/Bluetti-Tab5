@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2026-12-19.000942"
+FW_LINE_VER = "fw 2026-12-21.014858"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -564,6 +564,7 @@ ADVANCED = [
  ('c', '書き込みと設定', 'idf.py flash は NVS を消しませんが、EasyLoader の .exe は全消去します。SD カードに SETTINGS.BAK があれば起動時に自動復元されます（14章）。OTA 更新では NVS は消えず、設定は残ります。'),
  ('p', '自己テストとダッシュボードが出れば成功です。monitor に crypto init ok / dashboard built などが出ます。'),
 
+ ('c', 'ビルドの種類・画面の言語・ログの送り先', 'main/build_flags.h の BLUETTI_RELEASE が 1 だとリリース版（release チャンネル・BLUETTI Charger 1 / 2 は対象外）、0 だとベータ版です。画面の文字は英語で書き、日本語は scripts/lang/ja.py の対訳表から scripts/make_lang.py が main/ui_lang.h と日本語フォント（M PLUS 1p、使う字だけ）を作ります。Discord へのログ送信の宛先は main/secret_webhook.h（git に入れない）に書き、無ければ送信機能は出ません。'),
  ('h', '6. 初回起動と号機の登録'),
  ('c', '公式アプリとは同時につながりません', '公式アプリの Bluetooth・Wi-Fi 接続を解除し、アプリを完全に終了してから Tab5 を使ってください。'),
  ('b', [
@@ -901,6 +902,7 @@ def main():
     # The easy guide (with screen pictures) is built by make_easy_visual.py.
     import make_easy_visual
     make_easy_visual.main()
+    make_easy_visual.main_log()  # the log guide also has screen pictures now
     if False: build_guide(
         os.path.join(ROOT, 'BLUETTI-Tab5-easy-guide.pdf'),
         'かんたんガイド', 'かんたんガイド',
@@ -915,13 +917,6 @@ def main():
         [('p', '書き込むだけなら「かんたんガイド」（BLUETTI-Tab5-easy-guide.pdf）の方が簡単です。')],
         FW_LINE_VER + ' / ESP-IDF v5.4.5 ／ 動作確認：M5Stack Tab5、Windows 11、対応機種は README の表。非公式ツールです。',
         ADVANCED)
-    build_guide(
-        os.path.join(ROOT, 'BLUETTI-Tab5-log-guide.pdf'),
-        'ログの取り方ガイド', 'ログの取り方ガイド',
-        '不具合の調査や、まだ対応していない機種の調査に協力していただくための手順書です。PC や開発ツールは不要で、microSD カードとスマホのブラウザーだけで記録を取り出せます。',
-        [('p', '対象：BLUETTI コントローラー（Tab5 版）を使っていて、記録を開発者に送る方。書き込みと基本の使い方は「かんたんガイド」（BLUETTI-Tab5-easy-guide.pdf）を見てください。')],
-        FW_LINE_VER + ' 以降 ／ 非公式ツールです。BLUETTI 社・M5Stack 社とは関係ありません。',
-        LOG)
 
 
 if __name__ == '__main__':

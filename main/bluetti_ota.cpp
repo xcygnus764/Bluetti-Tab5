@@ -19,7 +19,12 @@
 #include "fw_build_version.h"  // FW_BUILD_VERSION, generated each build by main/CMakeLists.txt
 
 // ====== set the channel when cutting a build (the version is automatic) ======
-#define FW_CHANNEL "beta"   // "beta" for test builds, "release" for public
+#include "build_flags.h"
+#if BLUETTI_RELEASE
+#define FW_CHANNEL "release"
+#else
+#define FW_CHANNEL "beta"
+#endif  // set by BLUETTI_RELEASE in build_flags.h
 // =============================================================================
 
 // Public GitHub path. The channel folder is appended at run time.

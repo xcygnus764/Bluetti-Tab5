@@ -3834,6 +3834,16 @@ static lv_obj_t *makeChart(lv_obj_t *parent, int x, int y, int w, int h, int ymi
   lv_chart_set_range(c, LV_CHART_AXIS_PRIMARY_Y, ymin, ymax);
   return c;
 }
+// "<" / ">" at the left and right edges of a chart: tapping that side pages
+// back / forward (">" only when there is a newer period to go to)
+static void statsArrows(lv_obj_t *p) {
+  lv_obj_t *l = lbl(p, "<", C_SKY, &lv_font_montserrat_48, 0, 0);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
+  if (g_statsOffset < 0) {
+    lv_obj_t *r = lbl(p, ">", C_SKY, &lv_font_montserrat_48, 0, 0);
+    lv_obj_align(r, LV_ALIGN_RIGHT_MID, -6, 0);
+  }
+}
 static void showStats() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -3847,6 +3857,8 @@ static void showStats() {
   else if (g_statsPeriod == 1) snprintf(datestr, sizeof(datestr), "%04d-%02d", tY, tMo);
   else snprintf(datestr, sizeof(datestr), "%04d", tY);
   const char *gran = g_statsPeriod == 0 ? "by hour" : g_statsPeriod == 1 ? "by day" : "by month";
+  char granB[32];
+  gran = tr(gran, granB, sizeof(granB));  // it goes inside other texts: translate it here
 
   lbl(scr, "STATS", C_CYAN, &lv_font_montserrat_48, 250, 56);
   char sub[40];
@@ -3857,8 +3869,9 @@ static void showStats() {
   const char *pn[3] = {"DAY", "MONTH", "YEAR"};
   for (int i = 0; i < 3; i++) {
     bool on = g_statsPeriod == i;
-    lv_obj_t *b = panel(scr, 828 + i * 146, 60, 126, 48, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
+    lv_obj_t *b = panel(scr, 828 + i * 146, 52, 126, 60, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
+    lv_obj_set_ext_click_area(b, 10);  // easier to hit: a little beyond the drawn button
     lv_obj_t *l = lbl(b, pn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(l);
     clk(b, onStatsPeriod, LV_EVENT_CLICKED, (void *)(intptr_t)i);
@@ -3877,6 +3890,7 @@ static void showStats() {
   lbl(scr, soclbl, C_DIM, &lv_font_montserrat_14, 250, 112);
   lv_obj_t *c1 = makeChart(scr, 250, 132, 990, 156, 0, 100);
   clk(c1, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
+  statsArrows(c1);
   lv_obj_add_event_cb(c1, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lv_obj_set_style_width(c1, 6, LV_PART_INDICATOR);  // show data-point dots
   lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
@@ -3898,6 +3912,7 @@ static void showStats() {
   }
   lv_obj_t *c2 = makeChart(scr, 250, 320, 990, 156, 0, pmax);
   clk(c2, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
+  statsArrows(c2);
   lv_obj_add_event_cb(c2, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lv_obj_set_style_width(c2, 6, LV_PART_INDICATOR);  // show data-point dots
   lv_obj_set_style_height(c2, 6, LV_PART_INDICATOR);
@@ -3926,6 +3941,7 @@ static void showStats() {
 
   lv_obj_t *ep = panel(scr, 250, 486, 990, 150, C_TILE, C_TILE_BD);
   clk(ep, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
+  statsArrows(ep);
   lv_obj_add_event_cb(ep, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lbl(ep, "ENERGY (Wh)", C_DIM, &lv_font_montserrat_14, 16, 8);
   lbl(ep, "IN", C_GREEN, &lv_font_montserrat_14, 180, 8);

@@ -335,3 +335,4 @@ JA.update({
 "reconnect the unit (to catch its report)": "号機をつなぎ直す（報告を記録するため）",
 "register survey, frame log  (for development)": "レジスタ調査・フレームログ（開発用）",
 })
+JA.update({m: "%d月" % (i + 1) for i, m in enumerate(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"])})

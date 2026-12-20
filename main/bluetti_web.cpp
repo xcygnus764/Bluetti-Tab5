@@ -678,10 +678,11 @@ static esp_err_t h_obd(httpd_req_t *req) {
     if (!logmode) h += "<meta http-equiv='refresh' content='5'>";
     int sum = 0;
     for (int i = 0; i < p.nblocks; i++) sum += p.block_mv[i];
-    char t[400];
+    char t[512], cab[16] = "-";
+    if (p.cabin10 > -1000) snprintf(cab, sizeof(cab), "%.1f ℃", p.cabin10 / 10.0);
     snprintf(t, sizeof(t),
              "<h3>ハイブリッド電池</h3><p>SOC：<b>%s</b>　ブロック差：<b>%.2f V</b>（最低 #%d %.2f V／最高 #%d %.2f V）"
-             "　合計：%.0f V<br>電池温度：%s　補機バッテリー：%s　水温：%s　外気温：%s</p>",
+             "　合計：%.0f V<br>電池温度：%s　補機バッテリー：%s　水温：%s　外気温：%s　室内：%s</p>",
              p.soc10 >= 0 ? (std::to_string(p.soc10 / 10) + "." + std::to_string(p.soc10 % 10) + " %").c_str() : "-",
              (p.max_mv - p.min_mv) / 1000.0, p.min_i + 1, p.min_mv / 1000.0, p.max_i + 1, p.max_mv / 1000.0,
              sum / 1000.0,
@@ -691,7 +692,8 @@ static esp_err_t h_obd(httpd_req_t *req) {
              p.aux_mv > 0 ? (std::to_string(p.aux_mv / 1000) + "." + std::to_string(p.aux_mv % 1000 / 100) + " V").c_str()
                           : "-",
              p.coolant > -100 ? (std::to_string(p.coolant) + " ℃").c_str() : "-",
-             p.ambient > -100 ? (std::to_string(p.ambient) + " ℃").c_str() : "-");
+             p.ambient > -100 ? (std::to_string(p.ambient) + " ℃").c_str() : "-",
+             cab);
     h += t;
     int lo = p.min_mv - 200, hi = p.max_mv + 60;
     if (hi - lo < 400) hi = lo + 400;

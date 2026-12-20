@@ -455,7 +455,9 @@ static bool allowed(const char *c) {
                                    "ATCRA", "ATCRA7E8", "ATCRA7EA", "ATCRA7EB", "ATFCSH7E2", "ATFCSH7E3", "ATFCSD300000",
                                    "ATFCSM0", "ATFCSM1",
                                    // body ECU (750, extended address 40, answers on 758): reads only
-                                   "ATSH750", "ATCRA758", "ATCEA40", "ATCEA", "ATCERF1", "ATCER40"};
+                                   "ATSH750", "ATCRA758", "ATCEA40", "ATCEA", "ATCERF1", "ATCER40",
+                                   // A/C amplifier (7C4, answers on 7CC): room temperature, read only
+                                   "ATSH7C4", "ATCRA7CC"};
   for (const char *a : AT)
     if (strcmp(c, a) == 0) return true;
   size_t n = strlen(c);
@@ -911,6 +913,7 @@ static void csv_line(const bluetti_prius_t &p) {
 // coolant / outside every 5th, resistances every 20th.
 static int s_round = 0;
 static int s_live_fail = 0;
+static int s_cabin_fail = 0;  // A/C ECU reads in a row without an answer
 static void live_poll(void) {
   bluetti_prius_t p;
   portENTER_CRITICAL(&s_pr_mux);
@@ -953,6 +956,24 @@ static void live_poll(void) {
     if (ask("0105", 0x01, 0x05, d, sizeof(d), &n)) p.coolant = d[0] - 40;
     vTaskDelay(pdMS_TO_TICKS(30));
     if (ask("0146", 0x01, 0x46, d, sizeof(d), &n)) p.ambient = d[0] - 40;
+    // Cabin temperature from the A/C amplifier (7C4 -> 7CC, mode 21 PID 21,
+    // Techstream "Room Temp": A * 0.25 - 6.5 C). A single-frame answer, so only
+    // the header and the receive filter change; straight back to 7E2 after.
+    // An A/C ECU that never answers (asleep, other model) is left alone after 3 tries.
+    if (s_cabin_fail < 3) {
+      vTaskDelay(pdMS_TO_TICKS(30));
+      std::string a;
+      bool got = false;
+      if (cmd("ATSH7C4", a) && cmd("ATCRA7CC", a) && ask("2121", 0x21, 0x21, d, sizeof(d), &n)) {
+        int c10 = d[0] * 5 / 2 - 65;
+        if (p.cabin10 <= -1000) obd_log("cabin (A/C ECU 7C4): %.1f C", c10 / 10.0);
+        p.cabin10 = c10;
+        got = true;
+      }
+      s_cabin_fail = got ? 0 : s_cabin_fail + 1;
+      if (!got && s_cabin_fail == 3) obd_log("cabin: A/C ECU 7C4 does not answer - stop asking");
+      if (!(cmd("ATSH7E2", a) && cmd("ATCRA7EA", a))) live_setup();
+    }
   }
   if (s_round % 20 == 0) {
     vTaskDelay(pdMS_TO_TICKS(30));
@@ -979,6 +1000,8 @@ static void pr_reset(void) {
   s_pr.soc10 = -1;
   s_pr.aux_mv = -1;
   s_pr.coolant = s_pr.ambient = -100;
+  s_pr.cabin10 = -1000;
+  s_cabin_fail = 0;
   portEXIT_CRITICAL(&s_pr_mux);
 }
 

@@ -1090,6 +1090,30 @@ static void bleDotsCreate(lv_obj_t *status) {
   bleDotsRefresh();
 }
 
+// The car's outside / cabin temperature (hidden PRIUS mode, car READY) in the
+// place of the date. Back to the date while there is nothing fresh to show.
+static lv_obj_t *g_dateLbl = nullptr, *g_carLbl = nullptr;
+static void carTempRefresh() {  // ~1 s, whatever screen is shown
+  if (!g_carLbl || !g_dateLbl) return;
+  char t[48] = "";
+  if (bluetti_obd_enabled()) {
+    bluetti_prius_t p;
+    bluetti_obd_prius(&p);
+    if (p.valid && p.age_s >= 0 && p.age_s < 60 && (p.ambient > -100 || p.cabin10 > -1000)) {
+      char o[12] = "--", c[12] = "--";
+      if (p.ambient > -100) snprintf(o, sizeof(o), "%d", p.ambient);
+      if (p.cabin10 > -1000) snprintf(c, sizeof(c), "%d", (p.cabin10 + (p.cabin10 >= 0 ? 5 : -5)) / 10);
+      snprintf(t, sizeof(t), "OUT %sC IN %sC", o, c);
+    }
+  }
+  bool car = t[0] != 0;
+  if (car && strcmp(lv_label_get_text(g_carLbl), t) != 0) lv_label_set_text(g_carLbl, t);
+  if (lv_obj_has_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN) == car) {
+    if (car) { lv_obj_remove_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(g_dateLbl, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_add_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(g_dateLbl, LV_OBJ_FLAG_HIDDEN); }
+  }
+}
+
 static void statusBar(lv_obj_t *scr) {
   lv_obj_t *status = panel(scr, 0, 0, 1280, 56, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
@@ -1105,11 +1129,14 @@ static void statusBar(lv_obj_t *scr) {
     snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
     strftime(dt, sizeof(dt), "%d %b %Y", &t);
     lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 12);
-    lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
+    g_dateLbl = lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
   } else {
     lbl(status, "--:--", 0x39F0DF, &lv_font_montserrat_28, 16, 12);
-    lbl(status, "SET CLOCK", 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
+    g_dateLbl = lbl(status, "SET CLOCK", 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
   }
+  g_carLbl = lbl(status, "", C_LIGHT, &lv_font_montserrat_28, 150, 12);
+  lv_obj_add_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN);
+  carTempRefresh();
   // Wi-Fi indicator (shows the IP when connected)
   if (bluetti_wifi_state() == BW_CONNECTED) {
     char wf[32];
@@ -5546,6 +5573,7 @@ static void uiMain(void *) {
     }
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     if (beat % 50 == 0) bleDotsRefresh();
+    if (beat % 100 == 0) carTempRefresh();
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     // Background firmware check so the dashboard can flag a new version without a
     // manual CHECK: ~20s after boot, then every 3h. Skipped on sub-screens (the

@@ -46,6 +46,7 @@ bool bluetti_obd_probe_request(void);       // run a probe sweep now (only when 
 // Prius (ZVW30) live values, read every few seconds while READY.
 // Hybrid ECU 7E2, mode 21: 81 block voltages, 95 block resistances,
 // 87 battery temperatures; mode 01: 5B SOC, 42 12 V, 05 coolant, 46 outside.
+// A/C amplifier 7C4 (answers on 7CC), mode 21: 21 room temperature.
 #define BLUETTI_PRIUS_BLOCKS 14
 struct bluetti_prius_t {
   bool valid;          // block voltages read at least once since READY
@@ -60,6 +61,7 @@ struct bluetti_prius_t {
   int soc10;           // SOC x10 %, -1 unknown
   int aux_mv;          // 12 V as the ECU sees it, -1 unknown
   int coolant, ambient;  // degC, -100 unknown
+  int cabin10;         // room (cabin) temperature x10 degC from the A/C ECU (7C4 2121), -1000 unknown
 };
 void bluetti_obd_prius(bluetti_prius_t *out);
 

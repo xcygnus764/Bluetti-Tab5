@@ -673,19 +673,19 @@ ADVANCED = [
    'python scripts/ota_publish.py --channel <channel> --version <版> --bin build/bluetti-tab5.bin で ota/<channel>/ に置き（beta は builds/ と versions.txt も更新、最新3件）、コミット・プッシュする。',
    '本体で CHECK → UPDATE NOW。更新後に up-to-date になれば配信成功です。',
  ]),
- ('c', '検証版（beta）と公開版（release）', 'beta は flash-beta.html が合言葉「BLUETTI」で守られ、一般ユーザーが検証版を焼けないようにしています。安定したら release チャンネルへ反映します。OTA の配信はアプリの .bin だけでよく、ブートローダ等は不要です（16章）。'),
+ ('c', '検証版（beta）と公開版（release）', 'beta は flash-beta.html が合言葉で守られ、一般ユーザーが検証版を焼けないようにしています。安定したら release チャンネルへ反映します。OTA の配信はアプリの .bin だけでよく、ブートローダ等は不要です（16章）。'),
 
  ('h', '16. ブラウザで書き込む（ESP Web Tools）'),
  ('p', 'PC の Chrome / Edge から、USB 接続でまっさらな Tab5 に書き込めます（開発環境・EasyLoader 不要）。配布用に GitHub Pages で書き込みページを公開します。'),
  ('t', ['ファイル', '役割'], [
-   ['flash.html / flash-beta.html', '書き込みページ（公開版 / 検証版）。検証版は合言葉「BLUETTI」。'],
+   ['flash.html / flash-beta.html', '書き込みページ（公開版 / 検証版）。検証版は合言葉が必要（テスターに個別に伝える）。'],
    ['manifest-release.json / manifest-beta.json', '焼く4ファイルとオフセットの定義。'],
    ['ota/<channel>/*.bin', 'bootloader@0x2000 / partition-table@0x8000 / ota_data_initial@0xf000 / アプリ@0x20000。'],
  ], [56, 118]),
  ('b', [
    'GitHub Pages を有効化：リポジトリ Settings → Pages → Deploy from a branch → main / root。.nojekyll を置き .bin をそのまま配信します。',
    '公開版（一般向け・合言葉なし）：https://xcygnus764.github.io/Bluetti-Tab5/flash.html',
-   '検証版（テスター向け・合言葉 BLUETTI）：https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html',
+   '検証版（テスター向け・合言葉あり）：https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html',
    'ページを Chrome / Edge で開き、「書き込む」→ USB の Tab5 のポートを選ぶ → 書き込み。初回はチップ全体（4ファイル）を書きますが nvs は対象外なので設定は残ります。',
  ]),
  ('c', 'チャンネルと公開版ビルド', '公開版ページ（flash.html）は release チャンネルの ota/release/ を書き込みます。公開版には FW_CHANNEL="release" でビルドしたファームを置いてください（検証版と同じ .bin を置くと、一般ユーザーが beta の OTA を受けてしまいます）。bootloader / partition-table / ota_data_initial の3ファイルはチャンネル共通です。'),

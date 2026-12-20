@@ -755,6 +755,19 @@ static void tile(lv_obj_t *parent, int x, int y, int w, int h, const char *label
   lv_obj_t *v = lbl(t, value, valColor, &lv_font_montserrat_48, 0, 0);
   lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -14, 44);
 }
+// A PRIUS tile with this drive's highest / lowest in small print at the top right.
+static void tilePk(lv_obj_t *parent, int x, int y, int w, int h, const char *label, const char *value,
+                   uint32_t valColor, const char *hi, const char *lo) {
+  tile(parent, x, y, w, h, label, value, valColor);
+  if (!hi || !hi[0]) return;
+  char t[24];
+  snprintf(t, sizeof(t), "H %s", hi);
+  lv_obj_t *a = lbl(parent, t, C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(a, LV_ALIGN_TOP_RIGHT, -(1280 - x - w) - 12, y + 8);
+  snprintf(t, sizeof(t), "L %s", lo);
+  lv_obj_t *b = lbl(parent, t, C_DIM, &lv_font_montserrat_14, 0, 0);
+  lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -(1280 - x - w) - 12, y + 26);
+}
 
 // ---- screens ----
 static void showDashboard();
@@ -4254,6 +4267,8 @@ static unsigned priusSig() {
                  (p.age_s > 10 ? (unsigned)p.age_s / 5u * 977u : 0u);
   for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sig = sig * 31u + (unsigned)p.block_mv[i] + (unsigned)p.res_mohm[i];
   for (int i = 0; i < 4; i++) sig = sig * 31u + (unsigned)p.t10[i];
+  sig = sig * 31u + (unsigned)(p.soc_lo + p.soc_hi * 3 + p.dl_lo * 5 + p.dl_hi * 7 + p.bt_lo * 11 + p.bt_hi * 13 +
+                               p.aux_lo * 17 + p.aux_hi * 19 + p.pk_lo / 100 * 23 + p.pk_hi / 100 * 29);
   int dw = 0;
   int ds = bluetti_obd_door_state(&dw);
   char last[64];
@@ -4405,30 +4420,43 @@ static void showPrius() {
     lv_obj_t *l = lbl(scr, s, fresh ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -24, 62);
   }
-  if (!p.valid) {
+  if (!p.valid && p.nblocks == 0) {  // nothing read since start-up (car off: the last drive stays shown)
     lbl(scr, "Values appear while the car is READY.", C_SKY, &lv_font_montserrat_28, 250, 160);
     lbl(scr, "Adapter: NEXAS NexLink (or another BLE ELM327) in the OBD port.", C_DIM, &lv_font_montserrat_28, 250, 210);
     lbl(scr, "BLUETTI units keep first call on the radio.", C_DIM, &lv_font_montserrat_28, 250, 250);
     carLine(scr, 250, 320);
     return;
   }
-  // top tiles
+  // top tiles; H / L = highest / lowest of this drive (from READY until off,
+  // kept while the car is off, started again at the next READY)
+  char hs[16], ls[16];
+  auto pk = [&](int lo, int hi, int div, int dec, const char *unit) {
+    hs[0] = ls[0] = 0;
+    if (lo > hi) return;
+    snprintf(hs, sizeof(hs), "%.*f%s", dec, hi / (double)div, unit);
+    snprintf(ls, sizeof(ls), "%.*f%s", dec, lo / (double)div, unit);
+  };
   int delta = p.max_mv - p.min_mv;
   if (p.soc10 >= 0) snprintf(b, sizeof(b), "%d.%d%%", p.soc10 / 10, p.soc10 % 10);
   else snprintf(b, sizeof(b), "-");
-  tile(scr, 232, 126, 200, 120, "SOC", b, C_GREEN);
+  pk(p.soc_lo, p.soc_hi, 10, 1, "%");
+  tilePk(scr, 232, 126, 200, 120, "SOC", b, C_GREEN, hs, ls);
   snprintf(b, sizeof(b), "%.2f V", delta / 1000.0);
-  tile(scr, 442, 126, 200, 120, "DELTA", b, delta <= 200 ? C_GREEN : delta <= 400 ? C_AMBER : C_RED);
+  pk(p.dl_lo, p.dl_hi, 1000, 2, "");
+  tilePk(scr, 442, 126, 200, 120, "DELTA", b, delta <= 200 ? C_GREEN : delta <= 400 ? C_AMBER : C_RED, hs, ls);
   int sum = 0;
   for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sum += p.block_mv[i];
   snprintf(b, sizeof(b), "%.0f V", sum / 1000.0);
-  tile(scr, 652, 126, 200, 120, "PACK", b, C_LIGHT);
+  pk(p.pk_lo, p.pk_hi, 1000, 0, "");
+  tilePk(scr, 652, 126, 200, 120, "PACK", b, C_LIGHT, hs, ls);
   if (p.temp_valid) snprintf(b, sizeof(b), "%d C", (p.t10[1] + p.t10[2] + p.t10[3] + 15) / 30);
   else snprintf(b, sizeof(b), "-");
-  tile(scr, 862, 126, 200, 120, "BATT", b, C_LIGHT);
+  pk(p.bt_lo, p.bt_hi, 10, 1, "");
+  tilePk(scr, 862, 126, 200, 120, "BATT", b, C_LIGHT, hs, ls);
   if (p.aux_mv > 0) snprintf(b, sizeof(b), "%.1f V", p.aux_mv / 1000.0);
   else snprintf(b, sizeof(b), "-");
-  tile(scr, 1072, 126, 196, 120, "12V", b, C_LIGHT);
+  pk(p.aux_lo, p.aux_hi, 1000, 2, "");
+  tilePk(scr, 1072, 126, 196, 120, "12V", b, C_LIGHT, hs, ls);
   // bars: scale from a little under the lowest to a little over the highest
   // block, so 0.05 V differences show
   lv_obj_t *box = panel(scr, 232, 258, 1036, 452, C_PANEL, C_PANEL_BD);

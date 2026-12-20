@@ -992,6 +992,17 @@ static void live_poll(void) {
       p.res_valid = true;
     }
   }
+  // lowest / highest of this drive
+  auto pk = [](int v, int &lo, int &hi) { if (v < lo) lo = v; if (v > hi) hi = v; };
+  if (p.soc10 >= 0) pk(p.soc10, p.soc_lo, p.soc_hi);
+  if (blocks) {
+    int sum = 0;
+    for (int i = 0; i < BLUETTI_PRIUS_BLOCKS; i++) sum += p.block_mv[i];
+    pk(p.max_mv - p.min_mv, p.dl_lo, p.dl_hi);
+    pk(sum, p.pk_lo, p.pk_hi);
+  }
+  if (p.temp_valid) pk((p.t10[1] + p.t10[2] + p.t10[3]) / 3, p.bt_lo, p.bt_hi);
+  if (p.aux_mv > 0) pk(p.aux_mv, p.aux_lo, p.aux_hi);
   bool tmp = s_round % 5 == 0 && (p.ambient > -100 || p.cabin10 > -1000);
   portENTER_CRITICAL(&s_pr_mux);
   s_pr = p;
@@ -1013,6 +1024,8 @@ static void pr_reset(void) {
   s_pr.aux_mv = -1;
   s_pr.coolant = s_pr.ambient = -100;
   s_pr.cabin10 = -1000;
+  s_pr.soc_lo = s_pr.dl_lo = s_pr.pk_lo = s_pr.bt_lo = s_pr.aux_lo = 1 << 30;  // nothing seen yet
+  s_pr.soc_hi = s_pr.dl_hi = s_pr.pk_hi = s_pr.bt_hi = s_pr.aux_hi = -(1 << 30);
   s_cabin_fail = 0;
   portEXIT_CRITICAL(&s_pr_mux);
 }

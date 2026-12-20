@@ -63,6 +63,13 @@ struct bluetti_prius_t {
   int coolant, ambient;  // degC, -100 unknown
   int cabin10;         // room (cabin) temperature x10 degC from the A/C ECU (7C4 2121), -1000 unknown
   int temp_age_s;      // seconds since outside / cabin was last read (kept after the car is off), -1 never
+  // Lowest / highest seen in this drive (READY to off); reset when the car is
+  // next made READY. lo > hi = nothing seen yet.
+  int soc_lo, soc_hi;    // SOC x10 %
+  int dl_lo, dl_hi;      // block spread, mV
+  int pk_lo, pk_hi;      // pack (sum of blocks), mV
+  int bt_lo, bt_hi;      // battery temperature x10 C (average of TB1-3)
+  int aux_lo, aux_hi;    // 12 V, mV
 };
 void bluetti_obd_prius(bluetti_prius_t *out);
 

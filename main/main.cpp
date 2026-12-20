@@ -2878,7 +2878,7 @@ static void showWifi() {
   g_wifiPwLbl = lbl(pwbox, "(password)", C_LIGHT, &lv_font_montserrat_28, 12, 14);
   refreshPwLabel();
   lv_obj_t *sh = panel(scr, 1130, 210, 120, 60, 0x0C141B, C_PANEL_BD);
-  lv_obj_t *shl = lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_14, 0, 0);
+  lv_obj_t *shl = lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(shl);
   clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
 
@@ -4225,7 +4225,7 @@ static void showPw() {
   g_kbDone = pwSubmit;
   refreshPwLabel();
   lv_obj_t *sh = panel(scr, 626, 222, 110, 60, 0x0C141B, C_PANEL_BD);
-  lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_14, 0, 0));
+  lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_28, 0, 0));
   clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
   pwButton(scr, 250, 300, 200, "< BACK", C_SKY, onPwBack);
   if (g_pwStep == PW_UNLOCK) pwButton(scr, 470, 300, 200, "FORGET", 0xF08080, onSlotForget);
@@ -5391,7 +5391,7 @@ static void showCommonPw() {
   g_kbDone = onCommonSet;
   refreshPwLabel();
   lv_obj_t *sh = panel(scr, 626, 270, 110, 60, 0x0C141B, C_PANEL_BD);
-  lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_14, 0, 0));
+  lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_28, 0, 0));
   clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
 
   pwButton(scr, 250, 346, 200, "< BACK", C_SKY, onCommonBack);

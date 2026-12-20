@@ -890,6 +890,7 @@ static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
 static void showDiag();
+static void onSubFwOpen(lv_event_t *);
 static void showCommonPw();
 static char g_cpwBuf[12] = "";
 static char g_cpwMsg[64] = "";
@@ -3492,6 +3493,12 @@ static void showSettings() {
   if (g_fwNew) snprintf(sub, sizeof(sub), "new version available");
   else snprintf(sub, sizeof(sub), "now %s", bluetti_ota_version());
   setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
+  {
+    char rs[64];
+    if (bluetti_relay_up()) snprintf(rs, sizeof(rs), "running  -  %d / %d units", bluetti_ble_relay_links(), bluetti_relay_max_links());
+    else snprintf(rs, sizeof(rs), "not connected  -  write its program here");
+    setRow(list, y, "CORES3 SUB UNIT", rs, bluetti_relay_up() ? C_GREEN : C_LIGHT, true, onSubFwOpen);
+  }
   setRow(list, y, "DIAGNOSTICS", "register survey, frame log  (for development)", C_LIGHT, true,
          [](lv_event_t *) { showDiag(); });
 
@@ -4299,7 +4306,7 @@ static void onSubFwYes(lv_event_t *) {
   bluetti_subfw_install();
   showSubFw();
 }
-static void onSubFwBack(lv_event_t *) { g_subAsk = false; showDevice(); }
+static void onSubFwBack(lv_event_t *) { g_subAsk = false; showSettings(); }
 static void showSubFw() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -4743,10 +4750,7 @@ static void showDevice() {
     if (up) snprintf(t, sizeof(t), "CORES3 %d/%d", bluetti_ble_relay_links(), bluetti_relay_max_links());
     else bluetti_relay_status(t, sizeof(t));
     lv_obj_t *sl = lbl(rb, t, up ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(sl, LV_ALIGN_LEFT_MID, 14, 0);
-    lv_obj_t *go = lbl(rb, ">", C_SKY, &lv_font_montserrat_28, 0, 0);
-    lv_obj_align(go, LV_ALIGN_RIGHT_MID, -12, 0);
-    clk(rb, onSubFwOpen, LV_EVENT_CLICKED, nullptr);
+    lv_obj_align(sl, LV_ALIGN_LEFT_MID, 14, 0);  // writing its firmware: SETTINGS > CORES3 SUB UNIT
     lv_obj_t *pb = panel(scr, 900, 668, 340, 50, 0x0C141B, C_PANEL_BD);
     lv_obj_t *pl = lbl(pb, bluetti_ble_prefer_relay() ? "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
                        &lv_font_montserrat_28, 0, 0);

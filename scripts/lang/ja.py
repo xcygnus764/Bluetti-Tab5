@@ -344,3 +344,4 @@ JA.update({
 "Wi-Fi off": "Wi-Fi 未接続", "OR": "または", "if the address above does not open": "上のアドレスで開かないとき",
 })
 JA.update({"EXP BATTERY (AUTO = detected)": "拡張バッテリー（自動＝検出した値）", "EXP BATTERY": "拡張バッテリー"})
+JA.update({"running  -  %d / %d units": "動作中  -  %d / %d 台", "not connected  -  write its program here": "未接続  -  ここでプログラムを書き込み"})

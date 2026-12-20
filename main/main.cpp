@@ -753,7 +753,16 @@ static const char *tr(const char *t, char *buf, size_t n) {
       if (*f == '%') {
         if (f[1] == '%') { buf[o++] = '%'; f++; continue; }
         while (f[1] && !strchr("diouxXfeEgGcsp", *f)) f++;
-        for (int j = 0; j < cl[k] && o + 1 < n; j++) buf[o++] = cs[k][j];
+        const char *pc = cs[k];
+        int pl = cl[k];
+        if (*f == 's' && pl > 0 && pl < 64) {  // a word put into the text ("password is set"): translate it too
+          char w[64];
+          memcpy(w, pc, pl);
+          w[pl] = 0;
+          const char *const *h2 = (const char *const *)bsearch(w, TR_EN, sizeof(TR_EN) / sizeof(TR_EN[0]), sizeof(TR_EN[0]), trCmp);
+          if (h2) { pc = TR_JA[h2 - TR_EN]; pl = (int)strlen(pc); }
+        }
+        for (int j = 0; j < pl && o + 1 < n; j++) buf[o++] = pc[j];
         k++;
         continue;
       }
@@ -4180,8 +4189,8 @@ static void showPw() {
       pwButton(scr, 250, 240, 300, st == 1 ? "CHANGE" : "SET PASSWORD", C_CYAN, onPwSet);
       if (st == 1) pwButton(scr, 570, 240, 300, "REMOVE", C_AMBER, onPwRemove);
     }
-    lbl(scr, "The password is stored in the unit and is shared with the BLUETTI app.", C_DIM, &lv_font_montserrat_14, 250, 340);
-    lbl(scr, "After a change, the app asks for the new password. Write it down.", C_DIM, &lv_font_montserrat_14, 250, 366);
+    lbl(scr, "The password is stored in the unit and is shared with the BLUETTI app.", C_DIM, &lv_font_montserrat_20, 250, 336);
+    lbl(scr, "After a change, the app asks for the new password. Write it down.", C_DIM, &lv_font_montserrat_20, 250, 370);
     pwButton(scr, 250, 610, 240, "< BACK", C_SKY, onPwBack);
     return;
   }

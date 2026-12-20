@@ -893,6 +893,7 @@ static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
 static void showDiag();
+static void showLogQr();
 static void showSdFiles();
 static void onSubFwOpen(lv_event_t *);
 static void showCommonPw();
@@ -5058,6 +5059,32 @@ static void onDiagRelink(lv_event_t *) {
   if (g_diagUnit >= 0) bluetti_ble_disconnect(g_diagUnit);
   showDiag();
 }
+// QR for the phone: http://<Tab5>/logs.zip (same Wi-Fi). The phone saves one ZIP.
+static void showLogQr() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "ALL LOGS AS A ZIP", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showDiag(); }, nullptr);
+  if (bluetti_wifi_state() != BW_CONNECTED) {
+    lbl(scr, "Wi-Fi not connected (SETTINGS -> WI-FI)", C_AMBER, &lv_font_montserrat_28, 250, 160);
+    return;
+  }
+  char url[64];
+  snprintf(url, sizeof(url), "http://%s/logs.zip", bluetti_wifi_ip());
+  lv_obj_t *qr = makeQr(scr, url, 8);
+  if (qr) lv_obj_set_pos(qr, 250, 140);
+  else lbl(scr, "(QR failed)", C_AMBER, &lv_font_montserrat_28, 250, 160);
+  static const char *const STEP[] = {"1. Phone on the same Wi-Fi as the Tab5", "2. Scan this QR with the camera",
+                                     "3. Download the ZIP", "4. Send it by LINE (share the file)"};
+  for (int i = 0; i < 4; i++) lbl(scr, STEP[i], C_LIGHT, &lv_font_montserrat_28, 640, 160 + i * 56);
+  lbl(scr, url, C_SKY, &lv_font_montserrat_20, 640, 400);
+  lbl(scr, "Inside: restart / operation history, connection log, OBD log,", C_DIM, &lv_font_montserrat_20, 640, 450);
+  lbl(scr, "register surveys, frame logs, the last 3 days. No passwords.", C_DIM, &lv_font_montserrat_20, 640, 478);
+}
 static void showDiag() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -5106,6 +5133,9 @@ static void showDiag() {
   else snprintf(sub, sizeof(sub), "start, then RELINK");
   setRowR(list, y, "FRAME LOG", sub, ff, fs == 1 ? C_AMBER : C_LIGHT, onDiagFlog);
   setRow(list, y, "RELINK", "reconnect the unit (to catch its report)", C_LIGHT, false, onDiagRelink);
+  setSection(list, y, "SEND TO A PHONE");
+  setRow(list, y, "ALL LOGS AS A ZIP", "show a QR: the phone saves one ZIP, then send it by LINE", C_LIGHT, true,
+         [](lv_event_t *) { showLogQr(); });
   setSection(list, y, "DOWNLOAD IN A BROWSER");
   bool wconn = bluetti_wifi_state() == BW_CONNECTED;
   char url[48];

@@ -370,3 +370,13 @@ JA.update({
 "B: port = %d W": "B：ポート = %d W",
 "A: car DC1 %d W, stn DC3 %d W": "A：車 DC1 %d W、号機 DC3 %d W", "B: car DC3 %d W, stn DC2 %d W": "B：車 DC3 %d W、号機 DC2 %d W",
 })
+JA.update({
+"SEND TO A PHONE": "スマホに送る", "ALL LOGS AS A ZIP": "ログをまとめて ZIP で",
+"show a QR: the phone saves one ZIP, then send it by LINE": "QR を出します。スマホで ZIP を保存して LINE で送れます",
+"1. Phone on the same Wi-Fi as the Tab5": "1. スマホを Tab5 と同じ Wi-Fi に",
+"2. Scan this QR with the camera": "2. カメラでこの QR を読む",
+"3. Download the ZIP": "3. ZIP をダウンロード",
+"4. Send it by LINE (share the file)": "4. LINE でファイルを送る",
+"Inside: restart / operation history, connection log, OBD log,": "中身：起動・操作の履歴、接続ログ、OBD ログ、",
+"register surveys, frame logs, the last 3 days. No passwords.": "レジスタ調査、フレームログ、直近3日分の記録。パスワードは入りません。",
+})

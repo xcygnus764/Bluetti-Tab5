@@ -27,6 +27,7 @@ struct ZipW {
   // Deflate state (~100 KB) in PSRAM; if it can't be had, entries are stored.
   tdefl_compressor *dz = nullptr;
   bool deflate = false;
+  bool useDeflate = false;  // opt in: the deflate code needs several KB more stack
   uint32_t csz = 0;
   static mz_bool zput(const void *p, int n, void *u) {
     ZipW *z = (ZipW *)u;
@@ -50,8 +51,12 @@ struct ZipW {
   void begin(const std::string &name, time_t mt) {
     Ent e{name, 0, 0, 0, off, 0, 0, 0};
     dos(mt, &e.tm, &e.dt);
-    if (!dz) dz = (tdefl_compressor *)heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    deflate = dz && tdefl_init(dz, zput, this, 32 | TDEFL_GREEDY_PARSING_FLAG) == TDEFL_STATUS_OKAY;
+    // Room for the larger (non TDEFL_LESS_MEMORY) layout too, in case the ROM was
+    // built that way: a too-small block here would be overwritten silently.
+    if (useDeflate && !dz)
+      dz = (tdefl_compressor *)heap_caps_calloc(1, sizeof(tdefl_compressor) > 400000 ? sizeof(tdefl_compressor) : 400000,
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    deflate = useDeflate && dz && tdefl_init(dz, zput, this, 32 | TDEFL_GREEDY_PARSING_FLAG) == TDEFL_STATUS_OKAY;
     csz = 0;
     uint8_t h[30] = {0x50, 0x4b, 0x03, 0x04};
     u16(h + 4, 20);

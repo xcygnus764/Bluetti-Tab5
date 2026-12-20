@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 
+#include "esp_attr.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -38,6 +39,15 @@ static volatile int s_state = 0;
 static char s_msg[96] = "";
 static volatile bool s_want = false;
 static char s_why[48] = "";
+
+// Set while a send is running; kept over a crash restart (no-init RAM, no flash
+// writes from this PSRAM-stack task). Found set at boot = the last send itself
+// crashed: no automatic send (that would loop), and the next send is stored
+// (no compression), the simplest path.
+#define INFLIGHT_MAGIC 0x4C4F4753u
+static __NOINIT_ATTR uint32_t s_inflight;
+static bool s_lastCrashed = false;
+bool bluetti_logsend_last_crashed(void) { return s_lastCrashed; }
 
 bool bluetti_logsend_configured(void) { return LOGSEND_WEBHOOK[0] != 0; }
 
@@ -115,6 +125,7 @@ static bool send_once(const char *why) {
   MemBuf mb = {(uint8_t *)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), 0, CAP};
   if (!mb.p) { snprintf(s_msg, sizeof(s_msg), "no memory"); return false; }
   ZipW z;
+  z.useDeflate = !s_lastCrashed;
   z.sink = zipToMem;
   z.ctx = &mb;
   char *cl = (char *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -207,7 +218,10 @@ static const char *abnormal_reason(void) {
 static void task(void *) {
   // automatic: once after an abnormal restart, when Wi-Fi is there (wait up to 30 min)
   const char *ab = abnormal_reason();
-  if (ab && bluetti_logsend_auto() && bluetti_logsend_configured()) {
+  if (s_lastCrashed) {
+    s_state = 3;
+    snprintf(s_msg, sizeof(s_msg), "restarted while sending - auto send skipped");
+  } else if (ab && bluetti_logsend_auto() && bluetti_logsend_configured()) {
     snprintf(s_why, sizeof(s_why), "%s", ab);
     s_want = true;
   }
@@ -227,7 +241,9 @@ static void task(void *) {
     vTaskDelay(pdMS_TO_TICKS(3000));  // let the link settle
     s_state = 1;
     snprintf(s_msg, sizeof(s_msg), "sending...");
+    s_inflight = INFLIGHT_MAGIC;
     bool ok = send_once(s_why);
+    s_inflight = 0;
     s_state = ok ? 2 : 3;
     s_want = false;
     waitSince = esp_timer_get_time();
@@ -237,7 +253,9 @@ static void task(void *) {
 void bluetti_logsend_begin(void) {
   if (s_task) return;
   load();
-  // a big stack in PSRAM: TLS and the multipart text
-  xTaskCreatePinnedToCoreWithCaps(task, "logsend", 8192, nullptr, 2, &s_task, tskNO_AFFINITY,
+  s_lastCrashed = s_inflight == INFLIGHT_MAGIC && esp_reset_reason() != ESP_RST_POWERON;
+  s_inflight = 0;
+  // a big stack in PSRAM: TLS, the multipart text and the deflate code
+  xTaskCreatePinnedToCoreWithCaps(task, "logsend", 32768, nullptr, 2, &s_task, tskNO_AFFINITY,
                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }

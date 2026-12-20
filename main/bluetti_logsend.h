@@ -13,4 +13,5 @@ bool bluetti_logsend_now(void);
 int bluetti_logsend_state(char *msg, int n);
 // Automatic send after an abnormal restart (crash, watchdog, power dip): on / off
 bool bluetti_logsend_auto(void);
+bool bluetti_logsend_last_crashed(void);  // the previous send ended in a restart
 void bluetti_logsend_set_auto(bool on);

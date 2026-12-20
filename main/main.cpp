@@ -5167,7 +5167,13 @@ static void showSdFiles() {
   (void)path;
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-  clkFast(back, [](lv_event_t *) { g_sdMsg[0] = 0; snprintf(g_sdDir, sizeof(g_sdDir), "/sdcard"); showSettings(); }, nullptr);
+  clkFast(back, [](lv_event_t *) {  // one level up; from the top of the card back to SETTINGS
+    g_sdMsg[0] = 0;
+    g_sdScrollY = 0;
+    char *sl = strrchr(g_sdDir, '/');
+    if (strcmp(g_sdDir, "/sdcard") != 0 && sl && sl != g_sdDir) { *sl = 0; showSdFiles(); }
+    else showSettings();
+  }, nullptr);
   if (g_sdMsg[0]) lbl(scr, g_sdMsg, C_AMBER, &lv_font_montserrat_20, 250, 118);
 
   // read the folder: folders first, then files, each by name

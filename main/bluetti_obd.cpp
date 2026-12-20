@@ -1022,6 +1022,7 @@ static void obd_task(void *) {
   bool live = false;  // receive filter / flow control set for the live reads
   bool drive = false; // READY seen since the car was last off
   bool planned = false;  // we dropped the link on purpose (25 s refresh)
+  bool checked = false;  // car_check done on this link
   int64_t last_volt = 0, parked_since = 0, last_round = 0;
   pr_reset();
   for (;;) {
@@ -1075,7 +1076,7 @@ static void obd_task(void *) {
       last_volt = 0;
       parked_since = 0;
       live = false;
-      car_check();
+      checked = false;  // the VIN check waits for READY: nothing is sent to the ECUs while parked
     }
     if (s_silent >= 3) {  // the adapter stopped answering anything (even ATRV): start the link over
       obd_log("adapter silent (%d commands, link %d s old, writes %s) - reconnecting", s_silent,
@@ -1104,6 +1105,11 @@ static void obd_task(void *) {
     }
     if (s_ready_car) {
       parked_since = 0;
+      if (!checked) {  // which car is this: once per link, with the car READY
+        checked = true;
+        car_check();
+        live = false;  // it changed the header and filters
+      }
       if (s_probe_req) {  // the raw investigation sweep, only when asked for
         s_probe_req = false;
         sweep();
@@ -1143,8 +1149,11 @@ static void obd_task(void *) {
       }
       if (!parked_since) parked_since = now;
       if (now - parked_since > 120000000LL) {  // parked 2 min: let the adapter (and car) sleep
-        obd_log("parked: letting go of the adapter, next look in 5 min");
-        s_rest_until = now + 300000000LL;
+        // A short rest: starting the car is then noticed within about a minute.
+        // A look only opens the Bluetooth link and reads the adapter's own
+        // voltage pin (ATRV) - nothing goes on the car's bus while parked.
+        obd_log("parked: letting go of the adapter, next look in 1 min");
+        s_rest_until = now + 60000000LL;
         s_state = ST_REST;
         ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
         inited = false;

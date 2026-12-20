@@ -365,3 +365,8 @@ JA.update({
 })
 JA.update({"DELETE THIS FOLDER": "このフォルダを削除", "hold: the folder and everything in it": "長押し：フォルダと中身を全部消します",
 "Deleted folder %.30s (%d files)": "フォルダ %.30s を削除しました（%d 個）"})
+JA.update({
+"A: in %d / out %d W": "A：入力 %d / 出力 %d W", "B: in %d / out %d W": "B：入力 %d / 出力 %d W",
+"B: port = %d W": "B：ポート = %d W",
+"A: car DC1 %d W, stn DC3 %d W": "A：車 DC1 %d W、号機 DC3 %d W", "B: car DC3 %d W, stn DC2 %d W": "B：車 DC3 %d W、号機 DC2 %d W",
+})

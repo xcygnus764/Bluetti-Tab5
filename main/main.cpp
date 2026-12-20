@@ -871,6 +871,7 @@ static void showLight();
 static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
+static void showDiag();
 static void showCommonPw();
 static char g_cpwBuf[12] = "";
 static char g_cpwMsg[64] = "";
@@ -3452,6 +3453,8 @@ static void showSettings() {
   if (g_fwNew) snprintf(sub, sizeof(sub), "new version available");
   else snprintf(sub, sizeof(sub), "now %s", bluetti_ota_version());
   setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
+  setRow(list, y, "DIAGNOSTICS", "register survey, frame log  (for development)", C_LIGHT, true,
+         [](lv_event_t *) { showDiag(); });
 
   lv_obj_update_layout(list);
   if (g_setScrollY > 0) lv_obj_scroll_to_y(list, g_setScrollY, LV_ANIM_OFF);
@@ -4887,6 +4890,99 @@ static void onFrameLog(lv_event_t *) {
   }
   showSlot();
 }
+// ---- DIAGNOSTICS & LOGS (SETUP > DIAGNOSTICS): register survey, wide survey,
+// frame log, for one unit at a time. Files go to the SD card. ----
+static int g_diagUnit = -1;
+static int g_diagSig = 0;
+static void showDiag();
+static int diagSig() {
+  int p = 0, c = 0;
+  int a = bluetti_ble_dump_state(&p), b = bluetti_ble_framelog_state(&c);
+  return a * 1000003 + p * 101 + b * 31 + c;
+}
+static void diagTick() {  // the states change in the background: redraw on a change
+  if (diagSig() != g_diagSig) showDiag();
+}
+static void diagFixUnit() {
+  if (g_diagUnit >= 0 && bluetti_ble_slot_valid(g_diagUnit)) return;
+  g_diagUnit = bluetti_ble_slot_valid(cur) ? cur : -1;
+  for (int i = 0; g_diagUnit < 0 && i < BLUETTI_MAX_UNITS; i++)
+    if (bluetti_ble_slot_valid(i)) g_diagUnit = i;
+}
+static void onDiagUnit(lv_event_t *) {
+  for (int k = 1; k <= BLUETTI_MAX_UNITS; k++) {
+    int i = (g_diagUnit + k) % BLUETTI_MAX_UNITS;
+    if (bluetti_ble_slot_valid(i)) { g_diagUnit = i; break; }
+  }
+  showDiag();
+}
+static void onDiagDump(lv_event_t *e) {
+  bool wide = (intptr_t)lv_event_get_user_data(e) != 0;
+  if (bluetti_ble_dump_state(nullptr) == 1) bluetti_ble_dump_stop();
+  else if (g_diagUnit < 0 || !g_sdOk || !(wide ? bluetti_ble_dump_start_wide(g_diagUnit) : bluetti_ble_dump_start(g_diagUnit)))
+    bluetti_sound_error();  // no SD card, or the unit is not connected
+  showDiag();
+}
+static void onDiagFlog(lv_event_t *) {
+  if (bluetti_ble_framelog_state(nullptr) == 1) bluetti_ble_framelog_stop();
+  else if (g_diagUnit < 0 || !g_sdOk || !bluetti_ble_framelog_start(g_diagUnit)) bluetti_sound_error();
+  showDiag();
+}
+static void onDiagRelink(lv_event_t *) {
+  if (g_diagUnit >= 0) bluetti_ble_disconnect(g_diagUnit);
+  showDiag();
+}
+static void showDiag() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = diagTick;
+  g_diagSig = diagSig();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "DIAGNOSTICS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  diagFixUnit();
+  lv_obj_t *list = lv_obj_create(scr);
+  lv_obj_set_pos(list, 250, 124);
+  lv_obj_set_size(list, 1010, 596);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_style_pad_all(list, 0, 0);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  int y = 0;
+  char t[64], sub[64];
+  if (g_diagUnit >= 0) {
+    bluetti_live_t L;
+    bluetti_ble_get_live(g_diagUnit, &L);
+    snprintf(t, sizeof(t), "Unit %d  %.20s", g_diagUnit + 1, L.model[0] ? L.model : "...");
+    setRow(list, y, t, L.connected ? "connected  -  tap: next unit" : "not connected  -  tap: next unit",
+           L.connected ? C_GREEN : C_AMBER, false, onDiagUnit);
+  } else {
+    setRow(list, y, "No unit registered", "", C_DIM, false, nullptr);
+  }
+  if (!g_sdOk) setRow(list, y, "NO SD CARD", "the logs are written to the SD card", C_AMBER, false, nullptr);
+  setSection(list, y, "REGISTER SURVEY  (read only)");
+  int p = 0;
+  int ds = bluetti_ble_dump_state(&p);
+  if (ds == 1) snprintf(sub, sizeof(sub), "running %d%%  -  tap to stop", p);
+  else if (ds == 2) snprintf(sub, sizeof(sub), "done  -  SD REGDUMPn.TXT");
+  else if (ds == 4) snprintf(sub, sizeof(sub), "stopped");
+  else snprintf(sub, sizeof(sub), "short survey  -> SD REGDUMPn.TXT");
+  setRow(list, y, "REG DUMP", sub, ds == 1 ? C_AMBER : C_LIGHT, false, onDiagDump, LV_EVENT_CLICKED, (void *)0);
+  if (ds != 1) setRow(list, y, "WIDE SURVEY", "full survey (takes longer)  -> SD REGDUMPn.TXT", C_LIGHT, false,
+                      onDiagDump, LV_EVENT_CLICKED, (void *)1);
+  setSection(list, y, "FRAME LOG");
+  int c = 0;
+  int fs = bluetti_ble_framelog_state(&c);
+  if (fs == 1) snprintf(sub, sizeof(sub), "recording %d  -  tap to stop", c);
+  else if (c > 0) snprintf(sub, sizeof(sub), "done %d  -  SD FLOGn.TXT", c);
+  else snprintf(sub, sizeof(sub), "start, then RELINK  -> SD FLOGn.TXT");
+  setRow(list, y, "FRAME LOG", sub, fs == 1 ? C_AMBER : C_LIGHT, false, onDiagFlog);
+  setRow(list, y, "RELINK", "reconnect the unit (to catch its report)", C_LIGHT, false, onDiagRelink);
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+}
+
 // ---- ECO: auto turn-off of AC / DC output when idle (V2 units) ----
 static int g_ecoAcOn, g_ecoAcW, g_ecoAcHrs, g_ecoDcOn, g_ecoDcW, g_ecoDcHrs;
 static void onEcoAcOn(lv_event_t *) { g_ecoAcOn = g_ecoAcOn ? 0 : 1; bluetti_ble_set_reg(g_slotEdit, 2017, (uint16_t)g_ecoAcOn); showEco(); }
@@ -5166,35 +5262,10 @@ static void showSlot() {
   lv_obj_center(fl);
   clk(fb, onSlotForget, LV_EVENT_CLICKED, nullptr);
   {
-    lv_obj_t *db = panel(scr, 770, 520, 240, 70, 0x0C141B, C_PANEL_BD);
-    lv_obj_set_style_border_width(db, 2, 0);
-    char dt[24];
-    dumpText(dt, sizeof(dt));
-    g_dumpLbl = lbl(db, dt, C_SKY, &lv_font_montserrat_28, 0, 0);
-    lv_obj_center(g_dumpLbl);
-    clk(db, onDumpBtn, LV_EVENT_CLICKED, nullptr);
-    // WIDE survey (V1: sweep the R300-3000 gap to find extra-battery-pack registers)
-    if (bluetti_ble_dump_state(nullptr) != 1) {
-      lv_obj_t *wb = panel(scr, 1030, 520, 220, 70, 0x0C141B, C_CYAN);
-      lv_obj_set_style_border_width(wb, 2, 0);
-      lv_obj_center(lbl(wb, "WIDE", C_CYAN, &lv_font_montserrat_28, 0, 0));
-      clk(wb, onDumpWide, LV_EVENT_CLICKED, nullptr);
-    }
-    lbl(scr, "tap DUMP: short survey   WIDE: full survey   -> SD REGDUMPn.TXT", C_DIM, &lv_font_montserrat_14, 770, 596);
-    // FRAME LOG (diagnostic): arm, then RELINK the unit to capture any pushed
-    // FC10 report (e.g. the register-21000 expansion-pack list) -> FLOGn.TXT
-    char ft[24];
-    flogText(ft, sizeof(ft));
-    lv_obj_t *lb = panel(scr, 840, 610, 240, 64, 0x0C141B, C_CYAN);
-    lv_obj_set_style_border_width(lb, 2, 0);
-    g_flogLbl = lbl(lb, ft, C_CYAN, &lv_font_montserrat_28, 0, 0);
-    lv_obj_center(g_flogLbl);
-    clk(lb, onFrameLog, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t *qb = panel(scr, 1100, 610, 150, 64, 0x0C141B, C_CYAN);
+    lv_obj_t *qb = panel(scr, 770, 520, 240, 70, 0x0C141B, C_CYAN);
     lv_obj_set_style_border_width(qb, 2, 0);
-    lv_obj_center(lbl(qb, "BT PASSWORD", C_CYAN, &lv_font_montserrat_14, 0, 0));
+    lv_obj_center(lbl(qb, "BT PASSWORD", C_CYAN, &lv_font_montserrat_28, 0, 0));
     clk(qb, onPwOpen, LV_EVENT_CLICKED, nullptr);
-    lbl(scr, "FLOG: arm, then RELINK to catch the 21000 report", C_DIM, &lv_font_montserrat_14, 840, 678);
   }
   {
     bluetti_live_t L;

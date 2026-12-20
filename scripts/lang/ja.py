@@ -321,3 +321,17 @@ JA.update({
 "new version available": "新しい版があります", "now %s": "今の版 %s",
 })
 JA.update({"LEFT %s": "残り %s", "~LEFT %s": "残り 約%s", "FULL %s": "満充電まで %s", "~FULL %s": "満充電まで 約%s"})
+JA.update({
+"DIAGNOSTICS": "診断とログ", "Unit %d  %.20s": "%d号機  %.20s",
+"connected  -  tap: next unit": "接続中  -  タップで次の号機", "not connected  -  tap: next unit": "未接続  -  タップで次の号機",
+"No unit registered": "号機が登録されていません", "the logs are written to the SD card": "ログは SD カードに書きます",
+"REGISTER SURVEY  (read only)": "レジスタ調査（読むだけ）",
+"running %d%%  -  tap to stop": "実行中 %d%%  -  タップで停止", "done  -  SD REGDUMPn.TXT": "完了  -  SD の REGDUMPn.TXT",
+"stopped": "停止しました", "short survey  -> SD REGDUMPn.TXT": "短い調査  → SD の REGDUMPn.TXT",
+"REG DUMP": "レジスタ調査", "WIDE SURVEY": "全体調査",
+"full survey (takes longer)  -> SD REGDUMPn.TXT": "全部を調べる（時間がかかります）→ SD の REGDUMPn.TXT",
+"FRAME LOG": "フレームログ", "recording %d  -  tap to stop": "記録中 %d  -  タップで停止",
+"done %d  -  SD FLOGn.TXT": "完了 %d  -  SD の FLOGn.TXT", "start, then RELINK  -> SD FLOGn.TXT": "開始して再接続  → SD の FLOGn.TXT",
+"reconnect the unit (to catch its report)": "号機をつなぎ直す（報告を記録するため）",
+"register survey, frame log  (for development)": "レジスタ調査・フレームログ（開発用）",
+})

@@ -30,7 +30,7 @@ allc=sorted(set(c for v in JA.values() for c in v if ord(c)>126)|set('言語日�
 bigc=sorted(set(c for k in BIG for c in JA[k] if ord(c)>126))
 print(len(plain),len(fmts),len(allc),len(bigc))
 conv=os.environ.get('LV_FONT_CONV','lv_font_conv')
-for sz,chars in ((14,allc),(20,allc),(28,allc),(48,bigc)):
+for sz,chars in ((14,allc),(20,allc),(28,allc),(48,allc)):
     out=os.path.join(ROOT,'main','font_jp%d.c'%sz)
     cmd=[conv,'--font',os.path.join(ROOT,'fonts','MPLUS1p-Medium.ttf'),'--symbols',''.join(chars),'--size',str(sz),'--bpp','4','--format','lvgl','--no-compress',
          '--lv-font-name','font_jp%d'%sz,'--lv-fallback','lv_font_montserrat_%d'%sz,'-o',out]

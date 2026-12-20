@@ -321,3 +321,4 @@ JA.update({
 "TAB5 CHARGING": "Tab5 の充電", "on  -  hold to turn off": "オン  -  長押しでオフ", "off  -  hold to turn on": "オフ  -  長押しでオン",
 "new version available": "新しい版があります", "now %s": "今の版 %s",
 })
+JA.update({"LEFT %s": "残り %s", "~LEFT %s": "残り 約%s", "FULL %s": "満充電まで %s", "~FULL %s": "満充電まで 約%s"})

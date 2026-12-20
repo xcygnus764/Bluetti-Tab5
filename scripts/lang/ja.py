@@ -74,7 +74,6 @@ JA = {
 "Failed: %s  (check password)": "失敗：%s（パスワードを確認）",
 "Not connected": "未接続", "scanning...": "検索中...", "tap SCAN": "検索 をタップ",
 "AP: %s": "AP：%s", "(password)": "（パスワード）", "AP: (none)": "AP：（なし）",
-"space": "空白", "del": "削除", "clear": "消去",
 "WI-FI": "Wi-Fi",
 "Wi-Fi stack unavailable.": "Wi-Fi が使えません。",
 "The ESP32-C6 co-processor firmware reports BLE-only;": "ESP32-C6 のファームが Bluetooth 専用です。",
@@ -304,7 +303,7 @@ JA = {
 "rounds to %d Wh": "%d Wh に丸めます",
 "0 = no expansion battery": "0 ＝ 拡張バッテリーなし",
 "model default: %d Wh": "機種の値：%d Wh",
-"CLR": "消去", "DONE": "完了", "no clock": "時計なし",
+"DONE": "完了", "no clock": "時計なし",
 }
 # shown in the big title font (montserrat_48)
 BIG = ["CHARGER 1  TYPE", "ALL UNITS", "LIGHT", "SET CLOCK", "WI-FI", "SIRI / WEB", "FIRMWARE UPDATE", "C6 RADIO",

@@ -3454,7 +3454,11 @@ static void showSettings() {
   setSection(list, y, "CONNECTIONS");
   bool wconn = bluetti_wifi_state() == BW_CONNECTED;
   setRow(list, y, "WI-FI", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, true,
-         [](lv_event_t *) { showWifi(); });
+         [](lv_event_t *) {  // the list fills by itself: no need to press SCAN first
+           if (!bluetti_wifi_scanning()) bluetti_wifi_scan_start();
+           g_wifiShownCount = -1;
+           showWifi();
+         });
   setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
   {
     int wt = 0, wa = -1;

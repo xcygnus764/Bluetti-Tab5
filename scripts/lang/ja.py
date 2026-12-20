@@ -357,3 +357,4 @@ JA.update({
 "brightness 0-10  (ext. light, 0 = off)": "「明るさ0」〜「明るさ10」（外部ライト）",
 "light on / light off": "「点灯」「消灯」（外部ライト）",
 })
+JA.update({"3 GRAPHS": "3つのグラフ"})

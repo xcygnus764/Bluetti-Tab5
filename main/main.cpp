@@ -468,6 +468,7 @@ static volatile long g_pendingEpoch = 0;  // clock to apply (UTC epoch) from the
 static int64_t g_acHold[BLUETTI_MAX_UNITS] = {0};
 static int64_t g_dcHold[BLUETTI_MAX_UNITS] = {0};
 static int g_statsPeriod = 0;  // stats screen: 0 day, 1 month, 2 year
+static int g_statsDetail = 0;  // stats screen: 0 three graphs, 1 SOC, 2 power, 3 energy alone
 static int g_statsOffset = 0;  // stats screen: 0 = current period, -1 = previous day/month/year
 static bool g_webStarted = false;         // web / Siri server started once Wi-Fi is up
 // ---- heap diagnostics (reboot-on-AC-off investigation) ----
@@ -999,7 +1000,7 @@ static void onNav(lv_event_t *e) {
   if (i == 3) showDevice();
   else if (i == 2) showLight();
   else if (i == 1) { if (g_settingsActive) showUpdate(); else showSettings(); }  // SETUP again -> FIRMWARE
-  else { g_statsOffset = 0; g_statsPeriod = 0; showStats(); }  // STATS button = back to default view
+  else { g_statsOffset = 0; g_statsPeriod = 0; g_statsDetail = 0; showStats(); }  // STATS button = back to default view
 }
 static void onBack(lv_event_t *) { showDashboard(); }
 static void onPickUnit(lv_event_t *e) {
@@ -3761,16 +3762,27 @@ static void statsStep(int dir, int mag) {
 }
 // Which side was tapped: -1 left, +1 right, 0 = dead zone (centre band, or the top
 // row where the DAY/MONTH/YEAR buttons live, so those are never hit by mistake).
-static int statsTapSide(void) {
+// Which part of a graph was touched: left quarter = back, right quarter = forward,
+// the middle = that graph on its own (the 3-graph view) / nothing (single view).
+static int statsZone(lv_event_t *e) {
+  lv_obj_t *o = (lv_obj_t *)lv_event_get_current_target(e);
   lv_indev_t *dev = lv_indev_active();
   lv_point_t p = {0, 0};
-  if (dev) lv_indev_get_point(dev, &p);
-  if (p.y < 120) return 0;
-  if (p.x >= 560 && p.x <= 720) return 0;
-  return p.x < 560 ? -1 : 1;
+  if (!dev || !o) return 0;
+  lv_indev_get_point(dev, &p);
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  int w = a.x2 - a.x1;
+  if (p.x < a.x1 + w / 4) return -1;
+  if (p.x > a.x2 - w / 4) return 1;
+  return 0;
 }
-static void onStatsNav(lv_event_t *) { int s = statsTapSide(); if (s) statsStep(s, 1); }
-static void onStatsNavFast(lv_event_t *) { int s = statsTapSide(); if (s) statsStep(s, 5); }
+static void onStatsNav(lv_event_t *e) {
+  int z = statsZone(e);
+  if (z) { statsStep(z, 1); return; }
+  if (g_statsDetail == 0) { g_statsDetail = (int)(intptr_t)lv_event_get_user_data(e); showStats(); }
+}
+static void onStatsNavFast(lv_event_t *e) { int z = statsZone(e); if (z) statsStep(z, 5); }
 
 // Per-bucket accumulators used while reading the CSV logs.
 struct StatAcc {
@@ -3939,112 +3951,157 @@ static void showStats() {
   char xperiod[40];
   snprintf(xperiod, sizeof(xperiod), "%s  -  %s", datestr, gran);
 
-  // top line charts share the period's time axis (empty buckets are skipped)
-  char soclbl[64];
-  snprintf(soclbl, sizeof(soclbl), "SOC (%%)  -  %s", xperiod);
-  lbl(scr, soclbl, C_DIM, &lv_font_montserrat_14, 250, 112);
-  lv_obj_t *c1 = makeChart(scr, 250, 132, 990, 156, 0, 100);
-  clk(c1, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
-  lv_obj_add_event_cb(c1, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
-  lv_obj_set_style_width(c1, 6, LV_PART_INDICATOR);  // show data-point dots
-  lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
-  lv_obj_set_style_radius(c1, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-  lv_chart_set_point_count(c1, nb);
-  lv_chart_series_t *ss = lv_chart_add_series(c1, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < nb; i++)
-    lv_chart_set_next_value(c1, ss, binSoc[i] < 0 ? LV_CHART_POINT_NONE : (int)(binSoc[i] + 0.5f));
-
-  char pwlbl[96];
-  snprintf(pwlbl, sizeof(pwlbl), "POWER  IN / OUT (avg W)  -  %s", xperiod);
-  lbl(scr, pwlbl, C_DIM, &lv_font_montserrat_14, 250, 300);
-  lbl(scr, "IN", C_GREEN, &lv_font_montserrat_14, 1150, 300);
-  lbl(scr, "OUT", C_SKY, &lv_font_montserrat_14, 1200, 300);
-  int pmax = 100;
-  for (int i = 0; i < nb; i++) {
-    if ((int)binInW[i] > pmax) pmax = (int)binInW[i];
-    if ((int)binOutW[i] > pmax) pmax = (int)binOutW[i];
-  }
-  lv_obj_t *c2 = makeChart(scr, 250, 320, 990, 156, 0, pmax);
-  clk(c2, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
-  statsArrows(c2);
-  lv_obj_add_event_cb(c2, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
-  lv_obj_set_style_width(c2, 6, LV_PART_INDICATOR);  // show data-point dots
-  lv_obj_set_style_height(c2, 6, LV_PART_INDICATOR);
-  lv_obj_set_style_radius(c2, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-  lv_chart_set_point_count(c2, nb);
-  lv_chart_series_t *sin = lv_chart_add_series(c2, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
-  lv_chart_series_t *sout = lv_chart_add_series(c2, lv_color_hex(C_SKY), LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < nb; i++) {
-    bool empty = binSoc[i] < 0;
-    lv_chart_set_next_value(c2, sin, empty ? LV_CHART_POINT_NONE : (int)binInW[i]);
-    lv_chart_set_next_value(c2, sout, empty ? LV_CHART_POINT_NONE : (int)binOutW[i]);
-  }
-
-  bluetti_stats_t st;
-  bluetti_stats_get(&st);
-  float pin, pout;
-  if (g_statsOffset == 0) {  // current period: use the live running totals
-    pin = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
-    pout = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
-  } else {  // a past day/month/year: sum the reconstructed buckets
-    pin = pout = 0;
-    for (int i = 0; i < nb; i++) { pin += binIn[i]; pout += binOut[i]; }
-  }
-  char plab[32];
-  snprintf(plab, sizeof(plab), "%s  (%s)", datestr, gran);
-
-  lv_obj_t *ep = panel(scr, 250, 486, 990, 150, C_TILE, C_TILE_BD);
-  clk(ep, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
-  lv_obj_add_event_cb(ep, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
-  lbl(ep, "ENERGY (Wh)", C_DIM, &lv_font_montserrat_14, 16, 8);
-  lbl(ep, "IN", C_GREEN, &lv_font_montserrat_14, 180, 8);
-  lbl(ep, "OUT", C_SKY, &lv_font_montserrat_14, 230, 8);
-  char tt[128], ea[24], eb[24];
-  fmtEnergyF(ea, sizeof(ea), pin);
-  fmtEnergyF(eb, sizeof(eb), pout);
-  snprintf(tt, sizeof(tt), "%s  IN %s  OUT %s", plab, ea, eb);
-  lbl(ep, tt, C_LIGHT, &lv_font_montserrat_14, 320, 8);
-
-  float mx = 1.0f;
-  for (int i = 0; i < nb; i++) {
-    if (binIn[i] > mx) mx = binIn[i];
-    if (binOut[i] > mx) mx = binOut[i];
-  }
-  const char *mon3[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  int colW = 960 / nb, barW = colW / 2 - 2;
-  if (barW < 3) barW = 3;
-  const int baseY = 112, maxH = 72;
-  for (int i = 0; i < nb; i++) {
-    int cx = 16 + i * colW;
-    int hi = (int)(maxH * binIn[i] / mx), ho = (int)(maxH * binOut[i] / mx);
-    if (hi > 0) {
-      lv_obj_t *b = panel(ep, cx, baseY - hi, barW, hi, C_GREEN, C_GREEN);
-      lv_obj_set_style_radius(b, 1, 0);
+  // Where each graph goes: all three stacked, or the chosen one alone (big,
+  // with its scale on the left and a button back to the three).
+  const int D = g_statsDetail;
+  auto geo = [&](int k, int &x, int &y, int &w, int &h) -> bool {
+    if (D == 0) {
+      const int Y[4] = {0, 132, 320, 486}, H[4] = {0, 156, 156, 150};
+      x = 250; y = Y[k]; w = 990; h = H[k];
+      return true;
     }
-    if (ho > 0) {
-      lv_obj_t *b = panel(ep, cx + barW + 1, baseY - ho, barW, ho, C_SKY, C_SKY);
-      lv_obj_set_style_radius(b, 1, 0);
+    if (D != k) return false;
+    x = 336; y = 140; w = 904; h = 492;
+    return true;
+  };
+  // scale on the left of a single graph: top / middle / zero
+  auto yAxis = [&](int top, int bottom, int maxv, const char *unit) {
+    char v[16];
+    for (int q = 0; q < 3; q++) {
+      int val = maxv * (2 - q) / 2;
+      snprintf(v, sizeof(v), "%d%s", val, unit);
+      lv_obj_t *l = lbl(scr, v, C_DIM, &lv_font_montserrat_20, 0, 0);
+      lv_obj_update_layout(l);
+      lv_obj_set_pos(l, 326 - lv_obj_get_width(l), top + (bottom - top) * q / 2 - 10);
     }
-    // sparse x labels: DAY every 3h, MONTH every 5d, YEAR every month
-    bool show = (g_statsPeriod == 0) ? (i % 3 == 0) : (g_statsPeriod == 1) ? (i == 0 || (i + 1) % 5 == 0) : true;
-    if (show) {
-      char xl[6];
-      if (g_statsPeriod == 2)
-        snprintf(xl, sizeof(xl), "%s", mon3[i]);
-      else
-        snprintf(xl, sizeof(xl), "%d", g_statsPeriod == 0 ? i : i + 1);  // hour 0.. or day 1..
-      lbl(ep, xl, C_DIM, &lv_font_montserrat_14, cx, baseY + 6);
+  };
+  auto navigable = [&](lv_obj_t *o, int k) {
+    clk(o, onStatsNav, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)k);  // edges: prev / next, middle: this graph alone
+    lv_obj_add_event_cb(o, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold an edge: jump by 5
+    if (D == k || (D == 0 && k == 2)) statsArrows(o);
+  };
+  int gx, gy, gw, gh;
+
+  // SOC
+  if (geo(1, gx, gy, gw, gh)) {
+    char soclbl[64];
+    snprintf(soclbl, sizeof(soclbl), "SOC (%%)  -  %s", xperiod);
+    lbl(scr, soclbl, C_DIM, D ? &lv_font_montserrat_20 : &lv_font_montserrat_14, 250, gy - (D ? 28 : 20));
+    lv_obj_t *c1 = makeChart(scr, gx, gy, gw, gh, 0, 100);
+    navigable(c1, 1);
+    lv_obj_set_style_width(c1, 6, LV_PART_INDICATOR);  // show data-point dots
+    lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(c1, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_chart_set_point_count(c1, nb);
+    lv_chart_series_t *ss = lv_chart_add_series(c1, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
+    for (int i = 0; i < nb; i++)
+      lv_chart_set_next_value(c1, ss, binSoc[i] < 0 ? LV_CHART_POINT_NONE : (int)(binSoc[i] + 0.5f));
+    if (D) yAxis(gy + 6, gy + gh - 6, 100, "%");
+  }
+
+  // power in / out
+  if (geo(2, gx, gy, gw, gh)) {
+    char pwlbl[96];
+    snprintf(pwlbl, sizeof(pwlbl), "POWER  IN / OUT (avg W)  -  %s", xperiod);
+    const lv_font_t *f = D ? &lv_font_montserrat_20 : &lv_font_montserrat_14;
+    int ly = gy - (D ? 28 : 20);
+    lbl(scr, pwlbl, C_DIM, f, 250, ly);
+    lbl(scr, "IN", C_GREEN, f, 1150, ly);
+    lbl(scr, "OUT", C_SKY, f, 1200, ly);
+    int pmax = 100;
+    for (int i = 0; i < nb; i++) {
+      if ((int)binInW[i] > pmax) pmax = (int)binInW[i];
+      if ((int)binOutW[i] > pmax) pmax = (int)binOutW[i];
     }
+    lv_obj_t *c2 = makeChart(scr, gx, gy, gw, gh, 0, pmax);
+    navigable(c2, 2);
+    lv_obj_set_style_width(c2, 6, LV_PART_INDICATOR);  // show data-point dots
+    lv_obj_set_style_height(c2, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(c2, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_chart_set_point_count(c2, nb);
+    lv_chart_series_t *sin = lv_chart_add_series(c2, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_series_t *sout = lv_chart_add_series(c2, lv_color_hex(C_SKY), LV_CHART_AXIS_PRIMARY_Y);
+    for (int i = 0; i < nb; i++) {
+      bool empty = binSoc[i] < 0;
+      lv_chart_set_next_value(c2, sin, empty ? LV_CHART_POINT_NONE : (int)binInW[i]);
+      lv_chart_set_next_value(c2, sout, empty ? LV_CHART_POINT_NONE : (int)binOutW[i]);
+    }
+    if (D) yAxis(gy + 6, gy + gh - 6, pmax, "W");
+  }
+
+  // energy per bucket (bars)
+  if (geo(3, gx, gy, gw, gh)) {
+    bluetti_stats_t st;
+    bluetti_stats_get(&st);
+    float pin, pout;
+    if (g_statsOffset == 0) {  // current period: use the live running totals
+      pin = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
+      pout = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
+    } else {  // a past day/month/year: sum the reconstructed buckets
+      pin = pout = 0;
+      for (int i = 0; i < nb; i++) { pin += binIn[i]; pout += binOut[i]; }
+    }
+    char plab[32];
+    snprintf(plab, sizeof(plab), "%s  (%s)", datestr, gran);
+    lv_obj_t *ep = panel(scr, gx, gy, gw, gh, C_TILE, C_TILE_BD);
+    navigable(ep, 3);
+    const lv_font_t *f = D ? &lv_font_montserrat_20 : &lv_font_montserrat_14;
+    lbl(ep, "ENERGY (Wh)", C_DIM, f, 16, 8);
+    lbl(ep, "IN", C_GREEN, f, D ? 200 : 180, 8);
+    lbl(ep, "OUT", C_SKY, f, D ? 260 : 230, 8);
+    char tt[128], ea[24], eb[24];
+    fmtEnergyF(ea, sizeof(ea), pin);
+    fmtEnergyF(eb, sizeof(eb), pout);
+    snprintf(tt, sizeof(tt), "%s  IN %s  OUT %s", plab, ea, eb);
+    lbl(ep, tt, C_LIGHT, f, D ? 360 : 320, 8);
+
+    float mx = 1.0f;
+    for (int i = 0; i < nb; i++) {
+      if (binIn[i] > mx) mx = binIn[i];
+      if (binOut[i] > mx) mx = binOut[i];
+    }
+    const char *mon3[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int colW = (gw - 30) / nb, barW = colW / 2 - 2;
+    if (barW < 3) barW = 3;
+    const int baseY = gh - 38, maxH = gh - 78;
+    for (int i = 0; i < nb; i++) {
+      int cx = 16 + i * colW;
+      int hi = (int)(maxH * binIn[i] / mx), ho = (int)(maxH * binOut[i] / mx);
+      if (hi > 0) {
+        lv_obj_t *b = panel(ep, cx, baseY - hi, barW, hi, C_GREEN, C_GREEN);
+        lv_obj_set_style_radius(b, 1, 0);
+      }
+      if (ho > 0) {
+        lv_obj_t *b = panel(ep, cx + barW + 1, baseY - ho, barW, ho, C_SKY, C_SKY);
+        lv_obj_set_style_radius(b, 1, 0);
+      }
+      // sparse x labels: DAY every 3h, MONTH every 5d, YEAR every month
+      bool show = (g_statsPeriod == 0) ? (i % 3 == 0) : (g_statsPeriod == 1) ? (i == 0 || (i + 1) % 5 == 0) : true;
+      if (show) {
+        char xl[6];
+        if (g_statsPeriod == 2)
+          snprintf(xl, sizeof(xl), "%s", mon3[i]);
+        else
+          snprintf(xl, sizeof(xl), "%d", g_statsPeriod == 0 ? i : i + 1);  // hour 0.. or day 1..
+        lbl(ep, xl, C_DIM, f, cx, baseY + 6);
+      }
+    }
+    if (D) yAxis(gy + baseY - maxH, gy + baseY, (int)(mx + 0.5f), "");
   }
 
   // session peaks
   int pi = 0, po = 0, ms = 0;
   bluetti_trend_peaks(cur, &pi, &po, &ms);
-  lv_obj_t *pp = panel(scr, 250, 638, 990, 60, C_TILE, C_TILE_BD);
+  lv_obj_t *pp = panel(scr, 250, D ? 646 : 638, D ? 740 : 990, 60, C_TILE, C_TILE_BD);
   char pk[56];
   snprintf(pk, sizeof(pk), "PEAK IN %dW  OUT %dW  MIN SOC %d%%", pi, po, ms);
   lbl(pp, pk, C_LIGHT, &lv_font_montserrat_28, 18, 14);
-
+  if (D) {  // back to the three graphs
+    lv_obj_t *bk = panel(scr, 1006, 646, 234, 60, 0x0C141B, C_CYAN);
+    lv_obj_set_style_border_width(bk, 2, 0);
+    lv_obj_center(lbl(bk, "3 GRAPHS", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clkFast(bk, [](lv_event_t *) { g_statsDetail = 0; showStats(); }, nullptr);
+  }
 }
 
 // ---- device setup: registered slots (left) + nearby devices (right) ----

@@ -346,3 +346,4 @@ JA.update({
 JA.update({"EXP BATTERY (AUTO = detected)": "拡張バッテリー（自動＝検出した値）", "EXP BATTERY": "拡張バッテリー"})
 JA.update({"running  -  %d / %d units": "動作中  -  %d / %d 台", "not connected  -  write its program here": "未接続  -  ここでプログラムを書き込み"})
 JA.update({"MANUAL": "手動設定中"})
+JA.update({'-> say "Hey Siri, dengen"': '→「Hey Siri、電源」と話しかける'})

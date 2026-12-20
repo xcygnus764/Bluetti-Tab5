@@ -5629,6 +5629,10 @@ static void uiMain(void *) {
   bluetti_sound_set_volume(g_volume);
 
   showDashboard();
+  // the opening screen goes up at once, over the dashboard being built, so the
+  // empty dashboard is never seen while Bluetooth / Wi-Fi start
+  showDonate();
+  lv_refr_now(nullptr);
   ESP_LOGI(TAG, "dashboard built — running LVGL");
   perfTest("quiet");
 
@@ -5652,7 +5656,7 @@ static void uiMain(void *) {
   // events are handled promptly.
   vTaskPrioritySet(nullptr, 2);
 
-  showDonate();  // opening screen over the freshly built dashboard
+  if (g_donate) g_donateUntil = lv_tick_get() + 6000;  // its ~6 s count from here, start-up done
   uint32_t beat = 0;
   bootWdDone();
   while (true) {

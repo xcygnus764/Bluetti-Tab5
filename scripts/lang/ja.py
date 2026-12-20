@@ -358,3 +358,8 @@ JA.update({
 "light on / light off": "「点灯」「消灯」（外部ライト）",
 })
 JA.update({"3 GRAPHS": "3つのグラフ"})
+JA.update({
+".. (up)": ".. （上のフォルダ）", "folder": "フォルダ", "START": "先頭", "END": "末尾",
+"DELETE\n(hold)": "削除\n（長押し）", "Deleted: %.40s": "削除しました：%.40s", "Could not delete: %.40s": "削除できません：%.40s",
+"(no memory)": "（メモリ不足）", "(not a text file)": "（テキストのファイルではありません）",
+})

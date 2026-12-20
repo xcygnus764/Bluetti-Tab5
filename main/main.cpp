@@ -13,6 +13,8 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <algorithm>
+#include <strings.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -891,6 +893,7 @@ static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
 static void showDiag();
+static void showSdFiles();
 static void onSubFwOpen(lv_event_t *);
 static void showCommonPw();
 static char g_cpwBuf[12] = "";
@@ -3492,7 +3495,7 @@ static void showSettings() {
   } else {
     snprintf(sub, sizeof(sub), "not detected");
   }
-  setRow(list, y, "SD CARD", sub, g_sdOk ? C_GREEN : C_DIM, false, nullptr);
+  setRow(list, y, "SD CARD", sub, g_sdOk ? C_GREEN : C_DIM, g_sdOk, g_sdOk ? (lv_event_cb_t)[](lv_event_t *) { showSdFiles(); } : nullptr);
   setRow(list, y, "BACKUP NOW", "settings and units -> SD card", g_sdOk ? C_LIGHT : C_DIM, false, onBackupNow);
   setRow(list, y, "RESTORE", "hold: back from the SD card, then restart", g_sdOk ? C_AMBER : C_DIM, false,
          onRestoreNow, LV_EVENT_LONG_PRESSED);
@@ -5113,6 +5116,198 @@ static void showDiag() {
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+}
+
+// ---- SD CARD files (SETTINGS > SD CARD): look through the card, read a file,
+// delete one (hold DELETE). Folders open; ".." goes up. ----
+static char g_sdDir[160] = "/sdcard";
+static char g_sdName[96] = "";     // the file open in the viewer
+static int g_sdTail = 0;           // viewer: 0 the start of the file, 1 its end
+static int g_sdScrollY = 0;
+static char g_sdMsg[64] = "";
+static void showSdFile();
+struct SdEnt { char name[64]; bool dir; long size; time_t mt; };
+static void sdSize(char *b, size_t n, long v) {
+  if (v >= 1024L * 1024L) snprintf(b, n, "%.1f MB", v / 1048576.0);
+  else if (v >= 1024) snprintf(b, n, "%.1f KB", v / 1024.0);
+  else snprintf(b, n, "%ld B", v);
+}
+static void onSdEntry(lv_event_t *e) {
+  const char *nm = (const char *)lv_event_get_user_data(e);
+  if (!nm) return;
+  g_sdMsg[0] = 0;
+  if (strcmp(nm, "..") == 0) {
+    char *sl = strrchr(g_sdDir, '/');
+    if (sl && sl != g_sdDir && strcmp(g_sdDir, "/sdcard") != 0) *sl = 0;
+    g_sdScrollY = 0;
+    showSdFiles();
+    return;
+  }
+  char full[260];
+  snprintf(full, sizeof(full), "%s/%s", g_sdDir, nm);
+  struct stat stt;
+  if (stat(full, &stt) == 0 && S_ISDIR(stt.st_mode)) {
+    if (strlen(full) < sizeof(g_sdDir)) snprintf(g_sdDir, sizeof(g_sdDir), "%s", full);
+    g_sdScrollY = 0;
+    showSdFiles();
+    return;
+  }
+  snprintf(g_sdName, sizeof(g_sdName), "%s", nm);
+  g_sdTail = 0;
+  showSdFile();
+}
+static void onSdScroll(lv_event_t *e) { g_sdScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_target(e)); }
+static void showSdFiles() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "SD CARD", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lv_obj_t *path = lbl(scr, g_sdDir + 7 /* after /sdcard */, C_SKY, &lv_font_montserrat_28, 520, 70);
+  (void)path;
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { g_sdMsg[0] = 0; snprintf(g_sdDir, sizeof(g_sdDir), "/sdcard"); showSettings(); }, nullptr);
+  if (g_sdMsg[0]) lbl(scr, g_sdMsg, C_AMBER, &lv_font_montserrat_20, 250, 118);
+
+  // read the folder: folders first, then files, each by name
+  static SdEnt *ents = nullptr;  // PSRAM, reused
+  const int MAXE = 300;
+  if (!ents) ents = (SdEnt *)heap_caps_calloc(MAXE, sizeof(SdEnt), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  int n = 0;
+  if (ents) {
+    if (DIR *d = opendir(g_sdDir)) {
+      while (struct dirent *de = readdir(d)) {
+        if (de->d_name[0] == '.' || n >= MAXE) continue;
+        SdEnt &en = ents[n];
+        snprintf(en.name, sizeof(en.name), "%.63s", de->d_name);
+        char full[260];
+        snprintf(full, sizeof(full), "%.160s/%.63s", g_sdDir, de->d_name);
+        struct stat stt;
+        bool ok = stat(full, &stt) == 0;
+        en.dir = ok ? S_ISDIR(stt.st_mode) : de->d_type == DT_DIR;
+        en.size = ok ? (long)stt.st_size : 0;
+        en.mt = ok ? stt.st_mtime : 0;
+        n++;
+      }
+      closedir(d);
+    }
+    std::sort(ents, ents + n, [](const SdEnt &a, const SdEnt &b) {
+      if (a.dir != b.dir) return a.dir;
+      return strcasecmp(a.name, b.name) < 0;
+    });
+  }
+  lv_obj_t *list = lv_obj_create(scr);
+  lv_obj_set_pos(list, 250, 144);
+  lv_obj_set_size(list, 1010, 576);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_style_pad_all(list, 0, 0);
+  lv_obj_set_style_pad_bottom(list, 24, 0);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  lv_obj_add_event_cb(list, onSdScroll, LV_EVENT_SCROLL_END, nullptr);
+  int y = 0;
+  if (strcmp(g_sdDir, "/sdcard") != 0) setRow(list, y, ".. (up)", "", C_SKY, false, onSdEntry, LV_EVENT_CLICKED, (void *)"..");
+  if (n == 0) setRow(list, y, "(empty)", "", C_DIM, false, nullptr);
+  for (int i = 0; i < n; i++) {
+    char sub[64] = "", sz[16];
+    if (ents[i].dir) snprintf(sub, sizeof(sub), "folder");
+    else {
+      sdSize(sz, sizeof(sz), ents[i].size);
+      struct tm tmv;
+      if (ents[i].mt > 0 && localtime_r(&ents[i].mt, &tmv) && tmv.tm_year > 100)
+        snprintf(sub, sizeof(sub), "%s    %04d-%02d-%02d %02d:%02d", sz, tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                 tmv.tm_hour, tmv.tm_min);
+      else snprintf(sub, sizeof(sub), "%s", sz);
+    }
+    // the name stays as it is (no translation): raw label over the row
+    lv_obj_t *row = setRow(list, y, "", sub, C_LIGHT, true, onSdEntry, LV_EVENT_CLICKED, ents[i].name);
+    lv_obj_t *nl = lv_label_create(row);
+    lv_label_set_text(nl, ents[i].name);
+    lv_obj_set_style_text_font(nl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(nl, lv_color_hex(ents[i].dir ? C_CYAN : C_LIGHT), 0);
+    lv_obj_set_pos(nl, 24, 12);
+  }
+  lv_obj_update_layout(list);
+  if (g_sdScrollY > 0) lv_obj_scroll_to_y(list, g_sdScrollY, LV_ANIM_OFF);
+}
+static void onSdDelete(lv_event_t *) {  // held: delete the open file
+  char full[260];
+  snprintf(full, sizeof(full), "%s/%s", g_sdDir, g_sdName);
+  bool ok = remove(full) == 0;
+  snprintf(g_sdMsg, sizeof(g_sdMsg), ok ? "Deleted: %.40s" : "Could not delete: %.40s", g_sdName);
+  if (!ok) bluetti_sound_error();
+  showSdFiles();
+}
+static void showSdFile() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  char full[260];
+  snprintf(full, sizeof(full), "%s/%s", g_sdDir, g_sdName);
+  struct stat stt;
+  long size = stat(full, &stt) == 0 ? (long)stt.st_size : -1;
+  lv_obj_t *t = lv_label_create(scr);  // the file name as it is
+  lv_label_set_text(t, g_sdName);
+  lv_obj_set_style_text_font(t, &lv_font_montserrat_28, 0);
+  lv_obj_set_style_text_color(t, lv_color_hex(C_CYAN), 0);
+  lv_obj_set_pos(t, 250, 64);
+  char sz[24] = "";
+  if (size >= 0) sdSize(sz, sizeof(sz), size);
+  lbl(scr, sz, C_DIM, &lv_font_montserrat_20, 250, 100);
+
+  // buttons: start / end of the file, delete (hold), back
+  lv_obj_t *b1 = panel(scr, 520, 92, 150, 44, 0x0C141B, g_sdTail ? C_GRAY : C_CYAN);
+  lv_obj_center(lbl(b1, "START", g_sdTail ? C_SKY : C_CYAN, &lv_font_montserrat_20, 0, 0));
+  clk(b1, [](lv_event_t *) { g_sdTail = 0; showSdFile(); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *b2 = panel(scr, 680, 92, 150, 44, 0x0C141B, g_sdTail ? C_CYAN : C_GRAY);
+  lv_obj_center(lbl(b2, "END", g_sdTail ? C_CYAN : C_SKY, &lv_font_montserrat_20, 0, 0));
+  clk(b2, [](lv_event_t *) { g_sdTail = 1; showSdFile(); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *dl = panel(scr, 840, 64, 200, 72, 0x2A1012, 0x6B2630);
+  lv_obj_set_style_border_width(dl, 2, 0);
+  lv_obj_center(lbl(dl, "DELETE\n(hold)", 0xF08080, &lv_font_montserrat_20, 0, 0));
+  clk(dl, onSdDelete, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_t *bk = panel(scr, 1050, 64, 190, 72, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(bk, [](lv_event_t *) { showSdFiles(); }, nullptr);
+
+  // the text: 8 KB from the start or the end; other bytes shown as '.'
+  const int CAP = 8192;
+  char *buf = (char *)heap_caps_malloc(CAP + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  int got = 0, odd = 0;
+  if (buf) {
+    if (FILE *f = fopen(full, "rb")) {
+      if (g_sdTail && size > CAP) fseek(f, size - CAP, SEEK_SET);
+      got = (int)fread(buf, 1, CAP, f);
+      fclose(f);
+    }
+    for (int i = 0; i < got; i++) {
+      unsigned char c = (unsigned char)buf[i];
+      if (c == '\n' || c == '\t') continue;
+      if (c == '\r') { buf[i] = ' '; continue; }
+      if (c < 32 || c >= 127) { buf[i] = '.'; odd++; }
+    }
+    buf[got] = 0;
+  }
+  lv_obj_t *box = lv_obj_create(scr);
+  lv_obj_set_pos(box, 250, 146);
+  lv_obj_set_size(box, 1000, 566);
+  lv_obj_set_style_bg_color(box, lv_color_hex(C_TILE), 0);
+  lv_obj_set_style_border_color(box, lv_color_hex(C_TILE_BD), 0);
+  lv_obj_set_style_pad_all(box, 12, 0);
+  lv_obj_set_scroll_dir(box, LV_DIR_VER);
+  lv_obj_t *tx = lv_label_create(box);
+  lv_obj_set_width(tx, 970);
+  lv_label_set_long_mode(tx, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_font(tx, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(tx, lv_color_hex(C_LIGHT), 0);
+  if (!buf) lv_label_set_text(tx, "(no memory)");
+  else if (got == 0) lv_label_set_text(tx, "(empty)");
+  else if (odd > got / 10) lv_label_set_text(tx, "(not a text file)");
+  else lv_label_set_text(tx, buf);
+  free(buf);
+  if (g_sdTail) { lv_obj_update_layout(box); lv_obj_scroll_to_y(box, LV_COORD_MAX, LV_ANIM_OFF); }
 }
 
 // ---- ECO: auto turn-off of AC / DC output when idle (V2 units) ----

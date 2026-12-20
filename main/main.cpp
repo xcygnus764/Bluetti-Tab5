@@ -5384,8 +5384,8 @@ static void showCommonPw() {
   lbl(scr, bluetti_ble_common_is_set() ? "One password for all units  -  set"
                                        : "One password for all units  -  not set",
       C_LIGHT, &lv_font_montserrat_28, 250, 126);
-  lbl(scr, "Set the Bluetooth password your units share. A unit that uses it", C_DIM, &lv_font_montserrat_14, 250, 172);
-  lbl(scr, "connects with no password prompt. Others still ask.", C_DIM, &lv_font_montserrat_14, 250, 196);
+  lbl(scr, "Set the Bluetooth password your units share. A unit that uses it", C_DIM, &lv_font_montserrat_20, 250, 166);
+  lbl(scr, "connects with no password prompt. Others still ask.", C_DIM, &lv_font_montserrat_20, 250, 194);
   if (g_cpwMsg[0]) lbl(scr, g_cpwMsg, g_cpwCol, &lv_font_montserrat_28, 250, 222);
 
   lv_obj_t *box = panel(scr, 250, 270, 360, 60, C_TILE, C_TILE_BD);
@@ -5399,8 +5399,8 @@ static void showCommonPw() {
   lv_obj_center(lbl(sh, "SHOW", C_SKY, &lv_font_montserrat_28, 0, 0));
   clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
 
-  pwButton(scr, 250, 346, 200, "< BACK", C_SKY, onCommonBack);
-  if (bluetti_ble_common_is_set()) pwButton(scr, 470, 346, 200, "CLEAR", C_AMBER, onCommonClear);
+  pwButton(scr, 756, 270, 200, "< BACK", C_SKY, onCommonBack);  // beside the box: the keyboard is below
+  if (bluetti_ble_common_is_set()) pwButton(scr, 972, 270, 200, "CLEAR", C_AMBER, onCommonClear);
   drawKeypad(scr);
 }
 

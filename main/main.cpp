@@ -916,6 +916,7 @@ static lv_obj_t *resetScreen() {
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
   g_screenTick = nullptr;
   g_settingsActive = false;
+  bluetti_obd_view(false);  // only the PRIUS screen uses the OBD adapter (it turns this back on)
   lv_obj_t *scr = lv_screen_active();
   lv_obj_clean(scr);
   if (g_qrBuf) {  // free the QR image buffer once its canvas is gone
@@ -1108,45 +1109,19 @@ static void bleDotsCreate(lv_obj_t *status) {
 }
 
 // Outside temperature in the place of the date: from the weather at home
-// (/weather page) for everyone; in the hidden PRIUS mode the car's own outside
-// and cabin sensors while it is READY. Back to the date with nothing to show.
+// (/weather page). Back to the date with nothing to show.
 static lv_obj_t *g_dateLbl = nullptr, *g_carLbl = nullptr;
 static void carTempRefresh() {  // ~1 s, whatever screen is shown
   if (!g_carLbl || !g_dateLbl) return;
   char t[48] = "";
-  bool live = false;
+  bool live = true;
   int wt10 = 0, wage = -1;
-  bool wx = bluetti_weather_temp(&wt10, &wage) && wage < 30 * 60;  // weather at home (/weather page)
-  if (!bluetti_obd_enabled()) {
-    // keep the date (short) beside it: "20 Dec  12C"
-    if (wx) {
-      struct tm tmv;
-      char dd[12] = "";
-      if (nowTm(&tmv)) strftime(dd, sizeof(dd), "%d %b  ", &tmv);
-      snprintf(t, sizeof(t), "%s%dC", dd, (wt10 + (wt10 >= 0 ? 5 : -5)) / 10);
-    }
-    live = true;  // normal brightness
-  } else {
-    bluetti_prius_t p;
-    bluetti_obd_prius(&p);
-    // OUT: the car's sensor while READY; car off: the weather at home (fetched
-    // every 15 min on the home Wi-Fi), else the car's last reading for 20 min.
-    // IN: the car's A/C sensor, only while READY.
-    live = p.valid && p.age_s >= 0 && p.age_s < 60;
-    bool kept = live || (p.temp_age_s >= 0 && p.temp_age_s < 20 * 60);
-    char o[12] = "--", c[12] = "--";
-    bool any = false;
-    if (live && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
-    else if (wx) { snprintf(o, sizeof(o), "%d", (wt10 + (wt10 >= 0 ? 5 : -5)) / 10); any = true; }
-    else if (kept && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
-    if (live && p.cabin10 > -1000) {  // cabin only while READY (the A/C ECU sleeps with the car off)
-      snprintf(c, sizeof(c), "%d", (p.cabin10 + (p.cabin10 >= 0 ? 5 : -5)) / 10);
-      any = true;
-    }
-    if (any) {
-      if (live) snprintf(t, sizeof(t), "OUT %sC IN %sC", o, c);
-      else snprintf(t, sizeof(t), "OUT %sC", o);  // car off: outside only
-    }
+  // the weather at home (/weather page), the date (short) beside it: "20 Dec  12C"
+  if (bluetti_weather_temp(&wt10, &wage) && wage < 30 * 60) {
+    struct tm tmv;
+    char dd[12] = "";
+    if (nowTm(&tmv)) strftime(dd, sizeof(dd), "%d %b  ", &tmv);
+    snprintf(t, sizeof(t), "%s%dC", dd, (wt10 + (wt10 >= 0 ? 5 : -5)) / 10);
   }
   bool car = t[0] != 0;
   if (car) {
@@ -4286,8 +4261,6 @@ static unsigned priusSig() {
   for (int i = 0; i < 4; i++) sig = sig * 31u + (unsigned)p.t10[i];
   sig = sig * 31u + (unsigned)(p.soc_lo + p.soc_hi * 3 + p.dl_lo * 5 + p.dl_hi * 7 + p.bt_lo * 11 + p.bt_hi * 13 +
                                p.aux_lo * 17 + p.aux_hi * 19 + p.pk_lo / 100 * 23 + p.pk_hi / 100 * 29);
-  int dw = 0;
-  int ds = bluetti_obd_door_state(&dw);
   char last[64];
   int age = bluetti_remote_last(last, sizeof(last));
   unsigned rs = (unsigned)bluetti_remote_pair_left() * 7u + (age >= 0 && age < 20 ? 1u + (unsigned)strlen(last) * 3u + (unsigned)last[0] : 0u) +
@@ -4295,7 +4268,7 @@ static unsigned priusSig() {
   bluetti_obd_car_t cr;
   bluetti_obd_car(&cr);
   unsigned cs = (cr.registered ? 1u : 0u) + (unsigned)cr.state * 2u + (cr.linked ? 16u : 0u) + (cr.cur_has_vin ? 32u : 0u);
-  return (((sig * 31u + (unsigned)p.aux_mv) * 31u + (unsigned)(ds * 4 + dw)) * 31u + rs) * 31u + cs;
+  return (((sig * 31u + (unsigned)p.aux_mv) * 31u + 0u) * 31u + rs) * 31u + cs;
 }
 static void priusTick() {
   if (uiBusy() || lv_tick_elaps(g_priusAt) < 1000) return;
@@ -4315,7 +4288,7 @@ static lv_obj_t *carLine(lv_obj_t *parent, int x, int y) {
     else snprintf(b, sizeof(b), "MY CAR: not registered (wait for the adapter)");
     col = C_AMBER;
   } else {
-    const char *st = c.state == 1 ? "this is my car" : c.state == 2 ? "ANOTHER CAR - doors blocked" :
+    const char *st = c.state == 1 ? "this is my car" : c.state == 2 ? "ANOTHER CAR" :
                      c.state == 3 ? "VIN not checked (car off?) - adapter matches" : "checking";
     snprintf(b, sizeof(b), "MY CAR: adapter%s%s%s - %s   (hold to forget)", c.has_vin ? " + VIN ...." : "",
              c.has_vin ? c.reg_tail : "", "", st);
@@ -4338,6 +4311,7 @@ static lv_obj_t *carLine(lv_obj_t *parent, int x, int y) {
 static void showPrius() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
+  bluetti_obd_view(true);  // talk to the adapter while this screen is open
   g_screenTick = priusTick;
   g_priusSig = priusSig();
   g_priusAt = lv_tick_get();
@@ -4360,21 +4334,7 @@ static void showPrius() {
     }, LV_EVENT_LONG_PRESSED_REPEAT, nullptr);
   }
   char b[96];
-  // door lock / unlock: hold the button (a brush of the finger does nothing)
   {
-    bool can = st.state == 2 || (p.valid && p.age_s >= 0 && p.age_s <= 10);
-    for (int k = 0; k < 2; k++) {
-      uint32_t c = !can ? C_GRAY : k == 0 ? C_AMBER : C_SKY;
-      lv_obj_t *bt = panel(scr, 500 + k * 150, 62, k == 0 ? 136 : 150, 52, 0x0C141B, c);
-      lv_obj_set_style_border_width(bt, 2, 0);
-      lv_obj_t *t = lbl(bt, k == 0 ? "LOCK" : "UNLOCK", c, &lv_font_montserrat_28, 0, 0);
-      lv_obj_center(t);
-      if (can)
-        clk(bt, [](lv_event_t *e) {
-              bluetti_obd_door(lv_event_get_user_data(e) != nullptr);
-              showPrius();
-            }, LV_EVENT_LONG_PRESSED, k == 0 ? (void *)1 : nullptr);
-    }
     {  // pocket remote: tap = pairing for 30 s, hold = forget all
       int pl = bluetti_remote_pair_left();
       uint32_t c = pl > 0 ? C_GREEN : C_DIM;
@@ -4389,17 +4349,7 @@ static void showPrius() {
         if (++s_pairHold == 26) { bluetti_remote_forget_all(); showPrius(); }
       }, LV_EVENT_LONG_PRESSED_REPEAT, nullptr);
     }
-    int dw = 0;
-    int ds = bluetti_obd_door_state(&dw);
-    const char *m;
-    char rf[40];
-    if (ds == 1) m = "sending...";
-    else if (ds == 2) m = dw == 1 ? "LOCK: OK" : "UNLOCK: OK";
-    else if (ds == 3) {
-      snprintf(rf, sizeof(rf), "refused by the car (%02X)", bluetti_obd_door_nrc());
-      m = rf;
-    } else if (ds == 4) m = "no answer";
-    else m = can ? "hold to send" : "adapter not ready";
+    const char *m = "";
     // the pocket remote's latest news wins while it is fresh (or pairing runs)
     char rm[96];
     int pl = bluetti_remote_pair_left();
@@ -4410,16 +4360,14 @@ static void showPrius() {
       char last[64];
       int age = bluetti_remote_last(last, sizeof(last));
       if (age >= 0 && age < 20) {
-        // the car's answer once there is one, else what the remote asked for
-        bool door = ds >= 1 && strstr(last, "sent to the car");
-        snprintf(rm, sizeof(rm), "remote: %s", door ? m : last);
+        snprintf(rm, sizeof(rm), "remote: %s", last);
         m = rm;
-      } else if (ds == 0) {
-        snprintf(rm, sizeof(rm), "%s  (remotes: %d)", m, bluetti_remote_count());
+      } else {
+        snprintf(rm, sizeof(rm), "remotes: %d", bluetti_remote_count());
         m = rm;
       }
     }
-    lv_obj_t *ml = lbl(scr, m, ds == 2 ? C_GREEN : ds >= 3 ? C_RED : C_DIM, &lv_font_montserrat_14, 0, 0);
+    lv_obj_t *ml = lbl(scr, m, C_DIM, &lv_font_montserrat_14, 0, 0);
     lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -24, 100);
   }
   {

@@ -6,9 +6,10 @@
 //    radio has a free one, and it never delays the BLUETTI polling.
 //  - Read only: only a fixed list of AT commands and OBD reads (mode 01,
 //    and Toyota mode 21 "read data by local id") can be sent. Nothing that
-//    clears codes or writes to the car. The one exception: door lock /
-//    unlock (two fixed commands to the body ECU), only when asked for on the
-//    Tab5 screen - not from the web page.
+//    clears codes or writes to the car. The Tab5 sends no door commands
+//    (the pocket remote does that itself).
+//  - The adapter is used only while the PRIUS screen is open; otherwise it
+//    is left free for the pocket remote.
 //  - The car is not woken while parked: ATRV (the adapter's own voltage
 //    reading, no CAN traffic) decides; ECU reads only while the 12 V system is
 //    being charged (READY, about 13.2 V and up).
@@ -73,20 +74,11 @@ struct bluetti_prius_t {
 };
 void bluetti_obd_prius(bluetti_prius_t *out);
 
-// Door lock / unlock, from the Tab5 screen only. False if the adapter is not
-// ready or a command is still running.
-bool bluetti_obd_door(bool lock);
-// 0 nothing yet, 1 sending, 2 ECU said OK, 3 ECU refused, 4 no answer.
-// *what: 1 lock, 2 unlock (the last command).
-int bluetti_obd_door_state(int *what);
-// The car's reason code when it refused (negative response 7F 30 xx), 0 none.
-int bluetti_obd_door_nrc(void);
-
 // Let go of the adapter and leave it alone for a while: the pocket remote
 // (StickS3) connects to it itself to lock / unlock the doors.
 void bluetti_obd_release(int seconds);
-// "My car": connect only to the registered adapter, and refuse door commands
-// when the VIN (read with the car on) is another car's.
+void bluetti_obd_view(bool on);  // PRIUS screen open: talk to the adapter; closed: leave it to the stick
+// "My car": connect only to the registered adapter.
 struct bluetti_obd_car_t {
   bool registered, has_vin;
   char reg_tail[5];   // last 4 of the registered VIN ("" without)

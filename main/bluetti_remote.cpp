@@ -170,9 +170,9 @@ bool bluetti_remote_on_adv(const struct ble_gap_disc_desc *d) {
     portEXIT_CRITICAL(&s_mux);
     save(slot);
     if (cmd == BLUETTI_REMOTE_LOCK || cmd == BLUETTI_REMOTE_UNLOCK) {
-      bool lock = cmd == BLUETTI_REMOTE_LOCK;
-      bool ok = bluetti_obd_door(lock);
-      note("%s %s", lock ? "LOCK" : "UNLOCK", ok ? "sent to the car" : "- adapter not ready");
+      // the Tab5 no longer sends door commands: the stick does it itself
+      bluetti_obd_release(20);
+      note("%s: adapter handed over (20 s)", cmd == BLUETTI_REMOTE_LOCK ? "LOCK" : "UNLOCK");
     } else if (cmd == BLUETTI_REMOTE_STICK_LOCK || cmd == BLUETTI_REMOTE_STICK_UNLOCK) {
       bluetti_obd_release(20);
       note("stick %s: adapter handed over (20 s)", cmd == BLUETTI_REMOTE_STICK_LOCK ? "LOCK" : "UNLOCK");

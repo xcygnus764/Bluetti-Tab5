@@ -83,13 +83,11 @@ static char s_cur_tail[5] = "";
 static volatile bool s_quiet = false;  // planned reconnect: no connection chatter in the log
 static volatile bool s_released = false;  // the pocket remote took the adapter: start over afterwards
 static int s_silent = 0;  // commands in a row with no answer at all
-static volatile int s_door_req = 0;    // 1 lock, 2 unlock (from the screen)
-static volatile int s_door_state = 0;  // bluetti_obd_door_state()
-static volatile int s_door_what = 0;   // last command: 1 lock, 2 unlock
-static volatile int s_door_nrc = 0;    // the car's reason when it refused (7F 30 xx)
+// The Tab5 talks to the adapter only while the PRIUS screen is open; the rest
+// of the time the adapter is free for the pocket remote (StickS3).
+static volatile bool s_want = false;
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
-static int64_t s_tmp_us = 0;  // time outside / cabin was last read (READY)
 static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
 static const char *SD_CSV = "/sdcard/PRIUS.CSV";
 static const long SD_CSV_MAX = 16L * 1024 * 1024;
@@ -212,6 +210,7 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
   if (!name_is_obd(n)) return false;
   if (s_car.used && (d->addr.type != s_car.mac.type || memcmp(d->addr.val, s_car.mac.val, 6) != 0))
     return true;  // someone else's adapter: never connect
+  if (!s_want) return true;  // PRIUS screen not open: leave the adapter to the stick
   if (s_state == ST_REST && esp_timer_get_time() < s_rest_until) return true;
   if (s_state != ST_SEARCH && s_state != ST_REST) return true;  // already ours
   if (bluetti_ble_ext_connect(&d->addr, gap_cb, nullptr)) {
@@ -448,16 +447,7 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
 // Toyota 21 (read data by local id). Anything else - clearing
 // codes (04 / 14), output control (2F / 30), routines (31), writes (2E / 3B) -
 // is refused here, whoever asks.
-static bool s_door_window = false;  // true only inside door_send()
 static bool allowed(const char *c) {
-  // The one write: door lock / unlock to the body ECU (750, extended address 40),
-  // Techstream's active test. Only these exact commands, only from door_send().
-  if (s_door_window) {
-    static const char *const D[] = {"ATSH750", "ATCEA40", "ATCER40", "ATCEA", "ATCRA758", "ATCRA", "ATFCSM0",
-                                    "3011068000", "3011064000"};
-    for (const char *d : D)
-      if (strcmp(c, d) == 0) return true;
-  }
   static const char *const AT[] = {"ATZ", "ATE0", "ATL0", "ATS0", "ATS1", "ATH0", "ATH1", "ATSP6", "ATRV", "ATI",
                                    "ATDPN", "ATCAF1", "ATAT1", "ATST64", "ATSH7DF", "ATSH7E0", "ATSH7E2", "ATSH7E3",
                                    // receive filter and flow control: only change how the adapter
@@ -465,9 +455,7 @@ static bool allowed(const char *c) {
                                    "ATCRA", "ATCRA7E8", "ATCRA7EA", "ATCRA7EB", "ATFCSH7E2", "ATFCSH7E3", "ATFCSD300000",
                                    "ATFCSM0", "ATFCSM1",
                                    // body ECU (750, extended address 40, answers on 758): reads only
-                                   "ATSH750", "ATCRA758", "ATCEA40", "ATCEA", "ATCERF1", "ATCER40",
-                                   // A/C amplifier (7C4, answers on 7CC): room temperature, read only
-                                   "ATSH7C4", "ATCRA7CC"};
+                                   "ATSH750", "ATCRA758", "ATCEA40", "ATCEA", "ATCERF1", "ATCER40"};
   for (const char *a : AT)
     if (strcmp(c, a) == 0) return true;
   size_t n = strlen(c);
@@ -705,7 +693,7 @@ static void car_check(void) {
   if (!s_car.used) s_car_state = s_cur_has ? 0 : 3;
   else if (!s_cur_has || !s_car.has_vin) s_car_state = 3;
   else s_car_state = memcmp(s_cur_fp, s_car.fp, 32) == 0 ? 1 : 2;
-  obd_log("car check: %s", s_car_state == 1 ? "my car" : s_car_state == 2 ? "ANOTHER CAR - doors blocked" :
+  obd_log("car check: %s", s_car_state == 1 ? "my car" : s_car_state == 2 ? "ANOTHER CAR" :
                            s_car_state == 3 ? "no VIN answer (car off?) - the adapter address decides" :
                            "VIN read (not registered yet)");
 }
@@ -785,40 +773,6 @@ static void sweep(void) {
   cmd_log("ATSH7DF");
   obd_log("==== sweep %d done ====", s_sweeps);
   s_sweeping = false;
-}
-
-// ---- door lock / unlock (the only write) --------------------------------
-// Body ECU 750 with extended address 40, mode 30 (input/output control):
-// 30 11 06 80 00 = lock, 30 11 06 40 00 = unlock (as found on the ZVW40
-// Prius alpha). The answer comes from 758. Afterwards every setting goes back
-// to the plain read-only state; the live reads set themselves up again.
-static void door_send(int what) {
-  s_door_state = 1;
-  s_door_what = what;
-  obd_log("==== door %s (asked on the screen) ====", what == 1 ? "LOCK" : "UNLOCK");
-  s_door_window = true;
-  std::string a;
-  int result = 4;
-  // The body ECU answers on 758 with extended address 40 (found in the probe
-  // sweep: ATCER40 needed to see it).
-  if (cmd_log("ATFCSM0") && cmd_log("ATSH750") && cmd_log("ATCRA758") && cmd_log("ATCEA40") && cmd_log("ATCER40")) {
-    const char *c = what == 1 ? "3011068000" : "3011064000";
-    if (cmd_log(c, 3000, &a)) {
-      if (a.find(" 70 ") != std::string::npos || a.find(" 70") == a.size() - 3) result = 2;  // positive (30 + 40)
-      else if (a.find("7F") != std::string::npos) {                                         // refused
-        result = 3;
-        size_t k = a.find("7F 30 ");
-        s_door_nrc = k != std::string::npos ? (int)strtol(a.substr(k + 6, 2).c_str(), nullptr, 16) : 0;
-      }
-      else result = 4;                                                                       // NO DATA / other
-    }
-  }
-  cmd_log("ATCEA");
-  cmd_log("ATCRA");
-  s_door_window = false;
-  s_door_state = result;
-  obd_log("door %s: %s", what == 1 ? "LOCK" : "UNLOCK",
-          result == 2 ? "ECU said OK" : result == 3 ? "ECU refused" : "no answer");
 }
 
 // ---- live values (READY) ----------------------------------------------
@@ -923,7 +877,6 @@ static void csv_line(const bluetti_prius_t &p) {
 // coolant / outside every 5th, resistances every 20th.
 static int s_round = 0;
 static int s_live_fail = 0;
-static int s_cabin_fail = 0;  // A/C ECU reads in a row without an answer
 static void live_poll(void) {
   bluetti_prius_t p;
   portENTER_CRITICAL(&s_pr_mux);
@@ -964,26 +917,6 @@ static void live_poll(void) {
     }
     vTaskDelay(pdMS_TO_TICKS(30));
     if (ask("0105", 0x01, 0x05, d, sizeof(d), &n)) p.coolant = d[0] - 40;
-    vTaskDelay(pdMS_TO_TICKS(30));
-    if (ask("0146", 0x01, 0x46, d, sizeof(d), &n)) p.ambient = d[0] - 40;
-    // Cabin temperature from the A/C amplifier (7C4 -> 7CC, mode 21 PID 21,
-    // Techstream "Room Temp": A * 0.25 - 6.5 C). A single-frame answer, so only
-    // the header and the receive filter change; straight back to 7E2 after.
-    // An A/C ECU that never answers (asleep, other model) is left alone after 3 tries.
-    if (s_cabin_fail < 3) {
-      vTaskDelay(pdMS_TO_TICKS(30));
-      std::string a;
-      bool got = false;
-      if (cmd("ATSH7C4", a) && cmd("ATCRA7CC", a) && ask("2121", 0x21, 0x21, d, sizeof(d), &n)) {
-        int c10 = d[0] * 5 / 2 - 65;
-        if (p.cabin10 <= -1000) obd_log("cabin (A/C ECU 7C4): %.1f C", c10 / 10.0);
-        p.cabin10 = c10;
-        got = true;
-      }
-      s_cabin_fail = got ? 0 : s_cabin_fail + 1;
-      if (!got && s_cabin_fail == 3) obd_log("cabin: A/C ECU 7C4 does not answer - stop asking");
-      if (!(cmd("ATSH7E2", a) && cmd("ATCRA7EA", a))) live_setup();
-    }
   }
   if (s_round % 20 == 0) {
     vTaskDelay(pdMS_TO_TICKS(30));
@@ -1003,11 +936,9 @@ static void live_poll(void) {
   }
   if (p.temp_valid) pk((p.t10[1] + p.t10[2] + p.t10[3]) / 3, p.bt_lo, p.bt_hi);
   if (p.aux_mv > 0) pk(p.aux_mv, p.aux_lo, p.aux_hi);
-  bool tmp = s_round % 5 == 0 && (p.ambient > -100 || p.cabin10 > -1000);
   portENTER_CRITICAL(&s_pr_mux);
   s_pr = p;
   if (blocks) s_pr_us = esp_timer_get_time();
-  if (tmp) s_tmp_us = esp_timer_get_time();
   portEXIT_CRITICAL(&s_pr_mux);
   if (blocks && s_round % 3 == 0) csv_line(p);  // about every 10 s
   if (blocks && s_round % 20 == 0)
@@ -1026,7 +957,6 @@ static void pr_reset(void) {
   s_pr.cabin10 = -1000;
   s_pr.soc_lo = s_pr.dl_lo = s_pr.pk_lo = s_pr.bt_lo = s_pr.aux_lo = 1 << 30;  // nothing seen yet
   s_pr.soc_hi = s_pr.dl_hi = s_pr.pk_hi = s_pr.bt_hi = s_pr.aux_hi = -(1 << 30);
-  s_cabin_fail = 0;
   portEXIT_CRITICAL(&s_pr_mux);
 }
 
@@ -1048,6 +978,15 @@ static void obd_task(void *) {
       inited = false;
       live = false;
       s_quiet = false;
+    }
+    if (!s_want && s_linked) {  // PRIUS screen closed: the adapter goes back to the stick
+      obd_log("PRIUS screen closed - letting go of the adapter");
+      ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+      inited = false;
+      live = false;
+      planned = false;
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
     }
     if (!s_linked || !s_subscribed) {
       if (!planned) {
@@ -1101,12 +1040,6 @@ static void obd_task(void *) {
       ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
-    }
-    if (s_door_req) {
-      int w = s_door_req;
-      s_door_req = 0;
-      door_send(w);
-      live = false;  // header / filters changed: set the live reads up again
     }
     int64_t now = esp_timer_get_time();
     // ATRV only outside the live reads: the adapter went silent each time
@@ -1248,21 +1181,10 @@ int bluetti_obd_log(char *out, int maxn) {
   return n;
 }
 
-bool bluetti_obd_door(bool lock) {
-  if (s_car_state == 2) {  // the VIN says this is not the registered car
-    obd_log("door %s refused: not my car", lock ? "LOCK" : "UNLOCK");
-    return false;
-  }
-  // during a 25 s link refresh the request waits a second or two for the link
-  if ((s_state != ST_READY && !s_quiet) || s_door_state == 1 || s_door_req) return false;
-  s_door_state = 1;
-  s_door_req = lock ? 1 : 2;
-  return true;
-}
-int bluetti_obd_door_nrc(void) { return s_door_nrc; }
-int bluetti_obd_door_state(int *what) {
-  if (what) *what = s_door_what;
-  return s_door_state;
+void bluetti_obd_view(bool on) {
+  if (s_want == on) return;
+  s_want = on;
+  if (on && s_state == ST_REST) s_state = ST_SEARCH;  // the screen was opened: look right away
 }
 
 void bluetti_obd_car(bluetti_obd_car_t *o) {
@@ -1318,9 +1240,9 @@ void bluetti_obd_note(const char *fmt, ...) {
 void bluetti_obd_prius(bluetti_prius_t *o) {
   portENTER_CRITICAL(&s_pr_mux);
   *o = s_pr;
-  int64_t t = s_pr_us, tt = s_tmp_us;
+  int64_t t = s_pr_us;
   portEXIT_CRITICAL(&s_pr_mux);
-  o->temp_age_s = tt ? (int)((esp_timer_get_time() - tt) / 1000000) : -1;
+  o->temp_age_s = -1;
   o->age_s = t ? (int)((esp_timer_get_time() - t) / 1000000) : -1;
   if (!s_ready_car || !s_linked) o->valid = false;
 }

@@ -116,6 +116,7 @@ static int g_dashShownPanel = -1;
 // units[i] mirror BLE link slot i.
 static bool g_live_connected = false;  // is the *current* unit connected
 static int g_screen = 0;               // 0 dashboard, 1 overview, 2 sub-screen
+static const char *const WDAY_JA[7] = {"\xE6\x97\xA5", "\xE6\x9C\x88", "\xE7\x81\xAB", "\xE6\xB0\xB4", "\xE6\x9C\xA8", "\xE9\x87\x91", "\xE5\x9C\x9F"};  // 日月火水木金土
 static int g_lang = 1;  // UI language: 1 Japanese (default), 0 English (SETUP > LANGUAGE)
 static volatile bool g_fwNew = false;  // a newer firmware is published (set by the background OTA check)
 static bool g_settingsActive = false;  // true while the SETTINGS screen is shown (SETUP again -> FIRMWARE)
@@ -1232,8 +1233,8 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
     struct tm tmv;
     char dd[24] = "";
     if (nowTm(&tmv)) {
-      if (g_lang) snprintf(dd, sizeof(dd), "%d\xE6\x9C\x88%d\xE6\x97\xA5  ", tmv.tm_mon + 1, tmv.tm_mday);  // 12月20日
-      else strftime(dd, sizeof(dd), "%d %b  ", &tmv);
+      if (g_lang) snprintf(dd, sizeof(dd), "%d\xE6\x9C\x88%d\xE6\x97\xA5(%s)  ", tmv.tm_mon + 1, tmv.tm_mday, WDAY_JA[tmv.tm_wday % 7]);  // 12月20日(日)
+      else strftime(dd, sizeof(dd), "%a %d %b  ", &tmv);
     }
     snprintf(t, sizeof(t), g_lang ? "%s%d\xE2\x84\x83" : "%s%dC", dd, (wt10 + (wt10 >= 0 ? 5 : -5)) / 10);
   }
@@ -1262,8 +1263,9 @@ static void statusBar(lv_obj_t *scr) {
   if (nowTm(&t)) {
     char hm[8], dt[40];
     snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
-    if (g_lang) snprintf(dt, sizeof(dt), "%d\xE5\xB9\xB4%d\xE6\x9C\x88%d\xE6\x97\xA5", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);  // 2026年12月20日
-    else strftime(dt, sizeof(dt), "%d %b %Y", &t);
+    if (g_lang) snprintf(dt, sizeof(dt), "%d\xE5\xB9\xB4%d\xE6\x9C\x88%d\xE6\x97\xA5(%s)", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                         WDAY_JA[t.tm_wday % 7]);  // 2026年12月20日(日)
+    else strftime(dt, sizeof(dt), "%a %d %b %Y", &t);
     lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 12);
     g_dateLbl = lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
   } else {

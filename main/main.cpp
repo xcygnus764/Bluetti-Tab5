@@ -5156,6 +5156,41 @@ static void onSdEntry(lv_event_t *e) {
   g_sdTail = 0;
   showSdFile();
 }
+// delete a folder with everything in it; returns the number of files removed (-1: failed)
+static int sdRmTree(const char *path, int depth = 0) {
+  if (depth > 8) return -1;
+  int n = 0;
+  DIR *d = opendir(path);
+  if (!d) return -1;
+  while (struct dirent *de = readdir(d)) {
+    if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+    char full[300];
+    snprintf(full, sizeof(full), "%.200s/%.63s", path, de->d_name);
+    struct stat stt;
+    if (stat(full, &stt) == 0 && S_ISDIR(stt.st_mode)) {
+      int k = sdRmTree(full, depth + 1);
+      if (k < 0) { closedir(d); return -1; }
+      n += k;
+    } else if (remove(full) == 0) {
+      n++;
+    }
+  }
+  closedir(d);
+  return rmdir(path) == 0 ? n : -1;
+}
+static void onSdRmDir(lv_event_t *) {  // held: delete the folder on screen, then go up
+  if (strcmp(g_sdDir, "/sdcard") == 0) return;  // never the whole card
+  char name[64];
+  const char *sl = strrchr(g_sdDir, '/');
+  snprintf(name, sizeof(name), "%.63s", sl ? sl + 1 : g_sdDir);
+  int n = sdRmTree(g_sdDir);
+  if (n >= 0) snprintf(g_sdMsg, sizeof(g_sdMsg), "Deleted folder %.30s (%d files)", name, n);
+  else { snprintf(g_sdMsg, sizeof(g_sdMsg), "Could not delete: %.40s", name); bluetti_sound_error(); }
+  char *up = strrchr(g_sdDir, '/');
+  if (up && up != g_sdDir) *up = 0;
+  g_sdScrollY = 0;
+  showSdFiles();
+}
 static void onSdScroll(lv_event_t *e) { g_sdScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_target(e)); }
 static void showSdFiles() {
   g_screen = 2;
@@ -5213,7 +5248,13 @@ static void showSdFiles() {
   lv_obj_set_scroll_dir(list, LV_DIR_VER);
   lv_obj_add_event_cb(list, onSdScroll, LV_EVENT_SCROLL_END, nullptr);
   int y = 0;
-  if (strcmp(g_sdDir, "/sdcard") != 0) setRow(list, y, ".. (up)", "", C_SKY, false, onSdEntry, LV_EVENT_CLICKED, (void *)"..");
+  if (strcmp(g_sdDir, "/sdcard") != 0) {
+    setRow(list, y, ".. (up)", "", C_SKY, false, onSdEntry, LV_EVENT_CLICKED, (void *)"..");
+    lv_obj_t *rm = setRow(list, y, "DELETE THIS FOLDER", "hold: the folder and everything in it", 0xF08080, false, onSdRmDir,
+                          LV_EVENT_LONG_PRESSED);
+    lv_obj_set_style_bg_color(rm, lv_color_hex(0x2A1012), 0);
+    lv_obj_set_style_border_color(rm, lv_color_hex(0x6B2630), 0);
+  }
   if (n == 0) setRow(list, y, "(empty)", "", C_DIM, false, nullptr);
   for (int i = 0; i < n; i++) {
     char sub[64] = "", sz[16];

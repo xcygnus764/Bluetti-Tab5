@@ -363,3 +363,5 @@ JA.update({
 "DELETE\n(hold)": "削除\n（長押し）", "Deleted: %.40s": "削除しました：%.40s", "Could not delete: %.40s": "削除できません：%.40s",
 "(no memory)": "（メモリ不足）", "(not a text file)": "（テキストのファイルではありません）",
 })
+JA.update({"DELETE THIS FOLDER": "このフォルダを削除", "hold: the folder and everything in it": "長押し：フォルダと中身を全部消します",
+"Deleted folder %.30s (%d files)": "フォルダ %.30s を削除しました（%d 個）"})

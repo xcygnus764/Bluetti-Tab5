@@ -55,10 +55,6 @@ static ble_addr_t s_addr;
 static char s_name[32] = "";
 static uint16_t s_notify_h = 0, s_write_h = 0, s_cccd_h = 0, s_notify_end = 0;
 static bool s_write_rsp = false;  // the write characteristic wants a write with response
-// Test: the adapter goes quiet ~30 s after each connect. Every silence flips
-// the way commands are written (without / with response) for the next link,
-// and the log says which way each link used - to see if one way lasts.
-static bool s_try_rsp = false;
 static bool s_notify_ind = false; // the reply characteristic only indicates
 static volatile bool s_subscribed = false;
 static int64_t s_rest_until = 0;  // ST_REST: no new link before this time
@@ -84,7 +80,6 @@ static bool s_cur_has = false;        // VIN read on this link
 static uint8_t s_cur_fp[32];
 static char s_cur_tail[5] = "";
 static volatile bool s_quiet = false;  // planned reconnect: no connection chatter in the log
-static int s_refreshes = 0;
 static volatile bool s_released = false;  // the pocket remote took the adapter: start over afterwards
 static int s_silent = 0;  // commands in a row with no answer at all
 static volatile int s_door_req = 0;    // 1 lock, 2 unlock (from the screen)
@@ -259,8 +254,7 @@ static void pick_pair(void) {
   for (int i = 0; i < s_nchr; i++)  // descriptors run up to the next characteristic
     if (s_chrs[i].def_h > s_chrs[ni].val_h && s_chrs[i].def_h - 1 < s_notify_end) s_notify_end = s_chrs[i].def_h - 1;
   s_write_h = s_chrs[wi].val_h;
-  s_write_rsp = !(s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP) ||
-                (s_try_rsp && (s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE));
+  s_write_rsp = !(s_chrs[wi].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
 }
 
 // Experiment: the adapter stops answering about 30 s after every connect.
@@ -475,37 +469,14 @@ static bool allowed(const char *c) {
 
 // Send one command, wait for the '>' prompt. The answer (prompt and echo
 // stripped) goes to out. False on timeout, refusal or a lost link.
-// The adapter goes quiet ~30 s after every connect. Long jobs (a probe sweep
-// takes ~30 s) would run into it: before a command on a link older than 22 s,
-// drop it and wait for the new one. The ELM327 keeps its settings (header,
-// filters) across the reconnect, so the job just carries on.
-// Test build: the GATT server is on now (sdkconfig), which should end the
-// 30 s silence - the 25 s refresh is switched off to see. If the adapter
-// still goes quiet, the "silent - reconnecting" rescue remains, and the log
-// says how old the link was.
-static const bool LINK_REFRESH = false;
-static bool s_in_refresh = false;
-static void keep_link_fresh(void) {
-  if (!LINK_REFRESH || s_in_refresh || !s_linked || !s_link_us || esp_timer_get_time() - s_link_us < 22000000LL) return;
-  s_in_refresh = true;
-  s_quiet = true;
-  s_refreshes++;
-  ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
-  int64_t t0 = esp_timer_get_time();
-  while (s_linked && esp_timer_get_time() - t0 < 3000000LL) vTaskDelay(pdMS_TO_TICKS(20));
-  while (!(s_linked && s_subscribed && s_fresh_link) && esp_timer_get_time() - t0 < 15000000LL)
-    vTaskDelay(pdMS_TO_TICKS(50));
-  s_fresh_link = false;
-  s_quiet = false;
-  s_silent = 0;
-  if (s_linked && s_subscribed) s_state = ST_READY;
-  vTaskDelay(pdMS_TO_TICKS(300));
-  s_in_refresh = false;
-}
+// The adapter went quiet ~30 s after every connect: it sends GATT requests
+// to us, and without a GATT server NimBLE never answered them (ATT 30 s
+// transaction timeout). sdkconfig now has ROLE_PERIPHERAL + GATT_SERVER, and
+// the link stays up (tested 2026-12-20: 8+ minutes on one link). The
+// "silent - reconnecting" rescue below remains as a safety net.
 
 static bool cmd(const char *c, std::string &out, int timeout_ms = 3000) {
   out.clear();
-  keep_link_fresh();
   if (!allowed(c)) {
     obd_log("REFUSED (not on the read-only list): %s", c);
     return false;
@@ -1057,19 +1028,6 @@ static void obd_task(void *) {
       planned = false;
       s_quiet = false;
     }
-    // The adapter stops answering about 30 s after every connect (encryption,
-    // link parameters and command mix ruled out). Go before that: drop the link
-    // at 25 s and come straight back.
-    if (LINK_REFRESH && inited && !s_sweeping && s_door_state != 1 && !s_door_req &&
-        esp_timer_get_time() - s_link_us > 25000000LL) {
-      planned = true;
-      s_quiet = true;
-      s_silent = 0;
-      if (++s_refreshes % 20 == 1) obd_log("link refresh #%d (every 25 s: the adapter goes quiet ~30 s after a connect)", s_refreshes);
-      ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
-      vTaskDelay(pdMS_TO_TICKS(300));
-      continue;
-    }
     if (!inited) {
       vTaskDelay(pdMS_TO_TICKS(500));
       inited = elm_init();
@@ -1088,7 +1046,6 @@ static void obd_task(void *) {
       obd_log("adapter silent (%d commands, link %d s old, writes %s) - reconnecting", s_silent,
               s_link_us ? (int)((esp_timer_get_time() - s_link_us) / 1000000) : -1,
               s_write_rsp ? "with response" : "without response");
-      s_try_rsp = !s_try_rsp;  // the next link tries the other way
       s_silent = 0;
       inited = false;
       live = false;

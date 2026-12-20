@@ -3894,7 +3894,7 @@ static void showStats() {
   lbl(scr, sub, C_SKY, &lv_font_montserrat_28, 440, 66);
 
   // period tabs (group the energy history below by day / month / year)
-  const char *pn[3] = {"DAY", "MONTH", "YEAR"};
+  const char *pn[3] = {"24H", "DAY", "MONTH"};  // a day by hour, a month by day, a year by month
   for (int i = 0; i < 3; i++) {
     bool on = g_statsPeriod == i;
     lv_obj_t *b = panel(scr, 828 + i * 146, 58, 126, 52, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);

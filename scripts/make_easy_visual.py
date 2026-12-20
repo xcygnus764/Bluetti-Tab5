@@ -318,7 +318,7 @@ def nickname():
     sc.text(40, 126, 'ログを送るときの名前です。開発者が誰のログか分かるように使います。', 22, LIGHT)
     sc.text(40, 158, '英数字で 2〜20 文字。あとで設定から変えられます。', 22, DIM)
     sc.rect(40, 270, 480, 60, TILE, CYAN, sw=2)
-    sc.text(52, 284, 'sugiyama', 28, LIGHT)
+    sc.text(52, 284, 'nonchan', 28, LIGHT)
     keys = 'qwertyuiop'
     for i, k in enumerate(keys):
         sc.btn(250 + i * 100, 384, 96, 60, k, LIGHT, 28, '#173a6e', 1)
@@ -339,7 +339,7 @@ def diag():
     y = 124
     sc.row(y, '1号機  AORA300', '接続中  -  タップで次の号機', GREEN, False); y += 102
     sc.section(y, '開発者に送る（Discord）'); y += 66
-    sc.row(y, '今すぐログを送る', 'sugiyama として  -  ログをまとめて ZIP で', more=False); y += 102
+    sc.row(y, '今すぐログを送る', 'nonchan として  -  ログをまとめて ZIP で', more=False); y += 102
     sc.row(y, '異常な再起動のあと自動で送る', 'オン  -  タップでオフ', more=False); y += 102
     sc.section(y, 'スマホに送る'); y += 66
     sc.row(y, 'ログをまとめて ZIP で', 'QR を出します。スマホで ZIP を保存して LINE で送れます')

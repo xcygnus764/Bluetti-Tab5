@@ -5254,7 +5254,7 @@ static void showSlot() {
 
   int capDef = slotCapDef(g_slotEdit, nm);  // effective default from the central model table
   int cap = bluetti_ble_slot_cap_wh(g_slotEdit);
-  lbl(scr, cap == 0 ? "RATED CAPACITY (AUTO = model default)" : "RATED CAPACITY", C_DIM,
+  lbl(scr, "RATED CAPACITY", C_DIM,
       &lv_font_montserrat_28, 250, 126);
   // tappable value field -> opens the 0-9 keypad
   {
@@ -5277,7 +5277,7 @@ static void showSlot() {
   // expansion-battery capacity (0 = none); opens the same keypad in expansion mode
   {
     int ex = bluetti_ble_slot_exp_wh(g_slotEdit);
-    lbl(scr, ex == 0 ? "EXP BATTERY (AUTO = detected)" : "EXP BATTERY", C_DIM, &lv_font_montserrat_28, 840, 126);
+    lbl(scr, "EXP BATTERY", C_DIM, &lv_font_montserrat_28, 840, 126);
     lv_obj_t *xp = panel(scr, 840, 158, 300, 80, C_TILE, C_CYAN);
     lv_obj_set_style_border_width(xp, 2, 0);
     char xv[24];

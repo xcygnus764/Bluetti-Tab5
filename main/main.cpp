@@ -3335,6 +3335,14 @@ static lv_obj_t *setRow(lv_obj_t *list, int &y, const char *title, const char *s
   y += 102;
   return p;
 }
+// the same row with a value on its right (a file name, an address)
+static lv_obj_t *setRowR(lv_obj_t *list, int &y, const char *title, const char *sub, const char *right, uint32_t col,
+                         lv_event_cb_t cb, lv_event_code_t code = LV_EVENT_CLICKED, void *data = nullptr) {
+  lv_obj_t *p = setRow(list, y, title, sub, col, false, cb, code, data);
+  lv_obj_t *r = lbl(p, right, C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_align(r, LV_ALIGN_RIGHT_MID, -24, 0);
+  return p;
+}
 static lv_obj_t *setSlider(lv_obj_t *list, int &y, const char *title, int lo, int val, uint32_t col, lv_obj_t **valLbl,
                            lv_event_cb_t onChange, lv_event_cb_t onRelease) {
   lv_obj_t *p = panel(list, 0, y, 990, 112, 0x0C141B, C_GRAY);
@@ -4976,24 +4984,33 @@ static void showDiag() {
     setRow(list, y, "No unit registered", "", C_DIM, false, nullptr);
   }
   if (!g_sdOk) setRow(list, y, "NO SD CARD", "the logs are written to the SD card", C_AMBER, false, nullptr);
+  char rf[32], ff[32];
+  snprintf(rf, sizeof(rf), "SD: REGDUMP%d.TXT", g_diagUnit + 1);
+  snprintf(ff, sizeof(ff), "SD: FLOG%d.TXT", g_diagUnit + 1);
   setSection(list, y, "REGISTER SURVEY  (read only)");
   int p = 0;
   int ds = bluetti_ble_dump_state(&p);
   if (ds == 1) snprintf(sub, sizeof(sub), "running %d%%  -  tap to stop", p);
-  else if (ds == 2) snprintf(sub, sizeof(sub), "done  -  SD REGDUMPn.TXT");
+  else if (ds == 2) snprintf(sub, sizeof(sub), "done");
   else if (ds == 4) snprintf(sub, sizeof(sub), "stopped");
-  else snprintf(sub, sizeof(sub), "short survey  -> SD REGDUMPn.TXT");
-  setRow(list, y, "REG DUMP", sub, ds == 1 ? C_AMBER : C_LIGHT, false, onDiagDump, LV_EVENT_CLICKED, (void *)0);
-  if (ds != 1) setRow(list, y, "WIDE SURVEY", "full survey (takes longer)  -> SD REGDUMPn.TXT", C_LIGHT, false,
-                      onDiagDump, LV_EVENT_CLICKED, (void *)1);
+  else snprintf(sub, sizeof(sub), "short survey");
+  setRowR(list, y, "REG DUMP", sub, rf, ds == 1 ? C_AMBER : C_LIGHT, onDiagDump, LV_EVENT_CLICKED, (void *)0);
+  if (ds != 1) setRowR(list, y, "WIDE SURVEY", "full survey (takes longer)", rf, C_LIGHT, onDiagDump, LV_EVENT_CLICKED, (void *)1);
   setSection(list, y, "FRAME LOG");
   int c = 0;
   int fs = bluetti_ble_framelog_state(&c);
   if (fs == 1) snprintf(sub, sizeof(sub), "recording %d  -  tap to stop", c);
-  else if (c > 0) snprintf(sub, sizeof(sub), "done %d  -  SD FLOGn.TXT", c);
-  else snprintf(sub, sizeof(sub), "start, then RELINK  -> SD FLOGn.TXT");
-  setRow(list, y, "FRAME LOG", sub, fs == 1 ? C_AMBER : C_LIGHT, false, onDiagFlog);
+  else if (c > 0) snprintf(sub, sizeof(sub), "done %d", c);
+  else snprintf(sub, sizeof(sub), "start, then RELINK");
+  setRowR(list, y, "FRAME LOG", sub, ff, fs == 1 ? C_AMBER : C_LIGHT, onDiagFlog);
   setRow(list, y, "RELINK", "reconnect the unit (to catch its report)", C_LIGHT, false, onDiagRelink);
+  setSection(list, y, "DOWNLOAD IN A BROWSER");
+  bool wconn = bluetti_wifi_state() == BW_CONNECTED;
+  char url[48];
+  if (wconn) snprintf(url, sizeof(url), "http://%s/sd", bluetti_wifi_ip());
+  else snprintf(url, sizeof(url), "Wi-Fi off");
+  setRowR(list, y, "SD CARD FILES", "open on a phone / PC on the same Wi-Fi", url, wconn ? C_GREEN : C_DIM, nullptr);
+  setRowR(list, y, "OR", "if the address above does not open", "http://bluetti.local/sd", C_LIGHT, nullptr);
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);

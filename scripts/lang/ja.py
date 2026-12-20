@@ -336,3 +336,10 @@ JA.update({
 "register survey, frame log  (for development)": "レジスタ調査・フレームログ（開発用）",
 })
 JA.update({m: "%d月" % (i + 1) for i, m in enumerate(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"])})
+JA.update({
+"done": "完了", "short survey": "短い調査（読むだけ）", "full survey (takes longer)": "全部を調べる（時間がかかります）",
+"done %d": "完了 %d", "start, then RELINK": "開始してから再接続",
+"DOWNLOAD IN A BROWSER": "ブラウザで取り出す", "SD CARD FILES": "SD のファイル一覧",
+"open on a phone / PC on the same Wi-Fi": "同じ Wi-Fi のスマホ・PC のブラウザで開く",
+"Wi-Fi off": "Wi-Fi 未接続", "OR": "または", "if the address above does not open": "上のアドレスで開かないとき",
+})

@@ -7,6 +7,7 @@ idf_component_register(
         "bluetti_obd.cpp"
         "bluetti_remote.cpp"
         "bluetti_weather.cpp"
+        "font_jp14.c" "font_jp20.c" "font_jp28.c" "font_jp48.c"
         "bluetti_relay.cpp"
         "bluetti_subfw.cpp"
         "bluetti_c6.cpp"

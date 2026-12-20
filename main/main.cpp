@@ -116,6 +116,7 @@ static int g_dashShownPanel = -1;
 // units[i] mirror BLE link slot i.
 static bool g_live_connected = false;  // is the *current* unit connected
 static int g_screen = 0;               // 0 dashboard, 1 overview, 2 sub-screen
+static int g_lang = 1;  // UI language: 1 Japanese (default), 0 English (SETUP > LANGUAGE)
 static volatile bool g_fwNew = false;  // a newer firmware is published (set by the background OTA check)
 static bool g_settingsActive = false;  // true while the SETTINGS screen is shown (SETUP again -> FIRMWARE)
 // an auto-refreshing sub-screen (DEVICE/slot): rebuilt when link status changes
@@ -685,9 +686,101 @@ static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg
   lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
   return p;
 }
+// ---- UI language ----
+// The screens are written in English; with Japanese chosen (the default) each
+// label's text is looked up in ui_lang.h: exact texts, then the formats with
+// %d / %s (the English output is matched against the format and the pieces
+// go into the Japanese one). Text with Japanese characters is drawn with the
+// M PLUS fonts (only the glyphs used), which fall back to Montserrat for the rest.
+#include "ui_lang.h"
+LV_FONT_DECLARE(font_jp14);
+LV_FONT_DECLARE(font_jp20);
+LV_FONT_DECLARE(font_jp28);
+LV_FONT_DECLARE(font_jp48);
+static int trCmp(const void *a, const void *b) { return strcmp((const char *)a, *(const char *const *)b); }
+// does s fit the format f? pieces go to cs / cl (at most 8)
+static bool trMatch(const char *f, const char *s, const char **cs, int *cl, int k) {
+  while (*f) {
+    if (*f == '%') {
+      if (f[1] == '%') {
+        if (*s != '%') return false;
+        f += 2;
+        s++;
+        continue;
+      }
+      const char *e = f + 1;
+      while (*e && !strchr("diouxXfeEgGcsp", *e)) e++;
+      if (!*e || k >= 8) return false;
+      char conv = *e++;
+      bool num = conv != 's' && conv != 'c' && conv != 'p';
+      for (const char *q = s + (num ? 1 : 0);; q++) {
+        if (q > s && num) {
+          char c = q[-1];
+          if (!((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == ' ')) return false;
+        }
+        cs[k] = s;
+        cl[k] = (int)(q - s);
+        if (trMatch(e, q, cs, cl, k + 1)) return true;
+        if (!*q) return false;
+      }
+    }
+    if (*f != *s) return false;
+    f++;
+    s++;
+  }
+  return *s == 0;
+}
+static const char *tr(const char *t, char *buf, size_t n) {
+  if (!g_lang || !t || !t[0]) return t;
+  const char *const *hit = (const char *const *)bsearch(t, TR_EN, sizeof(TR_EN) / sizeof(TR_EN[0]), sizeof(TR_EN[0]), trCmp);
+  if (hit) return TR_JA[hit - TR_EN];
+  if (!strchr(t, ' ') && !strchr(t, ':') && strlen(t) < 3) return t;
+  for (size_t i = 0; i < sizeof(TRF_EN) / sizeof(TRF_EN[0]); i++) {
+    const char *cs[8];
+    int cl[8];
+    if (!trMatch(TRF_EN[i], t, cs, cl, 0)) continue;
+    size_t o = 0;
+    int k = 0;
+    for (const char *f = TRF_JA[i]; *f && o + 1 < n; f++) {
+      if (*f == '%') {
+        if (f[1] == '%') { buf[o++] = '%'; f++; continue; }
+        while (f[1] && !strchr("diouxXfeEgGcsp", *f)) f++;
+        for (int j = 0; j < cl[k] && o + 1 < n; j++) buf[o++] = cs[k][j];
+        k++;
+        continue;
+      }
+      buf[o++] = *f;
+    }
+    buf[o] = 0;
+    return buf;
+  }
+  return t;
+}
+// the Japanese font of the same size, for text that has Japanese in it
+static const lv_font_t *trFont(const lv_font_t *f, const char *t) {
+  bool jp = false;
+  for (const char *c = t; *c; c++)
+    if ((unsigned char)*c >= 0x80) { jp = true; break; }
+  if (!jp) return f;
+  if (f == &lv_font_montserrat_14) return &font_jp14;
+  if (f == &lv_font_montserrat_20) return &font_jp20;
+  if (f == &lv_font_montserrat_28) return &font_jp28;
+  if (f == &lv_font_montserrat_48) return &font_jp48;
+  return f;
+}
+// set a label's text (translated) and the font that can draw it
+static void setTxt(lv_obj_t *l, const char *t, const lv_font_t *base) {
+  char b[256];
+  const char *s = tr(t, b, sizeof(b));
+  lv_label_set_text(l, s);
+  lv_obj_set_style_text_font(l, trFont(base, s), 0);
+}
 static lv_obj_t *lbl(lv_obj_t *parent, const char *t, uint32_t color, const lv_font_t *font, int x, int y) {
   lv_obj_t *l = lv_label_create(parent);
+  char b[256];
+  t = tr(t, b, sizeof(b));
   lv_label_set_text(l, t);
+  font = trFont(font, t);
   lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
   lv_obj_set_style_text_font(l, font, 0);
   lv_obj_align(l, LV_ALIGN_TOP_LEFT, x, y);
@@ -1119,13 +1212,16 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
   // the weather at home (/weather page), the date (short) beside it: "20 Dec  12C"
   if (bluetti_weather_temp(&wt10, &wage) && wage < 30 * 60) {
     struct tm tmv;
-    char dd[12] = "";
-    if (nowTm(&tmv)) strftime(dd, sizeof(dd), "%d %b  ", &tmv);
-    snprintf(t, sizeof(t), "%s%dC", dd, (wt10 + (wt10 >= 0 ? 5 : -5)) / 10);
+    char dd[24] = "";
+    if (nowTm(&tmv)) {
+      if (g_lang) snprintf(dd, sizeof(dd), "%d\xE6\x9C\x88%d\xE6\x97\xA5  ", tmv.tm_mon + 1, tmv.tm_mday);  // 12月20日
+      else strftime(dd, sizeof(dd), "%d %b  ", &tmv);
+    }
+    snprintf(t, sizeof(t), g_lang ? "%s%d\xE2\x84\x83" : "%s%dC", dd, (wt10 + (wt10 >= 0 ? 5 : -5)) / 10);
   }
   bool car = t[0] != 0;
   if (car) {
-    if (strcmp(lv_label_get_text(g_carLbl), t) != 0) lv_label_set_text(g_carLbl, t);
+    if (strcmp(lv_label_get_text(g_carLbl), t) != 0) setTxt(g_carLbl, t, &lv_font_montserrat_28);
     lv_color_t col = lv_color_hex(live ? C_LIGHT : 0x7FA6BA);  // dim = car off (weather / last reading)
     if (!lv_color_eq(lv_obj_get_style_text_color(g_carLbl, LV_PART_MAIN), col)) lv_obj_set_style_text_color(g_carLbl, col, 0);
   }
@@ -1146,9 +1242,10 @@ static void statusBar(lv_obj_t *scr) {
   lv_obj_add_event_cb(status, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
   struct tm t;
   if (nowTm(&t)) {
-    char hm[8], dt[20];
+    char hm[8], dt[40];
     snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
-    strftime(dt, sizeof(dt), "%d %b %Y", &t);
+    if (g_lang) snprintf(dt, sizeof(dt), "%d\xE5\xB9\xB4%d\xE6\x9C\x88%d\xE6\x97\xA5", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);  // 2026年12月20日
+    else strftime(dt, sizeof(dt), "%d %b %Y", &t);
     lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 12);
     g_dateLbl = lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
   } else {
@@ -2258,6 +2355,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "dmst", g_dimStart);
   nvs_set_i32(h, "dmnd", g_dimEnd);
   nvs_set_i32(h, "qcen", g_qcEnable);
+  nvs_set_i32(h, "lang", g_lang);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -2273,6 +2371,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmst", &v) == ESP_OK && v >= 0 && v <= 23) g_dimStart = v;
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
+  if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
@@ -2571,7 +2670,7 @@ static void wifiPopulateList() {
       if (g_wifiSelLbl) {
         char s[48];
         snprintf(s, sizeof(s), "AP: %s", g_wifiSel);
-        lv_label_set_text(g_wifiSelLbl, s);
+        setTxt(g_wifiSelLbl, s, &lv_font_montserrat_28);
       }
     }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
   }
@@ -2580,7 +2679,7 @@ static void wifiTick() {
   if (g_wifiStatusLbl) {
     char s[80];
     wifiStatusText(s, sizeof(s));
-    lv_label_set_text(g_wifiStatusLbl, s);
+    setTxt(g_wifiStatusLbl, s, &lv_font_montserrat_28);
   }
   if (!bluetti_wifi_scanning() && bluetti_wifi_scan_count() != g_wifiShownCount) {
     g_wifiShownCount = bluetti_wifi_scan_count();
@@ -2596,14 +2695,14 @@ static void refreshPwLabel() {
   if (!g_wifiPwLbl) return;
   int n = (int)strlen(g_kbBuf);
   if (g_wifiReveal) {
-    lv_label_set_text(g_wifiPwLbl, n ? g_kbBuf : "(password)");
+    setTxt(g_wifiPwLbl, n ? g_kbBuf : "(password)", &lv_font_montserrat_28);
   } else {
     char dots[80];
     int m = n < 24 ? n : 24;
     int k = 0;
     for (; k < m; k++) dots[k] = '*';
     dots[k] = 0;
-    lv_label_set_text(g_wifiPwLbl, n ? dots : "(password)");
+    setTxt(g_wifiPwLbl, n ? dots : "(password)", &lv_font_montserrat_28);
   }
 }
 static void onWifiConnect(lv_event_t *) {
@@ -2614,7 +2713,7 @@ static void onWifiForget(lv_event_t *) {
   bluetti_wifi_forget();
   g_wifiSel[0] = 0;
   g_wifiPw[0] = 0;
-  if (g_wifiSelLbl) lv_label_set_text(g_wifiSelLbl, "AP: (none)");
+  if (g_wifiSelLbl) setTxt(g_wifiSelLbl, "AP: (none)", &lv_font_montserrat_28);
   refreshPwLabel();
 }
 static void onWifiReveal(lv_event_t *) {
@@ -3212,6 +3311,66 @@ static void onQuickCharge(lv_event_t *) {
   ui_settings_save();
   showSettings();  // redraw to refresh the toggle label / colour
 }
+// Settings: one scrolling list of rows, like a phone's settings app. Each row
+// says what it is and what it is set to now; ">" rows open their own screen.
+static int g_setScrollY = 0;  // kept while the list is rebuilt after a change
+static lv_obj_t *g_setList = nullptr;
+static void onSetScroll(lv_event_t *e) { g_setScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_target(e)); }
+static void setSection(lv_obj_t *list, int &y, const char *t) {
+  lbl(list, t, C_CYAN, &lv_font_montserrat_20, 8, y + 14);
+  y += 54;
+}
+// a row: title, the current value under it, ">" when it opens a screen
+static lv_obj_t *setRow(lv_obj_t *list, int &y, const char *title, const char *sub, uint32_t col, bool more,
+                        lv_event_cb_t cb, lv_event_code_t code = LV_EVENT_CLICKED, void *data = nullptr) {
+  lv_obj_t *p = panel(list, 0, y, 990, 92, 0x0C141B, C_GRAY);
+  lbl(p, title, col, &lv_font_montserrat_28, 24, 12);
+  if (sub && sub[0]) lbl(p, sub, C_DIM, &lv_font_montserrat_20, 24, 54);
+  if (more) {
+    lv_obj_t *m = lbl(p, ">", C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(m, LV_ALIGN_RIGHT_MID, -24, 0);
+  }
+  if (cb) clk(p, cb, code, data);
+  y += 102;
+  return p;
+}
+static lv_obj_t *setSlider(lv_obj_t *list, int &y, const char *title, int lo, int val, uint32_t col, lv_obj_t **valLbl,
+                           lv_event_cb_t onChange, lv_event_cb_t onRelease) {
+  lv_obj_t *p = panel(list, 0, y, 990, 112, 0x0C141B, C_GRAY);
+  lbl(p, title, C_LIGHT, &lv_font_montserrat_28, 24, 12);
+  char v[8];
+  snprintf(v, sizeof(v), "%d%%", val);
+  *valLbl = lbl(p, v, C_LIGHT, &lv_font_montserrat_28, 0, 12);
+  lv_obj_align(*valLbl, LV_ALIGN_TOP_RIGHT, -24, 12);
+  lv_obj_t *sl = lv_slider_create(p);
+  lv_obj_set_pos(sl, 30, 64);
+  lv_obj_set_size(sl, 920, 26);
+  lv_slider_set_range(sl, lo, 100);
+  lv_slider_set_value(sl, val, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(sl, lv_color_hex(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(sl, lv_color_hex(col), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(sl, lv_color_hex(col), LV_PART_KNOB);
+  lv_obj_add_event_cb(sl, onChange, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(sl, onRelease, LV_EVENT_RELEASED, nullptr);
+  lv_obj_remove_flag(sl, LV_OBJ_FLAG_SCROLL_CHAIN);  // dragging the knob does not scroll the list
+  y += 122;
+  return sl;
+}
+static void onSleepNext(lv_event_t *) {
+  static const int mins[6] = {0, 1, 3, 5, 10, 30};
+  int k = 0;
+  while (k < 6 && mins[k] != g_sleepMin) k++;
+  g_sleepMin = mins[(k + 1) % 6];
+  g_slept = false;
+  ui_settings_save();
+  showSettings();
+}
+static void onLangToggle(lv_event_t *) {
+  g_lang = !g_lang;
+  ui_settings_save();
+  showSettings();
+}
+
 static void showSettings() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -3220,160 +3379,82 @@ static void showSettings() {
   sidebar(scr, true);
   lv_obj_t *stitle = lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
   clk(stitle, onSettingsTap3, LV_EVENT_SHORT_CLICKED, nullptr);  // 3 taps -> support chat QR
-  {
-    uint32_t uc = bluetti_ble_common_is_set() ? C_GREEN : C_SKY;
-    lv_obj_t *up = panel(scr, 962, 56, 288, 60, 0x0C141B, uc);
-    lv_obj_set_style_border_width(up, 2, 0);
-    lv_obj_center(lbl(up, bluetti_ble_common_is_set() ? "UNIT PASSWORD  (set) >" : "UNIT PASSWORD >",
-                      uc, &lv_font_montserrat_14, 0, 0));
-    clk(up, [](lv_event_t *) { g_cpwMsg[0] = 0; showCommonPw(); }, LV_EVENT_CLICKED, nullptr);
+  if (g_setMsg[0]) {
+    lv_obj_t *m = lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_20, 0, 0);
+    lv_obj_align(m, LV_ALIGN_TOP_RIGHT, -30, 74);
   }
-  {  // outside temperature from the weather at home: set by postal code
+
+  lv_obj_t *list = lv_obj_create(scr);
+  g_setList = list;
+  lv_obj_set_pos(list, 250, 124);
+  lv_obj_set_size(list, 1010, 596);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_style_pad_all(list, 0, 0);
+  lv_obj_set_style_pad_bottom(list, 24, 0);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_ACTIVE);
+  lv_obj_add_event_cb(list, onSetScroll, LV_EVENT_SCROLL_END, nullptr);
+  int y = 0;
+  char sub[64];
+
+  setSection(list, y, "SCREEN & SOUND");
+  g_briSlider = setSlider(list, y, "SCREEN BRIGHTNESS", BRI_MIN, g_brightness, C_CYAN, &g_briVal, onBriSlider, onBriReleased);
+  g_volSlider = setSlider(list, y, "BEEP VOLUME", 0, g_volume, C_GREEN, &g_volVal, onVolSlider, onVolReleased);
+  if (g_sleepMin) snprintf(sub, sizeof(sub), "%d min  -  tap to change", g_sleepMin);
+  else snprintf(sub, sizeof(sub), "never  -  tap to change");
+  setRow(list, y, "SCREEN SLEEP", sub, C_LIGHT, false, onSleepNext);
+  if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
+  else snprintf(sub, sizeof(sub), "off");
+  setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
+  setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
+         C_LIGHT, false, onLangToggle);
+
+  setSection(list, y, "CONNECTIONS");
+  bool wconn = bluetti_wifi_state() == BW_CONNECTED;
+  setRow(list, y, "WI-FI", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, true,
+         [](lv_event_t *) { showWifi(); });
+  setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
+  {
     int wt = 0, wa = -1;
     bool has = bluetti_weather_home(nullptr, nullptr, nullptr, 0);
-    bool got = has && bluetti_weather_temp(&wt, &wa);
-    uint32_t oc = has ? C_GREEN : C_SKY;
-    lv_obj_t *op = panel(scr, 600, 56, 340, 60, 0x0C141B, oc);
-    lv_obj_set_style_border_width(op, 2, 0);
-    char ot[40];
-    if (got) snprintf(ot, sizeof(ot), "OUTSIDE TEMP  %.1fC >", wt / 10.0);
-    else snprintf(ot, sizeof(ot), has ? "OUTSIDE TEMP  (set) >" : "OUTSIDE TEMP >");
-    lv_obj_center(lbl(op, ot, oc, &lv_font_montserrat_14, 0, 0));
-    clk(op, [](lv_event_t *) { showZip(); }, LV_EVENT_CLICKED, nullptr);
+    if (has && bluetti_weather_temp(&wt, &wa)) snprintf(sub, sizeof(sub), "now %.1f C", wt / 10.0);
+    else snprintf(sub, sizeof(sub), "%s", has ? "Set - waiting for the first reading" : "Not set");
+    setRow(list, y, "OUTSIDE TEMP", sub, has ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showZip(); });
   }
-  // FIRMWARE opens by pressing SETUP again (g_settingsActive); the sidebar
-  // SETUP tab also carries the NEW FW badge, so no separate button is needed.
+  setRow(list, y, "UNIT PASSWORD",
+         bluetti_ble_common_is_set() ? "One password for all units  -  set" : "One password for all units  -  not set",
+         bluetti_ble_common_is_set() ? C_GREEN : C_LIGHT, true,
+         [](lv_event_t *) { g_cpwMsg[0] = 0; showCommonPw(); });
 
-  // brightness (left) + beep volume (right), side by side
-  lbl(scr, "SCREEN BRIGHTNESS", C_DIM, &lv_font_montserrat_28, 250, 128);
-  g_briSlider = lv_slider_create(scr);
-  lv_obj_set_pos(g_briSlider, 250, 170);
-  lv_obj_set_size(g_briSlider, 430, 34);
-  lv_slider_set_range(g_briSlider, BRI_MIN, 100);
-  lv_slider_set_value(g_briSlider, g_brightness, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_CYAN), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(g_briSlider, lv_color_hex(C_CYAN), LV_PART_KNOB);
-  lv_obj_add_event_cb(g_briSlider, onBriSlider, LV_EVENT_VALUE_CHANGED, nullptr);
-  lv_obj_add_event_cb(g_briSlider, onBriReleased, LV_EVENT_RELEASED, nullptr);
-  char bv[8];
-  snprintf(bv, sizeof(bv), "%d%%", g_brightness);
-  g_briVal = lbl(scr, bv, C_LIGHT, &lv_font_montserrat_28, 692, 166);
-
-  lbl(scr, "BEEP VOLUME", C_DIM, &lv_font_montserrat_28, 790, 128);
-  g_volSlider = lv_slider_create(scr);
-  lv_obj_set_pos(g_volSlider, 790, 170);
-  lv_obj_set_size(g_volSlider, 360, 34);
-  lv_slider_set_range(g_volSlider, 0, 100);
-  lv_slider_set_value(g_volSlider, g_volume, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(g_volSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(g_volSlider, lv_color_hex(C_GREEN), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(g_volSlider, lv_color_hex(C_GREEN), LV_PART_KNOB);
-  lv_obj_add_event_cb(g_volSlider, onVolSlider, LV_EVENT_VALUE_CHANGED, nullptr);
-  lv_obj_add_event_cb(g_volSlider, onVolReleased, LV_EVENT_RELEASED, nullptr);
-  char vv[8];
-  snprintf(vv, sizeof(vv), "%d%%", g_volume);
-  g_volVal = lbl(scr, vv, C_LIGHT, &lv_font_montserrat_28, 1162, 166);
-
-  // screen-sleep timeout — full width, shorter buttons
-  lbl(scr, "SCREEN SLEEP  (touch wakes)", C_DIM, &lv_font_montserrat_28, 250, 232);
-  const int mins[6] = {0, 1, 3, 5, 10, 30};
-  const char *mn[6] = {"NEVER", "1m", "3m", "5m", "10m", "30m"};
-  for (int i = 0; i < 6; i++) {
-    bool on = g_sleepMin == mins[i];
-    lv_obj_t *p = panel(scr, 250 + i * 169, 276, 153, 96, 0x0C141B, on ? C_CYAN : C_GRAY);
-    lv_obj_set_style_border_width(p, on ? 2 : 1, 0);
-    lv_obj_t *l = lbl(p, mn[i], on ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
-    lv_obj_center(l);
-    clk(p, onSleepSel, LV_EVENT_CLICKED, (void *)(intptr_t)mins[i]);
+  setSection(list, y, "CLOCK & STORAGE");
+  {
+    struct tm nt;
+    if (nowTm(&nt)) strftime(sub, sizeof(sub), "%Y-%m-%d %H:%M", &nt);
+    else snprintf(sub, sizeof(sub), "not set");
+    setRow(list, y, "CLOCK", sub, C_LIGHT, true, onClockOpen);
   }
-
-  // network / clock / storage / siri — four full-width info tiles
-  lbl(scr, "NETWORK, CLOCK, STORAGE & SIRI", C_DIM, &lv_font_montserrat_28, 250, 400);
-  bool wconn = bluetti_wifi_state() == BW_CONNECTED;
-
-  lv_obj_t *wfb = panel(scr, 250, 440, 236, 116, 0x0C141B, wconn ? C_GREEN : C_SKY);
-  lv_obj_set_style_border_width(wfb, 2, 0);
-  lv_obj_t *wft = lbl(wfb, "WI-FI  >", wconn ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(wft, LV_ALIGN_TOP_MID, 0, 16);
-  char wfs[32];
-  if (wconn) snprintf(wfs, sizeof(wfs), "%s", bluetti_wifi_ip());
-  else snprintf(wfs, sizeof(wfs), "off");
-  lv_obj_t *wfl = lbl(wfb, wfs, C_DIM, &lv_font_montserrat_14, 0, 0);
-  lv_obj_align(wfl, LV_ALIGN_TOP_MID, 0, 64);
-  clk(wfb, [](lv_event_t *) { showWifi(); }, LV_EVENT_CLICKED, nullptr);
-
-  lv_obj_t *clkb = panel(scr, 504, 440, 236, 116, 0x0C141B, C_SKY);
-  lv_obj_set_style_border_width(clkb, 2, 0);
-  lv_obj_t *cl = lbl(clkb, "CLOCK  >", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(cl, LV_ALIGN_TOP_MID, 0, 16);
-  struct tm nt;
-  char cts[24];
-  if (nowTm(&nt)) strftime(cts, sizeof(cts), "%m-%d %H:%M", &nt);
-  else snprintf(cts, sizeof(cts), "not set");
-  lv_obj_t *ctl = lbl(clkb, cts, C_DIM, &lv_font_montserrat_14, 0, 0);
-  lv_obj_align(ctl, LV_ALIGN_TOP_MID, 0, 64);
-  clk(clkb, onClockOpen, LV_EVENT_CLICKED, nullptr);
-
-  lv_obj_t *sdb = panel(scr, 758, 440, 236, 116, 0x0C141B, g_sdOk ? C_GREEN : C_GRAY);
-  lv_obj_set_style_border_width(sdb, 1, 0);
-  lv_obj_t *sdt = lbl(sdb, "SD CARD", g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(sdt, LV_ALIGN_TOP_MID, 0, 16);
-  char sd[40];
   if (g_sdOk) {
     uint32_t mb = 0, fmb = 0;
     espp::M5StackTab5::get().get_sd_card_info(&mb, &fmb);
-    snprintf(sd, sizeof(sd), "%u MB free", (unsigned)fmb);
+    snprintf(sub, sizeof(sub), "%u MB free", (unsigned)fmb);
   } else {
-    snprintf(sd, sizeof(sd), "not detected");
+    snprintf(sub, sizeof(sub), "not detected");
   }
-  lv_obj_t *sdl = lbl(sdb, sd, C_DIM, &lv_font_montserrat_14, 0, 0);
-  lv_obj_align(sdl, LV_ALIGN_TOP_MID, 0, 64);
+  setRow(list, y, "SD CARD", sub, g_sdOk ? C_GREEN : C_DIM, false, nullptr);
+  setRow(list, y, "BACKUP NOW", "settings and units -> SD card", g_sdOk ? C_LIGHT : C_DIM, false, onBackupNow);
+  setRow(list, y, "RESTORE", "hold: back from the SD card, then restart", g_sdOk ? C_AMBER : C_DIM, false,
+         onRestoreNow, LV_EVENT_LONG_PRESSED);
 
-  lv_obj_t *srb = panel(scr, 1012, 440, 238, 116, 0x0C141B, C_SKY);
-  lv_obj_set_style_border_width(srb, 2, 0);
-  lv_obj_t *srt = lbl(srb, "SIRI / QR  >", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(srt, LV_ALIGN_TOP_MID, 0, 16);
-  lv_obj_t *srl = lbl(srb, "shortcut + web", C_DIM, &lv_font_montserrat_14, 0, 0);
-  lv_obj_align(srl, LV_ALIGN_TOP_MID, 0, 64);
-  clk(srb, [](lv_event_t *) { showSiri(); }, LV_EVENT_CLICKED, nullptr);
+  setSection(list, y, "POWER & UPDATE");
+  setRow(list, y, "TAB5 CHARGING", g_qcEnable ? "on  -  hold to turn off" : "off  -  hold to turn on",
+         g_qcEnable ? C_GREEN : C_LIGHT, false, onQuickCharge, LV_EVENT_LONG_PRESSED);
+  if (g_fwNew) snprintf(sub, sizeof(sub), "new version available");
+  else snprintf(sub, sizeof(sub), "now %s", bluetti_ota_version());
+  setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
 
-  // Tab5 CHARGE on/off switch (replaces BACK; default on, LONG-PRESS to toggle so a
-  // stray tap can't stop charging). Sidebar nav still leaves this screen.
-  uint32_t qcol = g_qcEnable ? C_GREEN : C_GRAY;
-  lv_obj_t *qcb = panel(scr, 250, 600, 240, 72, 0x0C141B, qcol);
-  lv_obj_set_style_border_width(qcb, 2, 0);
-  lv_obj_t *qcl = lbl(qcb, g_qcEnable ? "CHG ON" : "CHG OFF",
-                      g_qcEnable ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(qcl, LV_ALIGN_TOP_MID, 0, 8);
-  lv_obj_t *qch = lbl(qcb, "hold to toggle", C_DIM, &lv_font_montserrat_14, 0, 0);
-  lv_obj_align(qch, LV_ALIGN_BOTTOM_MID, 0, -8);
-  clk(qcb, onQuickCharge, LV_EVENT_LONG_PRESSED, nullptr);
-
-  // backup / restore buttons (SD) + status line
-  uint32_t bcol = g_sdOk ? C_GREEN : C_GRAY, rcol = g_sdOk ? C_AMBER : C_GRAY;
-  lv_obj_t *bkb = panel(scr, 510, 600, 236, 72, 0x0C141B, bcol);
-  lv_obj_set_style_border_width(bkb, 2, 0);
-  lv_obj_t *bkl = lbl(bkb, "BACKUP NOW", g_sdOk ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(bkl);
-  clk(bkb, onBackupNow, LV_EVENT_CLICKED, nullptr);
-
-  lv_obj_t *reb = panel(scr, 758, 600, 236, 72, 0x0C141B, rcol);
-  lv_obj_set_style_border_width(reb, 2, 0);
-  lv_obj_t *rel = lbl(reb, "RESTORE", g_sdOk ? C_AMBER : C_DIM, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(rel);
-  clk(reb, onRestoreNow, LV_EVENT_CLICKED, nullptr);
-
-  // AUTO DIM entry (opens the night-dim sub-screen)
-  uint32_t dcol = g_dimEnable ? C_CYAN : C_GRAY;
-  lv_obj_t *dmb = panel(scr, 1004, 600, 246, 72, 0x0C141B, dcol);  // widened; right edge stays 1250
-  lv_obj_set_style_border_width(dmb, 2, 0);
-  lv_obj_t *dml = lbl(dmb, g_dimEnable ? "AUTO DIM ON >" : "AUTO DIM OFF >",
-                      g_dimEnable ? C_CYAN : C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(dml);
-  clk(dmb, [](lv_event_t *) { showDim(); }, LV_EVENT_CLICKED, nullptr);
-
-  if (g_setMsg[0]) lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_28, 250, 562);
+  lv_obj_update_layout(list);
+  if (g_setScrollY > 0) lv_obj_scroll_to_y(list, g_setScrollY, LV_ANIM_OFF);
 }
 
 // ---- outside temperature: home spot by postal code (SETUP > OUTSIDE TEMP) ----

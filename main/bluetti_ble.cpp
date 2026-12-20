@@ -1836,6 +1836,7 @@ static void poll_one_charger1(Link &lk) {
   v.cgFault = u(15516);
   v.cgState = u(15526);
   for (int k = 0; k < 4; k++) v.cgTot[k] = (uint16_t)u(15527 + k);
+  for (int k = 0; k < 21; k++) v.cgBlk[k] = (uint16_t)u(15510 + k);
   if (okP)
     for (int k = 0; k < 4; k++) {
       uint16_t b = 15531 + 4 * k;

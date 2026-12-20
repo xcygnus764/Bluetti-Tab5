@@ -73,6 +73,7 @@ typedef struct {
   int cgFault;         // 15516 charger fault code, 0 = none
   int cgR511, cgR512, cgR513;           // 15511 station V (0.1 V), 15512 A (0.1 A), 15513 W or V (A / B)
   uint16_t cgTot[4];                    // 15527-15530 raw: total in / out power, 32-bit each
+  uint16_t cgBlk[21];                   // Charger 1: 15510-15530 as read (TYPE screen, to find the car-side watts)
   int cgPortDV[6], cgPortCA[6], cgPortW[6];  // DC1..DC6 at 15531+4k: V 0.1, current word 1, power
   int cgPortCA2[6];                     // second current word (15533+4k), for the 32-bit reading
   int cgEnIn, cgEnOut;                  // 15553 / 15555 total energy in / out, 0.1 kWh (per type order)

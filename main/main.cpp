@@ -1295,6 +1295,11 @@ static int cgState(const bluetti_live_t &L, int which) {
   }
   return v;
 }
+static int cgBlkSig(const bluetti_live_t &L) {
+  int h = 0;
+  for (int k = 0; k < 21; k++) h = h * 31 + L.cgBlk[k];
+  return h;
+}
 static int cgSig(const bluetti_live_t &L) {
   int h = 17;
   const int f[] = {L.cgSolarDV, L.cgSolarW, L.cgOutDV, L.cgOutW, L.cgBatDV, L.cgBatW, L.cgAltDV, L.cgAltW,
@@ -1424,8 +1429,9 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(t, sizeof(t), "Unit %d  Charger 1", cur + 1);
   lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
   bool fault = live && L.cgState && !(L.cgState & 2);
-  snprintf(t, sizeof(t), "%s", !live ? "CONN" : fault ? "FAULT" : (L.cgState & 1) ? "WORKING" : "STANDBY");
-  lv_obj_t *st = lbl(scr, t, !live ? C_AMBER : fault ? C_RED : (L.cgState & 1) ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
+  bool working = (L.cgState & 1) || L.cgOutW > 5;  // some units keep the state bit at 0 while charging
+  snprintf(t, sizeof(t), "%s", !live ? "CONN" : fault ? "FAULT" : working ? "WORKING" : "STANDBY");
+  lv_obj_t *st = lbl(scr, t, !live ? C_AMBER : fault ? C_RED : working ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(st, LV_ALIGN_TOP_RIGHT, -12, 84);
   // car battery
   snprintf(big, sizeof(big), "%d W", L.cgAltW);
@@ -1488,7 +1494,7 @@ static void cg1TypeTick() {
   if (++n % 5) return;  // ~2 s
   bluetti_live_t L;
   bluetti_ble_get_live(cur, &L);
-  int sg = cgSig(L) ^ (L.cgPortW[0] * 7 + L.cgPortW[1] * 13 + L.cgPortW[2] * 17 + L.cgR513 * 19 + L.cgTot[0] + L.cgTot[1] * 3);
+  int sg = cgBlkSig(L) ^ cgSig(L) ^ (L.cgPortW[0] * 7 + L.cgPortW[1] * 13 + L.cgPortW[2] * 17 + L.cgR513 * 19 + L.cgTot[0] + L.cgTot[1] * 3);
   if (sg != g_cg1TypeSig && !uiBusy()) showCg1Type();
 }
 static void onCg1Pick(lv_event_t *e) {
@@ -1507,7 +1513,7 @@ static void showCg1Type() {
   bluetti_ble_get_live(cur, &L);
   const int mx = 228;
   int ty = bluetti_ble_cg1_type_get();
-  g_cg1TypeSig = cgSig(L) ^ (L.cgPortW[0] * 7 + L.cgPortW[1] * 13 + L.cgPortW[2] * 17 + L.cgR513 * 19 + L.cgTot[0] + L.cgTot[1] * 3);
+  g_cg1TypeSig = cgBlkSig(L) ^ cgSig(L) ^ (L.cgPortW[0] * 7 + L.cgPortW[1] * 13 + L.cgPortW[2] * 17 + L.cgR513 * 19 + L.cgTot[0] + L.cgTot[1] * 3);
   lbl(scr, "CHARGER 1  TYPE", C_CYAN, &lv_font_montserrat_48, mx, 66);
   lbl(scr, "Pick the reading that matches the BLUETTI app. Tap a row to switch A / B.", C_DIM, CG_SMALL, mx, 130);
   auto u32 = [](uint16_t lo, uint16_t hi, bool hiFirst) {
@@ -1541,8 +1547,15 @@ static void showCg1Type() {
   snprintf(raw, sizeof(raw), "raw  DC1 %d.%dV %dW   DC2 %d.%dV %dW   DC3 %d.%dV %dW   R15511 %d  R15512 %d",
            L.cgPortDV[0] / 10, abs(L.cgPortDV[0] % 10), L.cgPortW[0], L.cgPortDV[1] / 10, abs(L.cgPortDV[1] % 10), L.cgPortW[1],
            L.cgPortDV[2] / 10, abs(L.cgPortDV[2] % 10), L.cgPortW[2], L.cgR511, L.cgR512);
-  lbl(scr, raw, C_DIM, CG_SMALL, mx, 520);
-  lv_obj_t *bk = panel(scr, mx, 610, 240, 64, 0x0C141B, C_SKY);
+  lbl(scr, raw, C_DIM, CG_SMALL, mx, 506);
+  // the whole 15510-15530 block: some Charger 1 units leave the port registers at 0
+  for (int row = 0; row < 2; row++) {
+    int n = 0, k0 = row ? 11 : 0, k1 = row ? 21 : 11;
+    n += snprintf(raw + n, sizeof(raw) - n, "%d:", 15510 + k0);
+    for (int k = k0; k < k1 && n < (int)sizeof(raw) - 8; k++) n += snprintf(raw + n, sizeof(raw) - n, " %u", L.cgBlk[k]);
+    lbl(scr, raw, C_DIM, CG_SMALL, mx, 540 + row * 30);
+  }
+  lv_obj_t *bk = panel(scr, mx, 616, 240, 64, 0x0C141B, C_SKY);
   lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clk(bk, onBack, LV_EVENT_CLICKED, nullptr);

@@ -208,10 +208,18 @@ static int capFor(const char *model) {
 
 // Effective capacity used for all remaining-Wh / time estimates:
 // main (manual override, else model default) + expansion battery (0 = none).
+// Expansion battery: 0 stored = AUTO (the default): the unit's own 21000
+// report when it gives one, else the pack scan that runs by itself once per start.
+static int g_expAuto[BLUETTI_MAX_UNITS];  // Wh found by the automatic pack scan (this start)
+static int expAutoWh(int slot) {
+  int w = bluetti_ble_exp21000_wh(slot);
+  return w > 0 ? w : g_expAuto[slot];
+}
 static int effCap(int slot, const char *model) {
   int c = bluetti_ble_slot_cap_wh(slot);
   if (c == 0) c = capFor(model);  // 0 = AUTO
   int ex = bluetti_ble_slot_exp_wh(slot);
+  if (ex == 0) ex = expAutoWh(slot);  // 0 = AUTO
   if (ex > 0) c += ex;
   return c;
 }
@@ -5240,25 +5248,26 @@ static void showSlot() {
   // expansion-battery capacity (0 = none); opens the same keypad in expansion mode
   {
     int ex = bluetti_ble_slot_exp_wh(g_slotEdit);
-    lbl(scr, "EXP BATTERY (0 = none)", C_DIM, &lv_font_montserrat_28, 840, 126);
+    lbl(scr, ex == 0 ? "EXP BATTERY (AUTO = detected)" : "EXP BATTERY", C_DIM, &lv_font_montserrat_28, 840, 126);
     lv_obj_t *xp = panel(scr, 840, 158, 300, 80, C_TILE, C_CYAN);
     lv_obj_set_style_border_width(xp, 2, 0);
     char xv[24];
-    snprintf(xv, sizeof(xv), "%d Wh  >", ex);
+    snprintf(xv, sizeof(xv), "%d Wh  >", ex == 0 ? expAutoWh(g_slotEdit) : ex);
     lv_obj_t *xl = lbl(xp, xv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(xl);
     clk(xp, onExpOpen, LV_EVENT_CLICKED, nullptr);
-    // AUTO SUM: total the expansion capacity into EXP. A unit that answers 21000
-    // gives the exact per-model sum instantly; otherwise fall back to the scan.
-    bluetti_live_t SL;
-    bluetti_ble_get_live(g_slotEdit, &SL);
-    int wh21 = bluetti_ble_exp21000_wh(g_slotEdit);
-    if (SL.packCount > 1 || wh21 > 0) {
-      lv_obj_t *sb = panel(scr, 840, 246, 300, 60, 0x0C141B, C_CYAN);
-      lv_obj_set_style_border_width(sb, 2, 0);
-      lv_obj_center(lbl(sb, g_packScanPending ? "SCAN..." : "AUTO SUM", C_CYAN, &lv_font_montserrat_28, 0, 0));
-      if (!g_packScanPending) clk(sb, onExpAuto, LV_EVENT_CLICKED, nullptr);
-      if (wh21 > 0) {  // 21000-capable: show the exact detected total as a hint
+    // set by hand: AUTO goes back to the detected value
+    lv_obj_t *sb = panel(scr, 840, 246, 300, 60, 0x0C141B, ex == 0 ? C_GRAY : C_CYAN);
+    lv_obj_set_style_border_width(sb, 2, 0);
+    lv_obj_center(lbl(sb, g_packScanPending ? "SCAN..." : "AUTO", ex == 0 ? C_DIM : C_CYAN, &lv_font_montserrat_28, 0, 0));
+    if (ex != 0) clk(sb, [](lv_event_t *) {
+      bluetti_ble_slot_set_exp_wh(g_slotEdit, 0);
+      energyResyncCap(g_slotEdit);
+      showSlot();
+    }, LV_EVENT_CLICKED, nullptr);
+    {
+      int wh21 = bluetti_ble_exp21000_wh(g_slotEdit);
+      if (wh21 > 0) {  // 21000-capable: the exact detected total
         char h[40];
         snprintf(h, sizeof(h), "21000: %d packs, %d Wh", bluetti_ble_exp21000_count(g_slotEdit), wh21);
         lbl(scr, h, C_DIM, &lv_font_montserrat_14, 840, 312);
@@ -5687,6 +5696,34 @@ static void bootWdDone() {  // the screen loop is running: start-up went fine
   s_bootWdTries = 0;
 }
 
+// Automatic expansion-battery detection for units without the 21000 report:
+// one pack scan per unit per start, a minute after boot, only while EXP is AUTO.
+static int g_asSlot = -1;
+static bool g_asDone[BLUETTI_MAX_UNITS];
+static void expAutoTick() {
+  if (g_asSlot >= 0) {
+    int n = bluetti_ble_packscan_state();
+    if (n == -1) return;  // still scanning
+    if (n < 0) { g_asSlot = -1; return; }  // did not run (unit gone): try again next start
+    int sum = 0;
+    for (int i = 0; i < n; i++) sum += packCapWh(bluetti_ble_pack_model(i));
+    g_expAuto[g_asSlot] = sum;
+    energyResyncCap(g_asSlot);
+    g_asSlot = -1;
+    return;
+  }
+  if (g_packScanPending || esp_timer_get_time() < 60000000LL) return;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    if (g_asDone[i] || !bluetti_ble_slot_valid(i) || bluetti_ble_slot_exp_wh(i) != 0) continue;
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    if (!L.connected || L.packCount <= 1 || bluetti_ble_exp21000_wh(i) >= 0) continue;
+    g_asDone[i] = true;
+    g_asSlot = i;
+    bluetti_ble_packscan_start(i);
+    return;
+  }
+}
 static void uiMain(void *) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
 
@@ -5951,6 +5988,7 @@ static void uiMain(void *) {
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     if (beat % 50 == 0) bleDotsRefresh();
     if (beat % 100 == 0) carTempRefresh();
+    if (beat % 100 == 50) expAutoTick();
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     // Background firmware check so the dashboard can flag a new version without a
     // manual CHECK: ~20s after boot, then every 3h. Skipped on sub-screens (the

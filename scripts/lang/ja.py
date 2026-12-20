@@ -343,3 +343,4 @@ JA.update({
 "open on a phone / PC on the same Wi-Fi": "同じ Wi-Fi のスマホ・PC のブラウザで開く",
 "Wi-Fi off": "Wi-Fi 未接続", "OR": "または", "if the address above does not open": "上のアドレスで開かないとき",
 })
+JA.update({"EXP BATTERY (AUTO = detected)": "拡張バッテリー（自動＝検出した値）", "EXP BATTERY": "拡張バッテリー"})

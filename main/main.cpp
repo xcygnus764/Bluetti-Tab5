@@ -43,6 +43,8 @@
 #include "esp_heap_caps.h"  // heap diagnostics (reboot-on-AC-off investigation)
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_pm.h"  // raise the DFS idle floor so the first touch after idle isn't slow
 
 // DFS idle floor (MHz). The CPU still peaks at 360 under load; this is only how
@@ -98,12 +100,10 @@ struct Unit {
   float calcPct;   // finer % from the energy estimate
 };
 
-static Unit units[BLUETTI_MAX_UNITS] = {  // one per BLE slot (was [4]: slots 5-8 overflowed)
-    {"AORA300", 85, true, 2.56f, 23, 1200, 0, 0, 45, true, false, true, 430, 65, 320, 90, 11200, 7400, 42, 98},
-    {"AORA300", 61, false, 1.83f, 25, 0, 240, 0, 12, false, true, false, 0, 190, 0, 1260, 980, 15400, 73, 96},
-    {"AC180", 44, false, 0.53f, 22, 0, 0, 0, 0, false, false, false, 0, 0, 0, 0, 0, 0, 20, 99},
-};
-static int numUnits = 2;  // highest registered slot + 1 (slots in between may be empty)
+// Empty until the registered units load (no sample figures on the boot screen:
+// a screen that froze during start-up showed them as if they were real).
+static Unit units[BLUETTI_MAX_UNITS] = {{"..."}};
+static int numUnits = 1;  // highest registered slot + 1 (slots in between may be empty)
 static int cur = 0;
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT 3=CELL
 
@@ -5462,6 +5462,46 @@ static void perfTest(const char *when) {
   }
 }
 
+// ---- start-up watchdog ----
+// After a software restart (the automatic one after an update, say) the radio
+// chip (C6) sometimes does not come back, and start-up stops before the screen
+// loop runs: the screen stays frozen until the power is switched off and on.
+// If the loop has not started 45 s after boot, the C6 is reset by its reset pin
+// and the Tab5 restarts. At most twice in a row, so a real fault cannot loop.
+static RTC_NOINIT_ATTR uint32_t s_bootWdMagic, s_bootWdTries;
+static esp_timer_handle_t s_bootWd = nullptr;
+static void bootWdFire(void *) {
+  ESP_LOGE(TAG, "start-up stuck for 45 s: resetting the C6 and restarting (try %u)", (unsigned)s_bootWdTries + 1);
+  s_bootWdTries++;
+#ifdef CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE
+  const gpio_num_t rp = (gpio_num_t)CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE;
+#ifdef CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH
+  const int on = 1;
+#else
+  const int on = 0;
+#endif
+  gpio_reset_pin(rp);
+  gpio_set_direction(rp, GPIO_MODE_OUTPUT);
+  gpio_set_level(rp, on);
+  esp_rom_delay_us(200000);
+  gpio_set_level(rp, !on);
+  esp_rom_delay_us(50000);
+#endif
+  esp_restart();
+}
+static void bootWdStart() {
+  if (s_bootWdMagic != 0xB007D06u) { s_bootWdMagic = 0xB007D06u; s_bootWdTries = 0; }  // power-on: fresh count
+  if (s_bootWdTries >= 2) return;
+  esp_timer_create_args_t a = {};
+  a.callback = bootWdFire;
+  a.name = "bootwd";
+  if (esp_timer_create(&a, &s_bootWd) == ESP_OK) esp_timer_start_once(s_bootWd, 45000000ULL);
+}
+static void bootWdDone() {  // the screen loop is running: start-up went fine
+  if (s_bootWd) { esp_timer_stop(s_bootWd); esp_timer_delete(s_bootWd); s_bootWd = nullptr; }
+  s_bootWdTries = 0;
+}
+
 static void uiMain(void *) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
 
@@ -5501,6 +5541,7 @@ static void uiMain(void *) {
     ESP_LOGI(TAG, "NVS init: %s", esp_err_to_name(nvserr));
   }
   bluetti_ota_boot_check();  // was the last update rolled back?
+  bootWdStart();             // a start-up that hangs (radio chip after a soft restart) recovers itself
 
   auto &tab5 = espp::M5StackTab5::get();
   tab5.initialize_io_expanders();
@@ -5613,6 +5654,7 @@ static void uiMain(void *) {
 
   showDonate();  // opening screen over the freshly built dashboard
   uint32_t beat = 0;
+  bootWdDone();
   while (true) {
     lv_timer_handler();
     static bool perfDone = false;

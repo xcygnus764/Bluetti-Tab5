@@ -88,6 +88,8 @@ static volatile int s_door_what = 0;   // last command: 1 lock, 2 unlock
 static volatile int s_door_nrc = 0;    // the car's reason when it refused (7F 30 xx)
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
+static int64_t s_tmp_us = 0;  // time outside / cabin was last read (READY or parked)
+static int64_t s_park_tmp_us = 0;  // last parked temperature look
 static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
 static const char *SD_CSV = "/sdcard/PRIUS.CSV";
 static const long SD_CSV_MAX = 16L * 1024 * 1024;
@@ -982,9 +984,11 @@ static void live_poll(void) {
       p.res_valid = true;
     }
   }
+  bool tmp = s_round % 5 == 0 && (p.ambient > -100 || p.cabin10 > -1000);
   portENTER_CRITICAL(&s_pr_mux);
   s_pr = p;
   if (blocks) s_pr_us = esp_timer_get_time();
+  if (tmp) s_tmp_us = esp_timer_get_time();
   portEXIT_CRITICAL(&s_pr_mux);
   if (blocks && s_round % 3 == 0) csv_line(p);  // about every 10 s
   if (blocks && s_round % 20 == 0)
@@ -1003,6 +1007,29 @@ static void pr_reset(void) {
   s_pr.cabin10 = -1000;
   s_cabin_fail = 0;
   portEXIT_CRITICAL(&s_pr_mux);
+}
+
+// Parked: outside / cabin temperature about every 15 min, one try each, so
+// the status bar can keep showing them with the car off. (car_check already
+// asks the ECUs once per look; these are two more single-frame reads.) An ECU
+// that sleeps with the car off simply does not answer, and the last values
+// stay as they were.
+static void park_temps(void) {
+  std::string a;
+  uint8_t d[16];
+  int n = 0, amb = -100, cab = -1000;
+  if (cmd("ATSH7E2", a) && cmd("ATCRA7EA", a) && ask("0146", 0x01, 0x46, d, sizeof(d), &n)) amb = d[0] - 40;
+  if (cmd("ATSH7C4", a) && cmd("ATCRA7CC", a) && ask("2121", 0x21, 0x21, d, sizeof(d), &n)) cab = d[0] * 5 / 2 - 65;
+  cmd("ATCRA", a);
+  if (amb > -100 || cab > -1000) {
+    portENTER_CRITICAL(&s_pr_mux);
+    if (amb > -100) s_pr.ambient = amb;
+    if (cab > -1000) s_pr.cabin10 = cab;
+    s_tmp_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_pr_mux);
+  }
+  obd_log("parked temps: outside %s, cabin %s", amb > -100 ? std::to_string(amb).c_str() : "no answer",
+          cab > -1000 ? std::to_string(cab / 10).c_str() : "no answer");
 }
 
 static void obd_task(void *) {
@@ -1130,6 +1157,10 @@ static void obd_task(void *) {
         cmd("ATFCSM0", a);
       }
       if (!parked_since) parked_since = now;
+      if (inited && (!s_park_tmp_us || now - s_park_tmp_us >= 14LL * 60 * 1000000)) {
+        s_park_tmp_us = now;
+        park_temps();
+      }
       if (now - parked_since > 120000000LL) {  // parked 2 min: let the adapter (and car) sleep
         obd_log("parked: letting go of the adapter, next look in 5 min");
         s_rest_until = now + 300000000LL;
@@ -1283,8 +1314,9 @@ void bluetti_obd_note(const char *fmt, ...) {
 void bluetti_obd_prius(bluetti_prius_t *o) {
   portENTER_CRITICAL(&s_pr_mux);
   *o = s_pr;
-  int64_t t = s_pr_us;
+  int64_t t = s_pr_us, tt = s_tmp_us;
   portEXIT_CRITICAL(&s_pr_mux);
+  o->temp_age_s = tt ? (int)((esp_timer_get_time() - tt) / 1000000) : -1;
   o->age_s = t ? (int)((esp_timer_get_time() - t) / 1000000) : -1;
   if (!s_ready_car || !s_linked) o->valid = false;
 }

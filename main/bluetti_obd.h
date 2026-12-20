@@ -62,6 +62,7 @@ struct bluetti_prius_t {
   int aux_mv;          // 12 V as the ECU sees it, -1 unknown
   int coolant, ambient;  // degC, -100 unknown
   int cabin10;         // room (cabin) temperature x10 degC from the A/C ECU (7C4 2121), -1000 unknown
+  int temp_age_s;      // seconds since outside / cabin was last read (also kept while parked), -1 never
 };
 void bluetti_obd_prius(bluetti_prius_t *out);
 

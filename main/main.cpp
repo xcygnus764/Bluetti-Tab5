@@ -1096,10 +1096,14 @@ static lv_obj_t *g_dateLbl = nullptr, *g_carLbl = nullptr;
 static void carTempRefresh() {  // ~1 s, whatever screen is shown
   if (!g_carLbl || !g_dateLbl) return;
   char t[48] = "";
+  bool live = false;
   if (bluetti_obd_enabled()) {
     bluetti_prius_t p;
     bluetti_obd_prius(&p);
-    if (p.valid && p.age_s >= 0 && p.age_s < 60 && (p.ambient > -100 || p.cabin10 > -1000)) {
+    // READY: live values. Car off: the last reading (parked looks every ~15 min) for 20 min, dimmed.
+    live = p.valid && p.age_s >= 0 && p.age_s < 60;
+    bool kept = p.temp_age_s >= 0 && p.temp_age_s < 20 * 60;
+    if ((live || kept) && (p.ambient > -100 || p.cabin10 > -1000)) {
       char o[12] = "--", c[12] = "--";
       if (p.ambient > -100) snprintf(o, sizeof(o), "%d", p.ambient);
       if (p.cabin10 > -1000) snprintf(c, sizeof(c), "%d", (p.cabin10 + (p.cabin10 >= 0 ? 5 : -5)) / 10);
@@ -1107,7 +1111,11 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
     }
   }
   bool car = t[0] != 0;
-  if (car && strcmp(lv_label_get_text(g_carLbl), t) != 0) lv_label_set_text(g_carLbl, t);
+  if (car) {
+    if (strcmp(lv_label_get_text(g_carLbl), t) != 0) lv_label_set_text(g_carLbl, t);
+    lv_color_t col = lv_color_hex(live ? C_LIGHT : 0x7FA6BA);  // dim = car off, last reading
+    if (!lv_color_eq(lv_obj_get_style_text_color(g_carLbl, LV_PART_MAIN), col)) lv_obj_set_style_text_color(g_carLbl, col, 0);
+  }
   if (lv_obj_has_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN) == car) {
     if (car) { lv_obj_remove_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(g_dateLbl, LV_OBJ_FLAG_HIDDEN); }
     else { lv_obj_add_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(g_dateLbl, LV_OBJ_FLAG_HIDDEN); }

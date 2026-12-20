@@ -770,6 +770,8 @@ static void tilePk(lv_obj_t *parent, int x, int y, int w, int h, const char *lab
 }
 
 // ---- screens ----
+// Failed connect attempts in a row before a unit is shown as "BUSY?" (another device holds it).
+static const int CONNFAIL_HINT = 4;
 static void showDashboard();
 static void showOverview();
 static void showLight();
@@ -2000,6 +2002,7 @@ static uint32_t overviewSig() {
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     const Unit &u = units[i];
     add(bluetti_ble_slot_valid(i) * 8 + liveUnit(i) * 4 + bluetti_ble_slot_via(i));
+    add(bluetti_ble_slot_connfail(i) >= CONNFAIL_HINT);
     add(u.soc);
     add(u.charging * 4 + u.acOn * 2 + u.dcOn);
     add(u.acInW + u.dcInW);
@@ -2087,7 +2090,8 @@ static void showOverview() {
     uint32_t sc = u.charging ? C_GREEN : (u.soc <= 15 ? C_AMBER : C_LIGHT);
     lbl(c, soc, sc, &lv_font_montserrat_48, 24, 66);
     // state + power, right-aligned
-    const char *st = !connected ? "CONNECTING" : (u.charging ? "CHG" : ((u.acOutW + u.dcOutW) > 0 ? "DISCHG" : "STANDBY"));
+    const char *st = !connected ? (bluetti_ble_slot_connfail(i) >= CONNFAIL_HINT ? "BUSY?" : "CONNECTING")
+                                : (u.charging ? "CHG" : ((u.acOutW + u.dcOutW) > 0 ? "DISCHG" : "STANDBY"));
     uint32_t stc = !connected ? C_AMBER : (u.charging ? C_GREEN : ((u.acOutW + u.dcOutW) > 0 ? C_AMBER : C_DIM));
     lv_obj_t *sl = lbl(c, st, stc, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -24, 72);
@@ -4538,7 +4542,12 @@ static void showDevice() {
     char md[24];
     snprintf(md, sizeof(md), "%.20s", L.model[0] ? L.model : "...");
     lbl(p, md, C_SKY, &lv_font_montserrat_28, 150, 18);
-    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : "CONNECTING", L.connected ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 20, 64);
+    bool busy = !L.connected && !L.locked && bluetti_ble_slot_connfail(i) >= CONNFAIL_HINT;
+    lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : busy ? "BUSY?" : "CONNECTING", L.connected ? C_GREEN : C_AMBER,
+        &lv_font_montserrat_28, 20, 64);
+    if (busy)  // many refused / unanswered connects: something else holds the unit's one Bluetooth link
+      lbl(p, "Another device may hold it (Display1, Charger 1, app). Hold the unit's power button to reset.",
+          C_AMBER, &lv_font_montserrat_14, 20, 98);
     if (L.connected) {
       char s[24];
       snprintf(s, sizeof(s), "SOC %d%%", L.soc);
@@ -5726,6 +5735,7 @@ static void uiMain(void *) {
         bluetti_live_t L;
         bluetti_ble_get_live(i, &L);
         sig = sig * 31 + bluetti_ble_slot_via(i) * 16 + (L.locked ? 8 : 0) + (L.present ? 4 : 0) + (L.connected ? 2 : 0) + (L.handshaking ? 1 : 0);
+        sig = sig * 3 + (bluetti_ble_slot_connfail(i) >= CONNFAIL_HINT ? 1 : 0);
       }
       // On the DEVICE screen also fold in each nearby name, so the list redraws
       // itself the moment a device's model resolves from the plain "BLUETTI"

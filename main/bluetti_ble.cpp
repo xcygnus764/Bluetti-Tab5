@@ -554,6 +554,17 @@ static void relay_ch_drop(int slot) {
     }
   taskEXIT_CRITICAL(&s_ch_mux);
 }
+// Connect attempts in a row that never got as far as a working session (GAP
+// connect refused / no answer / dropped before the handshake). Many in a row
+// while the unit is heard nearby usually means another device (BLUETTI's own
+// Display1, Charger 1, the phone app) holds the unit's single Bluetooth link.
+static volatile uint8_t s_cfail[BLUETTI_MAX_UNITS];
+int bluetti_ble_slot_connfail(int slot) {
+  return slot >= 0 && slot < BLUETTI_MAX_UNITS ? s_cfail[slot] : 0;
+}
+static void cfail_bump(int i) {
+  if (i >= 0 && i < BLUETTI_MAX_UNITS && s_cfail[i] < 250) s_cfail[i]++;
+}
 static void free_link(Link &lk) {
   if (lk.relay) relay_ch_drop((int)(&lk - L));
   lk.conn = BLE_HS_CONN_HANDLE_NONE;
@@ -710,6 +721,7 @@ static void connect_watchdog(void) {
   if (age < 20000000) return;
   int i = s_connect_slot;
   conn_log("connect slot %d: still no answer - dropped, scanning again", i);
+  cfail_bump(i);
   if (i >= 0 && i < BLUETTI_MAX_UNITS && L[i].in_use && !L[i].relay && L[i].conn == BLE_HS_CONN_HANDLE_NONE)
     free_link(L[i]);
   s_connecting = false;
@@ -1137,6 +1149,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
       ESP_LOGI(T, "[conn %u] handshake complete", lk.conn);
       conn_log("crypto handshake complete — session secured, polling");
       lk.handshake_done = true;
+      s_cfail[(int)(&lk - L)] = 0;
       lk.fail_count = 0;
       set_live(lk, true, false);
       break;
@@ -2375,6 +2388,7 @@ static bool try_plain_v1(Link &lk) {
   Bytes frame;
   if (transact(lk, bluetti::buildRead(lk.layout_v1 ? 10 : 100, 1), frame)) {
     lk.handshake_done = true;
+    s_cfail[(int)(&lk - L)] = 0;
     set_live(lk, true, false);
     conn_log("V1 plaintext reply (%u bytes) — unencrypted session open, polling", (unsigned)frame.size());
     return true;
@@ -2487,6 +2501,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
       } else {
         ESP_LOGW(T, "connect failed status=%d", event->connect.status);
         conn_log("ERROR: GAP connect failed (status=%d)", event->connect.status);
+        cfail_bump((int)(lk - L));
         free_link(*lk);
       }
       maybe_scan();
@@ -2497,6 +2512,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
         ESP_LOGW(T, "[conn %u] disconnected (reason=%d)", dl->conn, event->disconnect.reason);
         conn_log("DISCONNECTED (reason=0x%02x=%d)%s", event->disconnect.reason, event->disconnect.reason,
                  dl->handshake_done ? "" : " — before handshake completed");
+        if (!dl->handshake_done && !dl->relay) cfail_bump((int)(dl - L));
         free_link(*dl);
       }
       maybe_scan();

@@ -155,6 +155,9 @@ bool bluetti_ble_pw_request(int slot, bt_pw_op_t op, const char *cur, const char
 bt_pw_res_t bluetti_ble_pw_result(void);
 int bluetti_ble_pw_status(int slot);     // -1 unknown / not supported, 0 no password, 1 password set
 bool bluetti_ble_slot_locked(int slot);  // password required and not entered yet
+// Connect attempts in a row on the Tab5 radio that failed before a working session
+// (refused / no answer / dropped). Many = another device probably holds the unit.
+int bluetti_ble_slot_connfail(int slot);
 bool bluetti_ble_is_recovery(const char *s);     // true if s is the built-in recovery password
 void bluetti_ble_common_set(const char *pw);     // one password for all units ("" / null clears it)
 bool bluetti_ble_common_is_set(void);

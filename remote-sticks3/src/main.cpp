@@ -124,6 +124,7 @@ static bool nameIsObd(const std::string &n) {
 // and a fingerprint of the VIN (HMAC with the stick's key; the VIN itself is
 // never stored). Registered on the first use, after a yes on the screen.
 static bool g_newAdapter = false;
+static String g_seen;  // what the last search heard (shown when no adapter was found)
 static bool findAdapter(NimBLEAddress &out) {
   String a = prefs.getString("obd", "");
   g_newAdapter = false;
@@ -132,17 +133,36 @@ static bool findAdapter(NimBLEAddress &out) {
     return true;
   }
   g_newAdapter = true;
-  show("searching", TFT_YELLOW, "OBD adapter...");
   NimBLEScan *sc = NimBLEDevice::getScan();
-  sc->setActiveScan(true);
-  NimBLEScanResults r = sc->start(5, false);
-  for (int i = 0; i < r.getCount(); i++) {
-    NimBLEAdvertisedDevice d = r.getDevice(i);
-    if (d.haveName() && nameIsObd(d.getName())) {
-      out = d.getAddress();  // saved only when the car is registered (yes on the screen)
-      return true;
+  sc->setActiveScan(true);   // the name often comes only in the scan response
+  sc->setInterval(100);
+  sc->setWindow(99);         // listen nearly all the time
+  g_seen = "";
+  int seen = 0;
+  // Two looks of 6 s: a Tab5 that held the adapter needs a moment to let go,
+  // and the adapter only advertises again once it is free.
+  for (int t = 0; t < 2; t++) {
+    show("searching", TFT_YELLOW, t ? "OBD adapter... (2nd look)" : "OBD adapter...");
+    NimBLEScanResults r = sc->start(6, false);
+    for (int i = 0; i < r.getCount(); i++) {
+      NimBLEAdvertisedDevice d = r.getDevice(i);
+      if (d.haveName() && nameIsObd(d.getName())) {
+        out = d.getAddress();  // saved only when the car is registered (yes on the screen)
+        sc->clearResults();
+        return true;
+      }
     }
+    seen = r.getCount();
+    g_seen = "";
+    for (int i = 0, k = 0; i < r.getCount() && k < 2; i++) {  // a hint of what was heard
+      NimBLEAdvertisedDevice d = r.getDevice(i);
+      if (!d.haveName()) continue;
+      g_seen += (k++ ? ", " : " ");
+      g_seen += String(d.getName().substr(0, 10).c_str());
+    }
+    sc->clearResults();
   }
+  g_seen = String("heard ") + seen + g_seen;
   return false;
 }
 
@@ -245,13 +265,14 @@ static bool askRegister(const NimBLEAddress &addr, bool hasVin, const char *tail
 // Returns: 2 OK, 3 refused, 4 no answer, 5 adapter not found / not connected.
 static int obdDoor(bool lock) {
   NimBLEAddress addr;
+  g_seen = "";
   if (!findAdapter(addr)) return 5;
   show(lock ? "LOCK ..." : "UNLOCK ...", lock ? TFT_ORANGE : TFT_SKYBLUE, "connecting to the adapter");
   if (!g_cli) g_cli = NimBLEDevice::createClient();
   g_cli->setConnectTimeout(3);
   bool up = false;
   for (int i = 0; i < 4 && !up; i++) up = g_cli->connect(addr);  // a Tab5 may still be letting go
-  if (!up) return 5;
+  if (!up) { g_seen = "found it, but it did not let me in"; return 5; }
   g_wr = nullptr;
   NimBLERemoteCharacteristic *nt = nullptr;
   auto *svcs = g_cli->getServices(true);
@@ -264,6 +285,7 @@ static int obdDoor(bool lock) {
   }
   if (!nt || !g_wr || !nt->subscribe(true, onRx)) {
     g_cli->disconnect();
+    g_seen = "connected, no serial channel";
     return 5;
   }
   String a;
@@ -326,7 +348,8 @@ static void doDoor(bool lock) {
   else snprintf(big, sizeof(big), "%s ?", w);
   snprintf(small, sizeof(small), "%s", r == 2 ? "the car said OK" : r == 3 ? "the car refused" :
                                       r == 4 ? "no answer from the car" : r == 6 ? "not registered - nothing sent" :
-                                      r == 7 ? "NOT MY CAR - nothing sent" : "adapter not found");
+                                      r == 7 ? "NOT MY CAR - nothing sent" :
+                                      g_seen.length() ? g_seen.c_str() : "adapter not found");
   show(big, r == 2 ? TFT_GREEN : TFT_RED, small);
 }
 

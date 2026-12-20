@@ -3936,7 +3936,6 @@ static void showStats() {
   lbl(scr, soclbl, C_DIM, &lv_font_montserrat_14, 250, 112);
   lv_obj_t *c1 = makeChart(scr, 250, 132, 990, 156, 0, 100);
   clk(c1, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
-  statsArrows(c1);
   lv_obj_add_event_cb(c1, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lv_obj_set_style_width(c1, 6, LV_PART_INDICATOR);  // show data-point dots
   lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
@@ -3987,7 +3986,6 @@ static void showStats() {
 
   lv_obj_t *ep = panel(scr, 250, 486, 990, 150, C_TILE, C_TILE_BD);
   clk(ep, onStatsNav, LV_EVENT_SHORT_CLICKED, nullptr);  // tap: prev/next by 1
-  statsArrows(ep);
   lv_obj_add_event_cb(ep, onStatsNavFast, LV_EVENT_LONG_PRESSED, nullptr);  // hold: jump by 5
   lbl(ep, "ENERGY (Wh)", C_DIM, &lv_font_montserrat_14, 16, 8);
   lbl(ep, "IN", C_GREEN, &lv_font_montserrat_14, 180, 8);

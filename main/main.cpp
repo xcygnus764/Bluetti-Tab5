@@ -1116,7 +1116,7 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
     bluetti_obd_prius(&p);
     // OUT: the car's sensor while READY; car off: the weather at home (fetched
     // every 15 min on the home Wi-Fi), else the car's last reading for 20 min.
-    // IN: the car's A/C sensor while READY, its last reading for 20 min.
+    // IN: the car's A/C sensor, only while READY.
     live = p.valid && p.age_s >= 0 && p.age_s < 60;
     bool kept = live || (p.temp_age_s >= 0 && p.temp_age_s < 20 * 60);
     char o[12] = "--", c[12] = "--";
@@ -1124,11 +1124,14 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
     if (live && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
     else if (wx) { snprintf(o, sizeof(o), "%d", (wt10 + (wt10 >= 0 ? 5 : -5)) / 10); any = true; }
     else if (kept && p.ambient > -100) { snprintf(o, sizeof(o), "%d", p.ambient); any = true; }
-    if (kept && p.cabin10 > -1000) {
+    if (live && p.cabin10 > -1000) {  // cabin only while READY (the A/C ECU sleeps with the car off)
       snprintf(c, sizeof(c), "%d", (p.cabin10 + (p.cabin10 >= 0 ? 5 : -5)) / 10);
       any = true;
     }
-    if (any) snprintf(t, sizeof(t), "OUT %sC IN %sC", o, c);
+    if (any) {
+      if (live) snprintf(t, sizeof(t), "OUT %sC IN %sC", o, c);
+      else snprintf(t, sizeof(t), "OUT %sC", o);  // car off: outside only
+    }
   }
   bool car = t[0] != 0;
   if (car) {

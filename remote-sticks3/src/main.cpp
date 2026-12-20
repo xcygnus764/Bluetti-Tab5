@@ -74,11 +74,14 @@ static void advertise(const uint8_t *payload, size_t n, uint32_t ms = ADV_MS) {
   adv->setMinInterval(32);                           // 20 ms
   adv->setMaxInterval(48);                           // 30 ms
   adv->start();
-  delay(ms);
-  adv->stop();
+  if (ms) {  // 0: keep sending in the background (advStop() ends it)
+    delay(ms);
+    adv->stop();
+  }
 }
+static void advStop() { NimBLEDevice::getAdvertising()->stop(); }
 
-static void sendCmd(uint8_t cmd) {  // the signed "let go" message for the Tab5
+static void sendCmd(uint8_t cmd, uint32_t ms = ADV_MS) {  // the signed "let go" message for the Tab5
   g_ctr++;
   prefs.putUInt("ctr", g_ctr);  // stored before sending: a counter is never used twice
   uint8_t p[7 + 17];
@@ -94,7 +97,7 @@ static void sendCmd(uint8_t cmd) {  // the signed "let go" message for the Tab5
   uint8_t full[32];
   mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), g_key, 16, m, 9, full);
   memcpy(m + 9, full, 8);
-  advertise(p, sizeof(p));
+  advertise(p, sizeof(p), ms);
 }
 
 static void sendPair() {
@@ -261,11 +264,22 @@ static int obdDoor(bool lock) {
   g_cli->setConnectTimeout(3);
   bool up = false;
   for (int i = 0; i < 4 && !up; i++) up = g_cli->connect(addr);  // a Tab5 may still be letting go
-  if (!up) { g_seen = "found it, but it did not let me in"; return 5; }
+  if (!up) { advStop(); g_seen = "found it, but it did not let me in"; return 5; }
+  advStop();  // connected: the Tab5 (if it held the adapter) has let go
   g_wr = nullptr;
   NimBLERemoteCharacteristic *nt = nullptr;
-  auto *svcs = g_cli->getServices(true);
-  for (auto *sv : *svcs) {
+  // the usual serial service first (quick); the full discovery only without it
+  if (NimBLERemoteService *sv = g_cli->getService(NimBLEUUID((uint16_t)0xFFF0))) {
+    nt = sv->getCharacteristic(NimBLEUUID((uint16_t)0xFFF1));
+    g_wr = sv->getCharacteristic(NimBLEUUID((uint16_t)0xFFF2));
+    if (nt && !nt->canNotify()) nt = nullptr;
+  }
+  if (!nt || !g_wr) {
+    nt = nullptr;
+    g_wr = nullptr;
+  }
+  auto *svcs = (nt && g_wr) ? nullptr : g_cli->getServices(true);
+  if (svcs) for (auto *sv : *svcs) {
     auto *chrs = sv->getCharacteristics(true);
     for (auto *ch : *chrs) {
       if (ch->getUUID() == NimBLEUUID((uint16_t)0xFFF1) && ch->canNotify() && !nt) nt = ch;
@@ -278,8 +292,11 @@ static int obdDoor(bool lock) {
     return 5;
   }
   String a;
-  elm("ATZ", a, 3000);
-  delay(200);
+  // ATD (defaults) is quick; ATZ (a full reset, ~1 s) only if that gets no answer
+  if (!elm("ATD", a, 1500)) {
+    elm("ATZ", a, 3000);
+    delay(200);
+  }
   elm("ATE0", a);
   elm("ATSP6", a);   // CAN 11 bit 500 k (ZVW30)
   elm("ATH1", a);
@@ -319,14 +336,22 @@ static int obdDoor(bool lock) {
     }
     Serial.printf("door: %s\n", a.c_str());
   }
-  elm("ATZ", a, 3000);  // back to factory settings: the Tab5 starts it over cleanly
+  return res;  // doDoor shows the result first, then obdLetGo()
+}
+// Back to factory settings (the Tab5 starts it over cleanly) and let go.
+static void obdLetGo() {
+  if (!g_cli || !g_cli->isConnected()) return;
+  String a;
+  elm("ATZ", a, 3000);
   g_cli->disconnect();
-  return res;
 }
 
 static void doDoor(bool lock) {
-  sendCmd(lock ? CMD_STICK_LOCK : CMD_STICK_UNLOCK);  // a Tab5 holding the adapter lets go
+  show(lock ? "LOCK ..." : "UNLOCK ...", lock ? TFT_ORANGE : TFT_SKYBLUE, "connecting to the adapter");
+  // "let go" for a Tab5 that holds the adapter: sent in the background while connecting
+  sendCmd(lock ? CMD_STICK_LOCK : CMD_STICK_UNLOCK, 0);
   int r = obdDoor(lock);
+  advStop();
   const char *w = lock ? "LOCK" : "UNLOCK";
   char big[24], small[48];
   if (r == 2) snprintf(big, sizeof(big), "%s OK", w);
@@ -336,6 +361,7 @@ static void doDoor(bool lock) {
                                       r == 7 ? "NOT MY CAR - nothing sent" :
                                       g_seen.length() ? g_seen.c_str() : "adapter not found");
   show(big, r == 2 ? TFT_GREEN : TFT_RED, small);
+  obdLetGo();
 }
 
 // Deep sleep, woken by A (GPIO11) or B (GPIO12): both buttons pull their pin

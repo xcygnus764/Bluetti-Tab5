@@ -4192,8 +4192,8 @@ static void showPw() {
       pwButton(scr, 250, 240, 300, st == 1 ? "CHANGE" : "SET PASSWORD", C_CYAN, onPwSet);
       if (st == 1) pwButton(scr, 570, 240, 300, "REMOVE", C_AMBER, onPwRemove);
     }
-    lbl(scr, "The password is stored in the unit and is shared with the BLUETTI app.", C_DIM, &lv_font_montserrat_20, 250, 336);
-    lbl(scr, "After a change, the app asks for the new password. Write it down.", C_DIM, &lv_font_montserrat_20, 250, 370);
+    lbl(scr, "The password is stored in the unit and is shared with the BLUETTI app.", C_DIM, &lv_font_montserrat_28, 250, 330);
+    lbl(scr, "After a change, the app asks for the new password. Write it down.", C_DIM, &lv_font_montserrat_28, 250, 374);
     pwButton(scr, 250, 610, 240, "< BACK", C_SKY, onPwBack);
     return;
   }

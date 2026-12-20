@@ -3,8 +3,8 @@
 Door LOCK / UNLOCK for the Prius, from the stick itself - it works even when
 the power station and the Tab5 are flat.
 
-- Power button: wake up. **A**: LOCK. **B**: UNLOCK. **Hold B 3 s**: pair.
-- Switches itself off 8 s after the last press (250 mAh: months of standby).
+- Press **A**: LOCK, **B**: UNLOCK - straight from sleep (no power button). **Hold B 3 s**: pair.
+- Deep sleep 5 s after the last press; A or B wakes it and does the door at once.
 - What a press does:
   1. a signed "let go of the adapter" message in Bluetooth adverts (1.5 s) -
      a Tab5 that holds the OBD adapter releases it for 20 s,

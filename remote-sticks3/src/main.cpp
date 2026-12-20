@@ -1,9 +1,9 @@
 // Display Plus pocket remote - M5Stack StickS3
 //
-// Power button: wake up. A: LOCK. B: UNLOCK. Hold A 5 s: forget my car.
-// Hold B 3 s: pair with the Tab5
-// (press PAIR on the Tab5's PRIUS screen first). Switches itself off after a
-// few seconds, so the 250 mAh battery lasts months.
+// Press A: LOCK. Press B: UNLOCK - straight from sleep, no power button.
+// Hold A 5 s: forget my car. Hold B 3 s: pair with the Tab5 (press PAIR on the
+// Tab5's PRIUS screen first). Sleeps (deep sleep, woken by A / B) a few seconds
+// after the last press.
 //
 // The stick does the door itself: it connects to the OBD-II adapter (NEXAS
 // NexLink, ELM327 over BLE) and sends the body ECU command - so it works even
@@ -19,8 +19,10 @@
 #include <Preferences.h>
 #include "mbedtls/md.h"
 #include "esp_random.h"
+#include "esp_sleep.h"
+#include "driver/rtc_io.h"
 
-static const uint32_t IDLE_OFF_MS = 8000;  // switch off after this long without a press
+static const uint32_t IDLE_OFF_MS = 5000;  // sleep after this long without a press
 static const uint32_t ADV_MS = 1500;       // how long the "let go" message is sent
 static const uint8_t CMD_STICK_LOCK = 3;    // to the Tab5: "release the adapter, the stick locks"
 static const uint8_t CMD_STICK_UNLOCK = 4;
@@ -247,19 +249,6 @@ static bool readVin(uint8_t fp[32], char tail[5]) {
 }
 
 // First use: "register this car?" A = yes, B = no (10 s).
-static bool askRegister(const NimBLEAddress &addr, bool hasVin, const char *tail) {
-  char s1[64];
-  snprintf(s1, sizeof(s1), "%s  %s%s  A:yes B:no", addr.toString().c_str(), hasVin ? "VIN .." : "no VIN", hasVin ? tail : "");
-  show("MY CAR?", TFT_YELLOW, s1);
-  uint32_t t0 = millis();
-  while (millis() - t0 < 10000) {
-    M5.update();
-    if (M5.BtnA.wasClicked()) return true;
-    if (M5.BtnB.wasClicked()) return false;
-    delay(10);
-  }
-  return false;
-}
 
 // Connect, send the door command, put the adapter back (ATZ) and let go.
 // Returns: 2 OK, 3 refused, 4 no answer, 5 adapter not found / not connected.
@@ -301,11 +290,7 @@ static int obdDoor(bool lock) {
   // a registered car without a VIN fingerprint (the ZVW30 gives none): skip the questions
   bool hasVin = (g_newAdapter || prefs.getBytesLength("vinfp") == 32) ? readVin(fp, tail) : false;
   if (g_newAdapter) {
-    if (!askRegister(addr, hasVin, tail)) {
-      elm("ATZ", a, 3000);
-      g_cli->disconnect();
-      return 6;
-    }
+    (void)tail;  // the first adapter found becomes "my car" - no question asked
     prefs.putString("obd", addr.toString().c_str());
     prefs.putUChar("obdt", addr.getType());
     if (hasVin) prefs.putBytes("vinfp", fp, 32);
@@ -353,6 +338,42 @@ static void doDoor(bool lock) {
   show(big, r == 2 ? TFT_GREEN : TFT_RED, small);
 }
 
+// Deep sleep, woken by A (GPIO11) or B (GPIO12): both buttons pull their pin
+// low. The screen is put to sleep; the RTC pull-ups keep the pins high.
+static const gpio_num_t PIN_A = GPIO_NUM_11, PIN_B = GPIO_NUM_12;
+static void goToSleep() {
+  while (M5.BtnA.isPressed() || M5.BtnB.isPressed()) { M5.update(); delay(10); }  // not while held
+  M5.Display.setBrightness(0);
+  M5.Display.sleep();
+  M5.Display.waitDisplay();
+  NimBLEDevice::deinit(true);
+  rtc_gpio_pullup_en(PIN_A);
+  rtc_gpio_pullup_en(PIN_B);
+  rtc_gpio_pulldown_dis(PIN_A);
+  rtc_gpio_pulldown_dis(PIN_B);
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // keep the pull-ups
+  esp_sleep_enable_ext1_wakeup((1ULL << PIN_A) | (1ULL << PIN_B), ESP_EXT1_WAKEUP_ANY_LOW);
+  esp_deep_sleep_start();
+}
+
+// Woken by a button: act on it at once. A short press does the door; held
+// long it is "forget my car" (A, 5 s) or "pair" (B, 3 s) as before.
+static void onWake() {
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_EXT1) return;
+  uint64_t st = esp_sleep_get_ext1_wakeup_status();
+  bool a = st & (1ULL << PIN_A), b = st & (1ULL << PIN_B);
+  if (!a && !b) return;
+  uint32_t t0 = millis();
+  // short press: released within 0.8 s -> the door; still held -> leave it to loop()
+  while (millis() - t0 < 800) {
+    M5.update();
+    if (a && !M5.BtnA.isPressed()) { doDoor(true); M5.update(); M5.update(); g_lastPress = millis(); return; }
+    if (b && !M5.BtnB.isPressed()) { doDoor(false); M5.update(); M5.update(); g_lastPress = millis(); return; }
+    delay(10);
+  }
+  M5.update();
+}
+
 void setup() {
   auto cfg = M5.config();
   cfg.internal_spk = false;  // not needed: less current
@@ -367,6 +388,7 @@ void setup() {
   snprintf(s, sizeof(s), "id %02X%02X%02X%02X   A: LOCK  B: UNLOCK", g_id[0], g_id[1], g_id[2], g_id[3]);
   show("READY", TFT_CYAN, s);
   g_lastPress = millis();
+  onWake();
 }
 
 void loop() {
@@ -397,12 +419,7 @@ void loop() {
   if (millis() - g_lastPress > IDLE_OFF_MS) {
     show("off", TFT_DARKGREY, "power button: on");
     delay(300);
-    M5.Display.setBrightness(0);
-    M5.Power.powerOff();  // the PMIC switches everything off; the power button wakes it
-    delay(2000);          // on USB power it may stay on: just wait for the next press
-    g_lastPress = millis();
-    M5.Display.setBrightness(80);
-    show("READY", TFT_CYAN);
+    goToSleep();
   }
   delay(10);
 }

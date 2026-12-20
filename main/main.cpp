@@ -2775,7 +2775,10 @@ static void onWifiBack(lv_event_t *) { showSettings(); }
 static void kbKey(lv_obj_t *scr, int x, int y, int w, int h, const char *label, int code, uint32_t txt) {
   lv_obj_t *k = panel(scr, x, y, w, h, 0x0C1620, C_GRAY);
   lv_obj_set_style_border_width(k, 1, 0);
+  int keep = g_lang;
+  g_lang = 0;  // the keyboard stays English (OK, space, del, clear)
   lv_obj_t *l = lbl(k, label, txt, &lv_font_montserrat_28, 0, 0);
+  g_lang = keep;
   lv_obj_center(l);
   clk(k, onKbKey, LV_EVENT_CLICKED, (void *)(intptr_t)code);
 }

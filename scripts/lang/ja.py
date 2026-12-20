@@ -380,3 +380,21 @@ JA.update({
 "Inside: restart / operation history, connection log, OBD log,": "中身：起動・操作の履歴、接続ログ、OBD ログ、",
 "register surveys, frame logs, the last 3 days. No passwords.": "レジスタ調査、フレームログ、直近3日分の記録。パスワードは入りません。",
 })
+JA.update({
+"NICKNAME": "ニックネーム",
+"The name your logs are sent under, so the developer knows whose they are.": "ログを送るときの名前です。開発者が誰のログか分かるように使います。",
+"Letters and numbers, 2 to 20. It can be changed later in SETTINGS.": "英数字で 2〜20 文字。あとで設定から変えられます。",
+"At least 2 characters, please": "2 文字以上で入れてください",
+"(nickname)": "（ニックネーム）",
+"not set  -  needed to send logs": "未設定  -  ログを送るのに必要です",
+"SEND TO THE DEVELOPER (DISCORD)": "開発者に送る（Discord）",
+"SEND LOGS NOW": "今すぐログを送る", "not in this firmware": "この版には入っていません",
+"set a nickname first": "先にニックネームを設定してください",
+"as %s  -  all logs as one ZIP": "%s として  -  ログをまとめて ZIP で",
+"AUTO SEND AFTER A CRASH": "異常な再起動のあと自動で送る",
+"on  -  tap to turn off": "オン  -  タップでオフ", "off  -  tap to turn on": "オフ  -  タップでオン",
+"sending...": "送信中...", "waiting for Wi-Fi": "Wi-Fi を待っています", "no Wi-Fi": "Wi-Fi がありません",
+"sent (%u KB)": "送りました（%u KB）", "no nickname": "ニックネームがありません", "no memory": "メモリ不足",
+"logs too large": "ログが大きすぎます", "Discord answered %d": "Discord の返事 %d",
+"sending broke off": "送信が途中で切れました", "no connection to Discord": "Discord につながりません",
+})

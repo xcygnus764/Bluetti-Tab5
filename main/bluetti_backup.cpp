@@ -37,6 +37,8 @@ static const Entry ENTRIES[] = {
     {"btslots", "s10", 'b'}, {"btlock", "l10", 'i'}, {"btroute", "r10", 'i'}, {"benergy", "u10", 'b'},
     {"btslots", "s11", 'b'}, {"btlock", "l11", 'i'}, {"btroute", "r11", 'i'}, {"benergy", "u11", 'b'},
     {"btslots", "s12", 'b'}, {"btlock", "l12", 'i'}, {"btroute", "r12", 'i'}, {"benergy", "u12", 'b'},
+    {"logsend", "nick", 's'},   // the nickname the logs are sent under
+    {"uisettings", "lang", 'i'},  // screen language
 };
 static const int N_ENTRIES = sizeof(ENTRIES) / sizeof(ENTRIES[0]);
 

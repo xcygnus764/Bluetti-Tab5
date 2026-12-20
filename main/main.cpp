@@ -36,6 +36,7 @@
 #include "bluetti_obd.h"
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
+#include "bluetti_logsend.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -893,6 +894,9 @@ static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
 static void showDiag();
+static void showNick(bool forced);
+static char g_nickBuf[21] = "";   // nickname being typed
+static char g_nickMsg[64] = "";
 static void showLogQr();
 static void showSdFiles();
 static void onSubFwOpen(lv_event_t *);
@@ -3471,6 +3475,12 @@ static void showSettings() {
          });
   setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
   {
+    char nk[24];
+    bluetti_logsend_nick(nk, sizeof(nk));
+    setRow(list, y, "NICKNAME", nk[0] ? nk : "not set  -  needed to send logs", nk[0] ? C_LIGHT : C_AMBER, true,
+           [](lv_event_t *) { g_nickBuf[0] = 0; g_nickMsg[0] = 0; showNick(false); });
+  }
+  {
     int wt = 0, wa = -1;
     bool has = bluetti_weather_home(nullptr, nullptr, nullptr, 0);
     if (has && bluetti_weather_temp(&wt, &wa)) snprintf(sub, sizeof(sub), "now %.1f C", wt / 10.0);
@@ -5025,7 +5035,7 @@ static void showDiag();
 static int diagSig() {
   int p = 0, c = 0;
   int a = bluetti_ble_dump_state(&p), b = bluetti_ble_framelog_state(&c);
-  return a * 1000003 + p * 101 + b * 31 + c;
+  return a * 1000003 + p * 101 + b * 31 + c + bluetti_logsend_state(nullptr, 0) * 7919;
 }
 static void diagTick() {  // the states change in the background: redraw on a change
   if (diagSig() != g_diagSig) showDiag();
@@ -5133,6 +5143,26 @@ static void showDiag() {
   else snprintf(sub, sizeof(sub), "start, then RELINK");
   setRowR(list, y, "FRAME LOG", sub, ff, fs == 1 ? C_AMBER : C_LIGHT, onDiagFlog);
   setRow(list, y, "RELINK", "reconnect the unit (to catch its report)", C_LIGHT, false, onDiagRelink);
+  setSection(list, y, "SEND TO THE DEVELOPER (DISCORD)");
+  if (!bluetti_logsend_configured()) {
+    setRow(list, y, "SEND LOGS NOW", "not in this firmware", C_DIM, false, nullptr);
+  } else {
+    char nk[24], m[96], sb[128];
+    bluetti_logsend_nick(nk, sizeof(nk));
+    int ls = bluetti_logsend_state(m, sizeof(m));
+    if (!nk[0]) snprintf(sb, sizeof(sb), "set a nickname first");
+    else if (ls) snprintf(sb, sizeof(sb), "%s", m);
+    else snprintf(sb, sizeof(sb), "as %s  -  all logs as one ZIP", nk);
+    setRow(list, y, "SEND LOGS NOW", sb, ls == 2 ? C_GREEN : ls == 3 ? C_AMBER : C_LIGHT, !nk[0], [](lv_event_t *) {
+      char n2[24];
+      bluetti_logsend_nick(n2, sizeof(n2));
+      if (!n2[0]) { g_nickBuf[0] = 0; g_nickMsg[0] = 0; showNick(false); return; }  // no name: set it now
+      if (!bluetti_logsend_now()) bluetti_sound_error();
+      showDiag();
+    });
+    setRow(list, y, "AUTO SEND AFTER A CRASH", bluetti_logsend_auto() ? "on  -  tap to turn off" : "off  -  tap to turn on",
+           C_LIGHT, false, [](lv_event_t *) { bluetti_logsend_set_auto(!bluetti_logsend_auto()); showDiag(); });
+  }
   setSection(list, y, "SEND TO A PHONE");
   setRow(list, y, "ALL LOGS AS A ZIP", "show a QR: the phone saves one ZIP, then send it by LINE", C_LIGHT, true,
          [](lv_event_t *) { showLogQr(); });
@@ -5818,6 +5848,56 @@ static void showCommonPw() {
   drawKeypad(scr);
 }
 
+// ---- NICKNAME: the name the logs are sent to Discord under. Asked at the first
+// start (and at every start while it is empty); it cannot be skipped there. ----
+static bool g_nickForced = false;
+static void onNickDone() {
+  int n = (int)strlen(g_nickBuf);
+  while (n > 0 && g_nickBuf[n - 1] == ' ') g_nickBuf[--n] = 0;
+  if (n < 2) {
+    snprintf(g_nickMsg, sizeof(g_nickMsg), "At least 2 characters, please");
+    bluetti_sound_error();
+    showNick(g_nickForced);
+    return;
+  }
+  bluetti_logsend_set_nick(g_nickBuf);
+  bluetti_backup_save();  // the nickname is in the SD backup too
+  g_wifiReveal = false;
+  g_nickMsg[0] = 0;
+  if (g_nickForced) showDashboard();
+  else showSettings();
+}
+static void showNick(bool forced) {
+  g_nickForced = forced;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_wifiPwLbl = nullptr;
+  statusBar(scr);
+  if (!forced) sidebar(scr, true);  // the first time there is no way around it
+  int x0 = forced ? 40 : 250;
+  lbl(scr, "NICKNAME", C_CYAN, &lv_font_montserrat_48, x0, 56);
+  lbl(scr, "The name your logs are sent under, so the developer knows whose they are.", C_LIGHT,
+      &lv_font_montserrat_20, x0, 126);
+  lbl(scr, "Letters and numbers, 2 to 20. It can be changed later in SETTINGS.", C_DIM, &lv_font_montserrat_20, x0, 158);
+  if (g_nickMsg[0]) lbl(scr, g_nickMsg, C_AMBER, &lv_font_montserrat_28, x0, 196);
+  if (!g_nickBuf[0]) bluetti_logsend_nick(g_nickBuf, sizeof(g_nickBuf));
+  lv_obj_t *box = panel(scr, x0, 270, 480, 60, C_TILE, C_CYAN);
+  g_wifiPwLbl = lbl(box, "(nickname)", C_LIGHT, &lv_font_montserrat_28, 12, 14);
+  g_kbBuf = g_nickBuf;
+  g_kbMax = 20;
+  g_kbShow = []() { showNick(g_nickForced); };
+  g_kbDone = onNickDone;
+  g_wifiReveal = true;  // a name, not a password: shown as typed
+  refreshPwLabel();
+  if (!forced) pwButton(scr, x0 + 500, 270, 200, "< BACK", C_SKY, [](lv_event_t *) {
+    g_wifiReveal = false;
+    g_nickMsg[0] = 0;
+    g_nickBuf[0] = 0;
+    showSettings();
+  });
+  drawKeypad(scr);
+}
+
 // Per-pack live readout for networked battery nodes (each pack's own 6100-block
 // over its Modbus slave address): SOC / voltage / current / temperature.
 static void onPacksBack(lv_event_t *) { showSlot(); }
@@ -6308,6 +6388,7 @@ static void uiMain(void *) {
   // RPC can never stall the UI loop. If the C6 can't do Wi-Fi this just logs
   // and BLE is unaffected.
   xTaskCreate([](void *) { bluetti_wifi_begin(); vTaskDelete(nullptr); }, "wifi_init", 6144, nullptr, 1, nullptr);
+  bluetti_logsend_begin();  // logs to Discord: by hand, and once after an abnormal restart
 
   // Run the UI above the BLE poll task (priority 1) so touch and screen
   // transitions stay snappy; the NimBLE host task is higher still, so radio
@@ -6327,6 +6408,15 @@ static void uiMain(void *) {
     const int64_t loopAt = esp_timer_get_time();
     if (!g_perf.build && !uiBusy()) g_perf.press = 0;  // that tap changed no screen
     donateTick();
+    {  // no nickname yet: ask for it as soon as the opening screen has gone
+      static bool nickChecked = false;
+      if (!nickChecked && !g_donate) {
+        nickChecked = true;
+        char nk[24];
+        bluetti_logsend_nick(nk, sizeof(nk));
+        if (!nk[0]) { g_nickBuf[0] = 0; showNick(true); }
+      }
+    }
     supportTick();
     // screen sleep: dark after N min idle, wake on touch
     if (g_sleepMin > 0) {

@@ -5296,6 +5296,72 @@ static void showSdFile() {
     }
     buf[got] = 0;
   }
+  // CSV: shown as a table (the header row from the file's first line, also at the end)
+  size_t nl = strlen(g_sdName);
+  bool csv = nl > 4 && strcasecmp(g_sdName + nl - 4, ".csv") == 0;
+  if (csv && buf && got > 0 && odd <= got / 10) {
+    char head[512] = "";
+    if (g_sdTail && size > CAP) {  // the header lives at the start
+      if (FILE *f = fopen(full, "rb")) {
+        if (!fgets(head, sizeof(head), f)) head[0] = 0;
+        fclose(f);
+      }
+    }
+    char *p = buf;
+    if (g_sdTail && size > CAP) {  // skip the cut first line
+      char *e = strchr(p, '\n');
+      p = e ? e + 1 : p + strlen(p);
+    }
+    // split into lines (at most 200) and cells (at most 16 columns)
+    static char *lines[201];
+    int nlines = 0;
+    if (head[0]) {
+      char *e = strpbrk(head, "\r\n");
+      if (e) *e = 0;
+      lines[nlines++] = head;
+    }
+    while (*p && nlines < 201) {
+      char *e = strchr(p, '\n');
+      if (e) *e = 0;
+      if (*p) lines[nlines++] = p;
+      if (!e) break;
+      p = e + 1;
+    }
+    int ncols = 1;
+    for (const char *c = lines[0]; nlines && *c; c++) if (*c == ',') ncols++;
+    if (ncols > 16) ncols = 16;
+    lv_obj_t *tb = lv_table_create(scr);
+    lv_obj_set_pos(tb, 250, 146);
+    lv_obj_set_size(tb, 1000, 566);
+    lv_table_set_column_count(tb, ncols);
+    lv_table_set_row_count(tb, nlines);
+    lv_obj_set_style_text_font(tb, &lv_font_montserrat_20, LV_PART_ITEMS);
+    lv_obj_set_style_pad_all(tb, 6, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(tb, lv_color_hex(C_TILE), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(tb, lv_color_hex(C_TILE), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(tb, lv_color_hex(C_LIGHT), LV_PART_ITEMS);
+    lv_obj_set_style_border_color(tb, lv_color_hex(C_TILE_BD), LV_PART_ITEMS);
+    int colw[16] = {0};
+    for (int r = 0; r < nlines; r++) {
+      char *c = lines[r];
+      for (int k = 0; k < ncols; k++) {
+        char *e = (k < ncols - 1) ? strchr(c, ',') : nullptr;
+        if (e) *e = 0;
+        lv_table_set_cell_value(tb, r, k, c);
+        int w = (int)strlen(c);
+        if (w > colw[k]) colw[k] = w;
+        if (!e) break;
+        c = e + 1;
+      }
+    }
+    for (int k = 0; k < ncols; k++) {
+      int w = colw[k] * 12 + 16;  // about 12 px a character in the 20 pt font
+      lv_table_set_column_width(tb, k, w < 60 ? 60 : w > 360 ? 360 : w);
+    }
+    free(buf);
+    if (g_sdTail) { lv_obj_update_layout(tb); lv_obj_scroll_to_y(tb, LV_COORD_MAX, LV_ANIM_OFF); }
+    return;
+  }
   lv_obj_t *box = lv_obj_create(scr);
   lv_obj_set_pos(box, 250, 146);
   lv_obj_set_size(box, 1000, 566);

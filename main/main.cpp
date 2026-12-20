@@ -5266,13 +5266,9 @@ static void showSlot() {
     lv_obj_center(cl);
     clk(cp, onCapOpen, LV_EVENT_CLICKED, nullptr);
   }
-  // AUTO button: clear the override back to 0 so the capacity re-detects from model
-  {
-    lv_obj_t *ab = panel(scr, 670, 158, 150, 80, 0x0C141B, C_GRAY);
-    lv_obj_set_style_border_width(ab, 2, 0);
-    lv_obj_t *al = lbl(ab, "AUTO", cap == 0 ? C_DIM : C_SKY, &lv_font_montserrat_28, 0, 0);
-    lv_obj_center(al);
-    clk(ab, onCapAuto, LV_EVENT_CLICKED, nullptr);
+  if (cap != 0) {  // typed in by hand (the keypad's AUTO goes back to the model value)
+    lv_obj_t *m = lbl(scr, "MANUAL", C_AMBER, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(m, LV_ALIGN_TOP_LEFT, 670, 182);
   }
   // expansion-battery capacity (0 = none); opens the same keypad in expansion mode
   {
@@ -5285,15 +5281,7 @@ static void showSlot() {
     lv_obj_t *xl = lbl(xp, xv, C_LIGHT, &lv_font_montserrat_28, 0, 0);
     lv_obj_center(xl);
     clk(xp, onExpOpen, LV_EVENT_CLICKED, nullptr);
-    // set by hand: AUTO goes back to the detected value
-    lv_obj_t *sb = panel(scr, 840, 246, 300, 60, 0x0C141B, ex == 0 ? C_GRAY : C_CYAN);
-    lv_obj_set_style_border_width(sb, 2, 0);
-    lv_obj_center(lbl(sb, g_packScanPending ? "SCAN..." : "AUTO", ex == 0 ? C_DIM : C_CYAN, &lv_font_montserrat_28, 0, 0));
-    if (ex != 0) clk(sb, [](lv_event_t *) {
-      bluetti_ble_slot_set_exp_wh(g_slotEdit, 0);
-      energyResyncCap(g_slotEdit);
-      showSlot();
-    }, LV_EVENT_CLICKED, nullptr);
+    if (ex != 0) lbl(scr, "MANUAL", C_AMBER, &lv_font_montserrat_28, 840, 250);  // typed in by hand
     {
       int wh21 = bluetti_ble_exp21000_wh(g_slotEdit);
       if (wh21 > 0) {  // 21000-capable: the exact detected total

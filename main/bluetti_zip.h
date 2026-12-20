@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "esp_rom_crc.h"
+#include "esp_heap_caps.h"
 #include "bluetti_ble.h"
 
 struct ZipW {
@@ -149,7 +150,8 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
     z.data(t.data(), t.size());
     z.end();
   }
-  static char buf[2048];
+  char *buf = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // not internal RAM
+  if (!buf) { z.finish(); return; }
   for (const std::string &n : bluetti_log_files()) {
     char full[300];
     snprintf(full, sizeof(full), "/sdcard/%s", n.c_str());
@@ -158,10 +160,11 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
     if (!f) continue;
     z.begin(n, stat(full, &st) == 0 ? st.st_mtime : 0);
     size_t r;
-    while (z.ok && (r = fread(buf, 1, sizeof(buf), f)) > 0) z.data(buf, r);
+    while (z.ok && (r = fread(buf, 1, 2048, f)) > 0) z.data(buf, r);
     fclose(f);
     z.end();
     if (!z.ok) break;
   }
+  free(buf);
   z.finish();
 }

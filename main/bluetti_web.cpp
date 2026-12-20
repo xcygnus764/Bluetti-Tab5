@@ -652,9 +652,10 @@ static esp_err_t h_logszip(httpd_req_t *req) {
   ZipW z;
   z.sink = zipToHttp;
   z.ctx = req;
-  static char cl[4096];
-  int n = bluetti_ble_conn_log(cl, sizeof cl);
+  char *cl = (char *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // not internal RAM
+  int n = cl ? bluetti_ble_conn_log(cl, 4096) : 0;
   bluetti_log_zip(z, cl, n);
+  free(cl);
   httpd_resp_send_chunk(req, nullptr, 0);
   return ESP_OK;
 }

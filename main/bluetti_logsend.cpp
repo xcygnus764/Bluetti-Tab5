@@ -117,9 +117,10 @@ static bool send_once(const char *why) {
   ZipW z;
   z.sink = zipToMem;
   z.ctx = &mb;
-  static char cl[4096];
-  int cn = bluetti_ble_conn_log(cl, sizeof cl);
+  char *cl = (char *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  int cn = cl ? bluetti_ble_conn_log(cl, 4096) : 0;
   bluetti_log_zip(z, cl, cn);
+  free(cl);
   if (!z.ok) { free(mb.p); snprintf(s_msg, sizeof(s_msg), "logs too large"); return false; }
 
   // the message: who, version, units, why

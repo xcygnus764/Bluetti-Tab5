@@ -5414,7 +5414,9 @@ static void showSdFile() {
       p = e ? e + 1 : p + strlen(p);
     }
     // split into lines (at most 200) and cells (at most 16 columns)
-    static char *lines[201];
+    static char **lines = nullptr;  // PSRAM: the screen task's own RAM is short
+    if (!lines) lines = (char **)heap_caps_calloc(201, sizeof(char *), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!lines) { free(buf); return; }
     int nlines = 0;
     if (head[0]) {
       char *e = strpbrk(head, "\r\n");
@@ -5434,7 +5436,10 @@ static void showSdFile() {
     // One label per column (cells joined by line breaks), so the rows line up and
     // LVGL holds a few texts instead of one object per cell (that ran it out of memory).
     char *colTxt = (char *)heap_caps_malloc(got + 600, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    static char *cells[201][16];  // static: 13 KB is too much for the screen task stack
+    typedef char *Row16[16];
+    static Row16 *cells = nullptr;  // PSRAM (13 KB): not on the stack, not in internal RAM
+    if (!cells) cells = (Row16 *)heap_caps_calloc(201, sizeof(Row16), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!cells) { free(buf); return; }
     for (int r = 0; r < nlines; r++) {
       char *c = lines[r];
       for (int kk = 0; kk < ncols; kk++) {

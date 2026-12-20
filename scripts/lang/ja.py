@@ -347,3 +347,13 @@ JA.update({"EXP BATTERY (AUTO = detected)": "拡張バッテリー（自動＝�
 JA.update({"running  -  %d / %d units": "動作中  -  %d / %d 台", "not connected  -  write its program here": "未接続  -  ここでプログラムを書き込み"})
 JA.update({"MANUAL": "手動設定中"})
 JA.update({'-> say "Hey Siri, dengen"': '→「Hey Siri、電源」と話しかける'})
+JA.update({
+'SAY AFTER "Hey Siri, dengen":': '「Hey Siri、電源」のあとに話す言葉：',
+"Unit 1 ... Unit 13  (switch)": "「1号機」〜「13号機」（表示を切替）",
+"next unit": "「次の号機」",
+"level  (read out)": "「残量」（読み上げ）",
+"AC on / AC off": "「AC オン」「AC オフ」",
+"DC on / DC off": "「DC オン」「DC オフ」（DC オフは確認なし）",
+"brightness 0-10  (ext. light, 0 = off)": "「明るさ0」〜「明るさ10」（外部ライト）",
+"light on / light off": "「点灯」「消灯」（外部ライト）",
+})

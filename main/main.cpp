@@ -2974,7 +2974,12 @@ static void showSiri() {
   lbl(scr, "Scan this QR with the iPhone camera", C_LIGHT, &lv_font_montserrat_28, 640, 360);
   lbl(scr, "-> Add Shortcut", C_LIGHT, &lv_font_montserrat_28, 640, 404);
   lbl(scr, "-> say \"Hey Siri, dengen\"", C_LIGHT, &lv_font_montserrat_28, 640, 448);
-  lbl(scr, "   AC/DC, level, switch unit", C_DIM, &lv_font_montserrat_28, 640, 492);
+  {  // every phrase the Tab5 understands after "Hey Siri, dengen" (bluetti_web.cpp voice)
+    static const char *const SAY[] = {"Unit 1 ... Unit 13  (switch)", "next unit", "level  (read out)", "AC on / AC off",
+                                      "DC on / DC off", "brightness 0-10  (ext. light, 0 = off)", "light on / light off"};
+    lbl(scr, "SAY AFTER \"Hey Siri, dengen\":", C_SKY, &lv_font_montserrat_20, 760, 124);
+    for (int i = 0; i < 7; i++) lbl(scr, SAY[i], C_LIGHT, &lv_font_montserrat_20, 776, 154 + i * 28);
+  }
 
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);

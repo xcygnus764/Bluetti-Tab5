@@ -1289,7 +1289,7 @@ static void statusBar(lv_obj_t *scr) {
   if (bluetti_wifi_state() == BW_CONNECTED) {
     char wf[32];
     snprintf(wf, sizeof(wf), "WiFi %s", bluetti_wifi_ip());
-    lbl(status, wf, C_GREEN, &lv_font_montserrat_28, 400, 12);
+    lbl(status, wf, C_GREEN, &lv_font_montserrat_28, 440, 12);  // clear of the date + weekday + temperature
   }
   // Tab5's own battery level + charge/discharge state.
   // Create the label here; battRefresh() fills text/color and keeps it live
@@ -2621,7 +2621,8 @@ static void showClock() {
   sidebar(scr, true);
   lbl(scr, "SET CLOCK", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
-  const char *fn[5] = {"YEAR", "MONTH", "DAY", "HOUR", "MIN"};
+  // hour / minute: their own words here (the stats screen's HOUR / MIN mean "last hour" / "lowest")
+  const char *fn[5] = {"YEAR", "MONTH", "DAY", g_lang ? "\xE6\x99\x82" : "HOUR", g_lang ? "\xE5\x88\x86" : "MIN"};  // 時 / 分
   int vals[5] = {g_clkEdit.tm_year + 1900, g_clkEdit.tm_mon + 1, g_clkEdit.tm_mday, g_clkEdit.tm_hour, g_clkEdit.tm_min};
   for (int i = 0; i < 5; i++) {
     int x = 250 + i * 198;
@@ -3364,8 +3365,8 @@ static int g_setScrollY = 0;  // kept while the list is rebuilt after a change
 static lv_obj_t *g_setList = nullptr;
 static void onSetScroll(lv_event_t *e) { g_setScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_target(e)); }
 static void setSection(lv_obj_t *list, int &y, const char *t) {
-  lbl(list, t, C_CYAN, &lv_font_montserrat_20, 8, y + 14);
-  y += 54;
+  lbl(list, t, C_CYAN, &lv_font_montserrat_28, 8, y + 18);
+  y += 66;
 }
 // a row: title, the current value under it, ">" when it opens a screen
 static lv_obj_t *setRow(lv_obj_t *list, int &y, const char *title, const char *sub, uint32_t col, bool more,
@@ -3439,10 +3440,23 @@ static void showSettings() {
     lv_obj_align(m, LV_ALIGN_TOP_RIGHT, -30, 74);
   }
 
+  {  // redraw when the outside temperature arrives (the row said "waiting" until then)
+    static bool got0;
+    int t0 = 0, a0 = -1;
+    got0 = bluetti_weather_temp(&t0, &a0);
+    g_screenTick = []() {
+      static uint32_t last = 0;
+      if (lv_tick_get() - last < 2000) return;
+      last = lv_tick_get();
+      int t1 = 0, a1 = -1;
+      if (bluetti_weather_temp(&t1, &a1) != got0) showSettings();
+    };
+  }
   lv_obj_t *list = lv_obj_create(scr);
   g_setList = list;
-  lv_obj_set_pos(list, 250, 124);
-  lv_obj_set_size(list, 1010, 596);
+  lv_obj_set_pos(list, 250, 128);
+  lv_obj_set_size(list, 1010, 592);
+  lv_obj_set_scroll_snap_y(list, LV_SCROLL_SNAP_START);  // stop with a whole row at the top, not one cut in half
   lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(list, 0, 0);
   lv_obj_set_style_pad_all(list, 0, 0);

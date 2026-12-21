@@ -1,0 +1,432 @@
+// Display Plus Collector — a Windows app that collects the Tab5's 1-minute
+// records over Wi-Fi into a folder on the PC (DATA\YYYY\MM\YYYYMMDD.CSV, the
+// same layout as the SD card) and shows a daily summary.
+//
+// One .exe, no install. It runs a small page on this PC only (127.0.0.1) and
+// opens it in the browser; closing that page leaves it running in the
+// background for automatic collection, "終了" on the page quits it.
+//
+// Build (from any OS):  GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -s -w" -o DisplayPlusCollector.exe
+package main
+
+import (
+	"bufio"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed page.html
+var page []byte
+
+type Config struct {
+	Host     string `json:"host"`     // Tab5 address: bluetti.local or an IP
+	Folder   string `json:"folder"`   // where DATA\ goes
+	Interval int    `json:"interval"` // minutes between automatic collections, 0 = off
+}
+
+var (
+	mu       sync.Mutex
+	cfg      Config
+	cfgPath  string
+	logLines []string
+	lastRun  time.Time
+	lastOK   bool
+	busy     bool
+	units    []map[string]any
+	tab5Ver  string
+	quit     = make(chan struct{})
+	client   = &http.Client{Timeout: 90 * time.Second}
+)
+
+func logf(f string, a ...any) {
+	mu.Lock()
+	defer mu.Unlock()
+	line := time.Now().Format("15:04:05 ") + fmt.Sprintf(f, a...)
+	logLines = append(logLines, line)
+	if len(logLines) > 200 {
+		logLines = logLines[len(logLines)-200:]
+	}
+}
+
+func exeDir() string {
+	p, err := os.Executable()
+	if err != nil {
+		return "."
+	}
+	return filepath.Dir(p)
+}
+
+func loadCfg() {
+	cfgPath = filepath.Join(exeDir(), "DisplayPlusCollector.json")
+	cfg = Config{Host: "bluetti.local", Folder: filepath.Join(exeDir(), "DisplayPlusData"), Interval: 15}
+	if b, err := os.ReadFile(cfgPath); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+}
+
+func saveCfg() {
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	_ = os.WriteFile(cfgPath, b, 0644)
+}
+
+func get(host, path string) (*http.Response, error) {
+	r, err := client.Get("http://" + host + path)
+	if err != nil {
+		return nil, err
+	}
+	if r.StatusCode != 200 {
+		r.Body.Close()
+		return nil, fmt.Errorf("%s: %s", path, r.Status)
+	}
+	return r, nil
+}
+
+// collect fetches what was added since the last time, day by day.
+func collect() {
+	mu.Lock()
+	if busy {
+		mu.Unlock()
+		return
+	}
+	busy = true
+	c := cfg
+	mu.Unlock()
+	ok := false
+	defer func() {
+		mu.Lock()
+		busy = false
+		lastRun = time.Now()
+		lastOK = ok
+		mu.Unlock()
+	}()
+
+	r, err := get(c.Host, "/api/info")
+	if err != nil {
+		logf("Tab5 につながりません（%s）: %v", c.Host, err)
+		return
+	}
+	var info struct {
+		Version string           `json:"version"`
+		Units   []map[string]any `json:"units"`
+	}
+	err = json.NewDecoder(r.Body).Decode(&info)
+	r.Body.Close()
+	if err != nil {
+		logf("Tab5 の返事が読めません: %v（ファームが古い場合は更新してください）", err)
+		return
+	}
+	mu.Lock()
+	units, tab5Ver = info.Units, info.Version
+	mu.Unlock()
+
+	r, err = get(c.Host, "/api/days")
+	if err != nil {
+		logf("日付の一覧が取れません: %v", err)
+		return
+	}
+	var dl struct {
+		Days []struct {
+			D    string `json:"d"`
+			Size int64  `json:"size"`
+		} `json:"days"`
+	}
+	err = json.NewDecoder(r.Body).Decode(&dl)
+	r.Body.Close()
+	if err != nil {
+		logf("日付の一覧が読めません: %v", err)
+		return
+	}
+	got, files := int64(0), 0
+	for _, d := range dl.Days {
+		if !digits8(d.D) { // a name from the Tab5 becomes a path: digits only
+			continue
+		}
+		dir := filepath.Join(c.Folder, "DATA", d.D[:4], d.D[4:6])
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			logf("フォルダを作れません: %v", err)
+			return
+		}
+		path := filepath.Join(dir, d.D+".CSV")
+		var have int64
+		if st, err := os.Stat(path); err == nil {
+			have = st.Size()
+		}
+		if have > d.Size { // the Tab5's file is shorter than ours: take it again
+			have = 0
+		}
+		if have == d.Size {
+			continue
+		}
+		r, err := get(c.Host, fmt.Sprintf("/api/csv?d=%s&from=%d", d.D, have))
+		if err != nil {
+			logf("%s: %v", d.D, err)
+			return
+		}
+		flag := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		if have == 0 {
+			flag = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		}
+		f, err := os.OpenFile(path, flag, 0644)
+		if err != nil {
+			r.Body.Close()
+			logf("書き込めません: %v", err)
+			return
+		}
+		n, err := io.Copy(f, r.Body)
+		f.Close()
+		r.Body.Close()
+		if err != nil {
+			logf("%s: 途中で切れました（次回続きから取ります）: %v", d.D, err)
+			return
+		}
+		got += n
+		files++
+	}
+	ok = true
+	if files == 0 {
+		logf("新しい記録はありません（%d 日分）", len(dl.Days))
+	} else {
+		logf("%d 日分を更新しました（%.1f KB）", files, float64(got)/1024)
+	}
+}
+
+// ---- daily summary from the collected CSVs ----
+type DayUnit struct {
+	Day    string  `json:"day"`
+	Unit   int     `json:"unit"`
+	Model  string  `json:"model"`
+	InWh   float64 `json:"inWh"`
+	OutWh  float64 `json:"outWh"`
+	SocMin int     `json:"socMin"`
+	SocMax int     `json:"socMax"`
+	Rows   int     `json:"rows"`
+}
+
+func summary(days int) []DayUnit {
+	mu.Lock()
+	root := filepath.Join(cfg.Folder, "DATA")
+	mu.Unlock()
+	var paths []string
+	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() && strings.EqualFold(filepath.Ext(p), ".csv") && len(fi.Name()) == 12 {
+			paths = append(paths, p)
+		}
+		return nil
+	})
+	sort.Strings(paths)
+	if days > 0 && len(paths) > days {
+		paths = paths[len(paths)-days:]
+	}
+	var out []DayUnit
+	for i := len(paths) - 1; i >= 0; i-- {
+		p := paths[i]
+		day := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		per := map[int]*DayUnit{}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			c := strings.Split(sc.Text(), ",")
+			if len(c) < 8 || c[0] == "time" {
+				continue
+			}
+			u, e1 := strconv.Atoi(c[1])
+			soc, _ := strconv.Atoi(c[3])
+			ai, _ := strconv.ParseFloat(c[4], 64)
+			di, _ := strconv.ParseFloat(c[5], 64)
+			ao, _ := strconv.ParseFloat(c[6], 64)
+			do, _ := strconv.ParseFloat(c[7], 64)
+			if e1 != nil {
+				continue
+			}
+			d := per[u]
+			if d == nil {
+				d = &DayUnit{Day: day, Unit: u, Model: c[2], SocMin: 1000, SocMax: -1000}
+				per[u] = d
+			}
+			d.InWh += (ai + di) / 60
+			d.OutWh += (ao + do) / 60
+			if soc >= 0 && soc <= 100 {
+				if soc < d.SocMin {
+					d.SocMin = soc
+				}
+				if soc > d.SocMax {
+					d.SocMax = soc
+				}
+			}
+			d.Rows++
+		}
+		f.Close()
+		var keys []int
+		for k := range per {
+			keys = append(keys, k)
+		}
+		sort.Ints(keys)
+		for _, k := range keys {
+			d := per[k]
+			if d.SocMax < 0 {
+				d.SocMin, d.SocMax = -1, -1
+			}
+			out = append(out, *d)
+		}
+	}
+	return out
+}
+
+func digits8(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// guard: only this PC's own page may use the app (no other web site, no DNS
+// tricks): the Host must be ours, and changes need a header a web page from
+// elsewhere cannot send without being refused.
+func guard(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "127.0.0.1:47321" {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		if r.URL.Path != "/" && r.URL.Path != "/state" && r.URL.Path != "/summary" && r.Header.Get("X-DP") != "1" {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func openBrowser(url string) {
+	if runtime.GOOS == "windows" {
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	} else {
+		_ = exec.Command("xdg-open", url).Start()
+	}
+}
+
+func jsonOut(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func main() {
+	loadCfg()
+	// one copy only: a second start just opens the page of the first
+	ln, err := net.Listen("tcp", "127.0.0.1:47321")
+	if err != nil {
+		openBrowser("http://127.0.0.1:47321/")
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(page)
+	})
+	mux.HandleFunc("/state", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		lr := ""
+		if !lastRun.IsZero() {
+			lr = lastRun.Format("2006-01-02 15:04:05")
+		}
+		jsonOut(w, map[string]any{"cfg": cfg, "log": logLines, "lastRun": lr, "lastOK": lastOK, "busy": busy,
+			"units": units, "tab5": tab5Ver})
+	})
+	mux.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST", 405)
+			return
+		}
+		var c Config
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		c.Host = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(c.Host, "http://"), "https://"))
+		c.Host = strings.TrimSuffix(c.Host, "/")
+		if c.Host == "" || strings.TrimSpace(c.Folder) == "" || c.Interval < 0 {
+			http.Error(w, "bad config", 400)
+			return
+		}
+		mu.Lock()
+		cfg = c
+		saveCfg()
+		mu.Unlock()
+		logf("設定を保存しました")
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/collect", func(w http.ResponseWriter, r *http.Request) {
+		go collect()
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/summary", func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.URL.Query().Get("days"))
+		if n <= 0 {
+			n = 31
+		}
+		jsonOut(w, summary(n))
+	})
+	mux.HandleFunc("/openfolder", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		dir := filepath.Join(cfg.Folder, "DATA")
+		mu.Unlock()
+		_ = os.MkdirAll(dir, 0755)
+		if runtime.GOOS == "windows" {
+			_ = exec.Command("explorer", dir).Start()
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/quit", func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, map[string]bool{"ok": true})
+		go func() { time.Sleep(300 * time.Millisecond); close(quit) }()
+	})
+	srv := &http.Server{Handler: guard(mux)}
+	go srv.Serve(ln)
+
+	// automatic collection
+	go func() {
+		next := time.Now().Add(3 * time.Second)
+		for {
+			select {
+			case <-quit:
+				return
+			case <-time.After(5 * time.Second):
+			}
+			mu.Lock()
+			iv := cfg.Interval
+			mu.Unlock()
+			if iv > 0 && time.Now().After(next) {
+				collect()
+				next = time.Now().Add(time.Duration(iv) * time.Minute)
+			} else if iv == 0 {
+				next = time.Now()
+			}
+		}
+	}()
+
+	logf("起動しました")
+	openBrowser("http://127.0.0.1:47321/")
+	<-quit
+	srv.Close()
+}

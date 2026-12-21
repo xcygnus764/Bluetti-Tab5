@@ -401,7 +401,7 @@ EASY = [
    ['/settings', '定格容量・待機電力・表示・明るさ・Wi-Fi をまとめて設定。'],
    ['/api/info', 'PC 向けのデータ窓口：版・CSV の列・登録号機の一覧（JSON）。'],
    ['/api/days', 'PC 向け：SD にある日ごとの記録の一覧と大きさ（JSON）。'],
-   ['/api/csv?d=YYYYMMDD&from=N', 'PC 向け：その日の CSV を N バイト目から返す（前回の続きだけ取れる）。X-File-Size に全体の大きさ。リポジトリの tools/collect.py で PC のフォルダに集められます。'],
+   ['/api/csv?d=YYYYMMDD&from=N', 'PC 向け：その日の CSV を N バイト目から返す（前回の続きだけ取れる）。X-File-Size に全体の大きさ。Windows アプリ DisplayPlusCollector.exe（tools/collector）で PC のフォルダに自動で集められます。'],
    ['/stats', 'SD の記録から作るグラフと集計（日・月・年）。'],
    ['/sd', 'SD の状態、記録ファイルのダウンロード、バックアップ・復元（12章）。'],
    ['/shortcuts', 'Siri 用ショートカット「電源」をワンタップで追加（QR コードも表示）。'],

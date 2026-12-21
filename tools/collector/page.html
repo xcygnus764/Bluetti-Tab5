@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>Display Plus Collector</title>
+<style>
+body{font-family:"Yu Gothic UI","Meiryo",sans-serif;background:#0b0f17;color:#e6f2f0;margin:0;padding:24px;}
+h1{color:#43e0f0;font-size:24px;margin:0 0 16px}
+h2{color:#8fd0ff;font-size:17px;margin:22px 0 8px}
+.card{background:#111c26;border:1px solid #24323f;border-radius:10px;padding:16px;margin-bottom:14px}
+label{display:inline-block;width:150px;color:#9fb3bd}
+input,select{background:#0b0f17;color:#e6f2f0;border:1px solid #2b4150;border-radius:6px;padding:6px 8px;font-size:14px}
+input[type=text]{width:420px}
+button{background:#0c2a33;color:#43e0f0;border:1px solid #43e0f0;border-radius:8px;padding:8px 16px;font-size:14px;cursor:pointer;margin-right:8px}
+button.q{color:#f08080;border-color:#6b2630;background:#2a1012}
+.row{margin:6px 0}
+#log{font-family:Consolas,monospace;font-size:13px;color:#9fb3bd;max-height:180px;overflow:auto;white-space:pre-wrap}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border-bottom:1px solid #24323f;padding:5px 8px;text-align:right}
+th{color:#8fd0ff;font-weight:normal}
+td.l,th.l{text-align:left}
+.ok{color:#5fd38a}.ng{color:#f5b53a}
+small{color:#6f8794}
+</style></head><body>
+<h1>Display Plus Collector</h1>
+
+<div class="card">
+  <div class="row">Tab5：<span id="tab5">-</span>　最後の収集：<span id="last">-</span></div>
+  <div class="row" id="units"></div>
+  <div class="row" style="margin-top:12px">
+    <button onclick="act('/collect')">今すぐ収集</button>
+    <button onclick="act('/openfolder')">保存フォルダを開く</button>
+    <button class="q" onclick="if(confirm('終了すると自動収集も止まります。終了しますか？'))act('/quit').then(()=>document.body.innerHTML='<h1>終了しました</h1>')">終了</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">設定</h2>
+  <div class="row"><label>Tab5 のアドレス</label><input type="text" id="host"> <small>bluetti.local か IP（例 192.168.1.23）</small></div>
+  <div class="row"><label>保存先フォルダ</label><input type="text" id="folder"></div>
+  <div class="row"><label>自動収集</label><select id="iv">
+    <option value="0">しない</option><option value="5">5分ごと</option><option value="15">15分ごと</option>
+    <option value="60">1時間ごと</option><option value="360">6時間ごと</option></select></div>
+  <div class="row"><button onclick="save()">設定を保存</button></div>
+  <small>このページを閉じても、アプリは裏で動き続けて自動収集します。止めるときは「終了」を押してください。</small>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">日ごとのまとめ（集めた記録から）</h2>
+  <table><thead><tr><th class="l">日付</th><th class="l">号機</th><th class="l">機種</th><th>入力 Wh</th><th>出力 Wh</th><th>残量 最小〜最大</th><th>記録（分）</th></tr></thead>
+  <tbody id="sum"></tbody></table>
+</div>
+
+<div class="card"><h2 style="margin-top:0">動作の記録</h2><div id="log"></div></div>
+
+<script>
+let edited=false;
+['host','folder','iv'].forEach(id=>document.getElementById(id).addEventListener('input',()=>edited=true));
+function act(p){return fetch(p,{method:'POST',headers:{'X-DP':'1'}}).then(()=>setTimeout(refresh,500));}
+function save(){
+  const c={host:document.getElementById('host').value,folder:document.getElementById('folder').value,interval:+document.getElementById('iv').value};
+  fetch('/config',{method:'POST',headers:{'X-DP':'1'},body:JSON.stringify(c)}).then(r=>{if(!r.ok)alert('設定が正しくありません');edited=false;refresh();});
+}
+function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+function refresh(){
+  fetch('/state').then(r=>r.json()).then(s=>{
+    if(!edited){document.getElementById('host').value=s.cfg.host;document.getElementById('folder').value=s.cfg.folder;document.getElementById('iv').value=s.cfg.interval;}
+    document.getElementById('tab5').textContent=s.tab5||'-';
+    document.getElementById('last').innerHTML=s.busy?'収集中…':(s.lastRun?esc(s.lastRun)+(s.lastOK?' <span class=ok>成功</span>':' <span class=ng>失敗</span>'):'-');
+    document.getElementById('units').textContent=(s.units||[]).map(u=>u.n+'号機 '+(u.name||u.model)+(u.connected?'（接続中）':'')).join('　');
+    const lg=document.getElementById('log');lg.textContent=(s.log||[]).slice().reverse().join('\n');
+  });
+  fetch('/summary?days=31').then(r=>r.json()).then(a=>{
+    const d=a||[];let h='';
+    for(const x of d){const day=x.day.slice(0,4)+'-'+x.day.slice(4,6)+'-'+x.day.slice(6,8);
+      h+=`<tr><td class=l>${day}</td><td class=l>${x.unit}</td><td class=l>${esc(x.model)}</td><td>${x.inWh.toFixed(0)}</td><td>${x.outWh.toFixed(0)}</td><td>${x.socMin<0?'-':x.socMin+'〜'+x.socMax+'%'}</td><td>${x.rows}</td></tr>`;}
+    document.getElementById('sum').innerHTML=h||'<tr><td class=l colspan=7>まだ記録がありません。「今すぐ収集」を押してください。</td></tr>';
+  });
+}
+refresh();setInterval(refresh,5000);
+</script></body></html>

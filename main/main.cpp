@@ -1907,6 +1907,12 @@ static void showDashboard() {
     uint32_t bg = btns[i].state ? btns[i].onBg : 0x0C141B;
     uint32_t bd = btns[i].state ? btns[i].onBd : C_GRAY;
     uint32_t tx = btns[i].state ? btns[i].onTx : C_GRAYTX;
+    if (g_hiCon == 2) {  // light look: solid buttons with white letters (off = the blue of the tabs)
+      bool led = i == 2;
+      bg = btns[i].state ? (led ? RAW(0xE39A1E) : RAW(0x26A86B)) : RAW(0x5E8FE8);
+      bd = btns[i].state ? (led ? RAW(0xB87610) : RAW(0x16804F)) : RAW(0x3F6FCB);
+      tx = RAW(0xFFFFFF);
+    }
     lv_obj_t *bt = panel(scr, mx + i * (bw + gx), by, bw, bh, bg, bd);
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_t *n = lbl(bt, btns[i].name, tx, &lv_font_montserrat_28, 0, 0);
@@ -1926,9 +1932,11 @@ static void wattStr(int w, char *buf, size_t n) {
 }
 // AC/DC toggle button inside an overview card
 static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, bool on, lv_event_cb_t cb, int unit) {
-  lv_obj_t *b = panel(card, x, y, w, h, on ? 0x0E2A1C : C_TILE, on ? C_GREEN : C_TILE_BD);
+  bool lt = g_hiCon == 2;  // light look: same solid buttons as the big ones
+  lv_obj_t *b = panel(card, x, y, w, h, lt ? (on ? RAW(0x26A86B) : RAW(0x5E8FE8)) : (on ? 0x0E2A1C : C_TILE),
+                      lt ? (on ? RAW(0x16804F) : RAW(0x3F6FCB)) : (on ? C_GREEN : C_TILE_BD));
   lv_obj_set_style_border_width(b, 2, 0);
-  lv_obj_t *t = lbl(b, txt, on ? C_GREEN : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
+  lv_obj_t *t = lbl(b, txt, lt ? RAW(0xFFFFFF) : (on ? C_GREEN : C_GRAYTX), &lv_font_montserrat_28, 0, 0);
   lv_obj_center(t);
   clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);  // overview AC/DC play their own sound
 }

@@ -1653,9 +1653,22 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
     lv_obj_align(c2, LV_ALIGN_TOP_MID, 0, 126);
   }
   // station
-  snprintf(big, sizeof(big), "%d W", L.cgOutW);
-  snprintf(sub, sizeof(sub), "%.1f V  %.1f A", L.cgOutDV / 10.0f, L.cgOutCA / 100.0f);
-  cgBox(scr, 940, 200, 337, 184, C_GREEN, "TO STATION", big, sub);
+  // The voltage the charger puts out matters as much as the watts (masapp:
+  // a wrong charge voltage can harm the station), so both are shown large.
+  {
+    lv_obj_t *b = panel(scr, 940, 200, 337, 184, C_TILE, C_GREEN);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lbl(b, "TO STATION", C_GREEN, &lv_font_montserrat_28, 16, 10);
+    snprintf(sub, sizeof(sub), "%.1f A", L.cgOutCA / 100.0f);
+    lv_obj_t *a = lbl(b, sub, C_DIM, CG_SMALL, 0, 0);
+    lv_obj_align(a, LV_ALIGN_TOP_RIGHT, -16, 16);
+    snprintf(big, sizeof(big), "%d W", L.cgOutW);
+    lv_obj_t *w = lbl(b, big, C_LIGHT, &lv_font_montserrat_48, 0, 0);
+    lv_obj_align(w, LV_ALIGN_TOP_RIGHT, -16, 50);
+    snprintf(big, sizeof(big), "%.1f V", L.cgOutDV / 10.0f);
+    lv_obj_t *v = lbl(b, big, C_LIGHT, &lv_font_montserrat_48, 0, 0);
+    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -16, 112);
+  }
   cgArrow(scr, 562, 280, (L.cgFlow & 1) || L.cgAltW > 5 || L.cgOutW > 5 ? 1 : 0, C_AMBER);
   cgArrow(scr, 882, 280, (L.cgFlow & 2) || L.cgOutW > 5 ? 1 : 0, C_GREEN);
   // totals

@@ -142,3 +142,8 @@ CONFIG_CAMERA_SC202CS=y
 # The tone curve that follows the scene's brightness is built out too, so it
 # doesn't even out the reading.
 # CONFIG_ESP_IPA_ATC_ALGORITHM is not set
+
+# Internal RAM is tight (the SD card and HTTPS need DMA-capable internal RAM,
+# and the camera takes some too): keep NimBLE's host memory in PSRAM.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set

@@ -6606,6 +6606,9 @@ static void eventsFlush() {
   if (!g_evQ || uxQueueMessagesWaiting(g_evQ) == 0) return;
   FILE *f = g_sdOk ? fopen("/sdcard/events.txt", "a") : nullptr;
   unsigned fk, mk; heapInfo(fk, mk);  // heap now ~= the toggle that queued these events
+  // DMA-capable internal RAM: what the SD card and HTTPS run short of
+  unsigned dk = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024);
+  unsigned dm = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024);
   UiEvent e;
   while (xQueueReceive(g_evQ, &e, 0) == pdTRUE) {
     char ts[24] = "no clock";
@@ -6618,7 +6621,7 @@ static void eventsFlush() {
     else
       snprintf(line, sizeof(line), "%s %s%s%s%s", ts, e.text, e.src[0] ? " (" : "", e.src, e.src[0] ? ")" : "");
     size_t ln = strlen(line);
-    snprintf(line + ln, sizeof(line) - ln, "  [heap %uK/%uK]", fk, mk);  // diagnostic suffix
+    snprintf(line + ln, sizeof(line) - ln, "  [heap %uK/%uK dma %uK/%uK]", fk, mk, dk, dm);  // diagnostic suffix
     ESP_LOGI(TAG, "event: %s", line);
     if (f) fprintf(f, "%s\n", line);
   }

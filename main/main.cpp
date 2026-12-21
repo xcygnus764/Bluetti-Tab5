@@ -2531,35 +2531,40 @@ static void applyAutoDim(bool force) {
 static void autoDimTick();
 
 // ---- light sensor: the camera used as a light meter ----
-// Once a minute the camera runs for about a second at a fixed exposure (the
-// image pipeline's auto exposure is built out, so the sensor keeps its own
-// fixed shutter and gain), and the average brightness of the picture (0-255)
-// is the room's light. Pictures are never kept, saved or sent: each frame is
-// only averaged inside the callback.
+// While the sensor is on the camera keeps running at a fixed exposure (the
+// image pipeline's auto exposure is built out, so nothing is written to the
+// sensor per frame and the shared I2C bus stays free), and once a second a
+// frame is averaged (0-255) as the room's light. Pictures are never kept,
+// saved or sent: a frame is only averaged inside the callback.
 static volatile int g_alsLuma = -1;       // last reading 0-255, -1 none yet
 static volatile int g_alsErr = 0;         // the camera didn't start
-static volatile int g_alsNow = 0;         // ask for a reading now
-static volatile uint32_t s_alsSum = 0, s_alsFrames = 0;
+static volatile int g_alsNow = 0;         // (kept for the settings toggle)
+static volatile uint32_t s_alsFrames = 0;
+static volatile int64_t s_alsLast = 0;
 static void alsTask(void *) {
-  int64_t last = 0;
+  bool running = false;
+  int64_t failAt = 0;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    if (!g_alsEnable) continue;
-    int64_t now = esp_timer_get_time();
-    if (!g_alsNow && last && now - last < 60000000LL) continue;
-    g_alsNow = 0;
-    last = now;
-    s_alsSum = 0;
-    s_alsFrames = 0;
+    vTaskDelay(pdMS_TO_TICKS(500));
     auto &tab5 = espp::M5StackTab5::get();
+    if (!g_alsEnable) {
+      if (running) { tab5.stop_camera(); running = false; g_alsLuma = -1; }
+      continue;
+    }
+    if (running) continue;
+    if (failAt && esp_timer_get_time() - failAt < 30000000LL) continue;  // retry a failed start after 30 s
+    s_alsFrames = 0;
+    s_alsLast = 0;
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
     tab5.set_camera_controls(cc);
-    bool ok = tab5.initialize_camera(
+    running = tab5.initialize_camera(
         [](const uint8_t *d, int w, int h, size_t) {
-          // the first frames are still settling: count them, use the later ones
-          uint32_t n = s_alsFrames++;
-          if (n < 6) return;
+          // skip the first frames (settling), then one reading a second
+          if (s_alsFrames++ < 6) return;
+          int64_t now = esp_timer_get_time();
+          if (s_alsLast && now - s_alsLast < 1000000LL) return;
+          s_alsLast = now;
           const uint16_t *px = (const uint16_t *)d;
           uint32_t sum = 0, k = 0;
           for (int y = 0; y < h; y += 6)
@@ -2569,23 +2574,18 @@ static void alsTask(void *) {
               sum += (r * 77 + g * 150 + b * 29) >> 8;
               k++;
             }
-          if (k) s_alsSum += sum / k;
+          if (!k) return;
+          int v = (int)(sum / k);
+          g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma * 2 + v) / 3;  // a little smoothing
         },
         {.name = "als_cam", .stack_size_bytes = 6 * 1024, .priority = 3, .core_id = 0});
-    if (!ok) {
+    if (!running) {
       g_alsErr = 1;
+      failAt = esp_timer_get_time();
       tab5.stop_camera();
-      continue;
-    }
-    for (int i = 0; i < 30 && s_alsFrames < 16; i++) vTaskDelay(pdMS_TO_TICKS(100));
-    tab5.stop_camera();
-    uint32_t used = s_alsFrames > 6 ? s_alsFrames - 6 : 0;
-    if (used) {
-      int v = (int)(s_alsSum / used);
-      g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma + v * 2) / 3;  // a little smoothing
-      g_alsErr = 0;
     } else {
-      g_alsErr = 1;
+      g_alsErr = 0;
+      failAt = 0;
     }
   }
 }
@@ -2616,7 +2616,7 @@ static void alsApply() {
 static void autoDimTick() {
   static int64_t last = 0;
   int64_t now = esp_timer_get_time();
-  if (now - last < 5000000LL) return;  // ~5 s
+  if (now - last < (g_alsEnable ? 1000000LL : 5000000LL)) return;  // sensor: every second, clock: ~5 s
   last = now;
   if (g_alsEnable) { alsApply(); return; }  // the light sensor takes over from the clock
   applyAutoDim(false);

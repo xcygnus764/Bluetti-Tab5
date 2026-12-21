@@ -2528,7 +2528,7 @@ static void ui_settings_load() {
 }
 // --- auto night-dim (time-based) ---
 static bool dimWindowNow() {
-  if (!g_dimEnable) return false;
+  if (ALS_FEATURE || !g_dimEnable) return false;  // the light sensor replaces the clock-based dimming
   struct tm t;
   if (!nowTm(&t)) return false;  // clock not set -> no dimming
   int h = t.tm_hour;
@@ -3833,9 +3833,11 @@ static void showSettings() {
   if (g_sleepMin) snprintf(sub, sizeof(sub), "%d min  -  tap to change", g_sleepMin);
   else snprintf(sub, sizeof(sub), "never  -  tap to change");
   setRow(list, y, "SCREEN SLEEP", sub, C_LIGHT, false, onSleepNext);
-  if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
-  else snprintf(sub, sizeof(sub), "off");
-  setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
+  if (!ALS_FEATURE) {  // with the light sensor, the dark level lives on the LIGHT SWITCH screen
+    if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
+    else snprintf(sub, sizeof(sub), "off");
+    setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
+  }
   setRow(list, y, "SCREEN COLOURS",
          g_hiConUser == 1 ? "bright text  -  tap: light" : g_hiConUser == 2 ? "light  -  tap: standard" : "standard  -  tap: bright text", C_LIGHT,
          false, [](lv_event_t *) {
@@ -4072,7 +4074,7 @@ static void hourStepper(lv_obj_t *scr, int x, int y, const char *label, int hour
 }
 
 // ---- light switch level: the camera reading at which the screen turns dark ----
-static lv_obj_t *g_alsNowLbl = nullptr, *g_alsThLbl = nullptr;
+static lv_obj_t *g_alsNowLbl = nullptr, *g_alsThLbl = nullptr, *g_alsDimLbl = nullptr;
 static void alsThTick() {
   static int64_t last = 0;
   int64_t now = esp_timer_get_time();
@@ -4112,10 +4114,30 @@ static void showAlsTh() {
     setTxt(g_alsThLbl, t, &lv_font_montserrat_48);
   }, LV_EVENT_VALUE_CHANGED, nullptr);
   lv_obj_add_event_cb(sl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
-  lbl(scr, "At this reading or below: dark look, night level.", C_DIM, &lv_font_montserrat_28, 250, 380);
-  lbl(scr, "Brighter again from +10, full brightness from +40.", C_DIM, &lv_font_montserrat_28, 250, 420);
-  lbl(scr, "0 = never dark (the level still follows the light).", C_DIM, &lv_font_montserrat_28, 250, 460);
-  lbl(scr, "Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_28, 250, 500);
+  // the screen level when it is dark (was the night-dim level)
+  lbl(scr, "SCREEN LEVEL WHEN DARK", C_DIM, &lv_font_montserrat_28, 250, 350);
+  lv_obj_t *dsl = lv_slider_create(scr);
+  lv_obj_set_pos(dsl, 250, 400);
+  lv_obj_set_size(dsl, 640, 34);
+  lv_slider_set_range(dsl, BRI_MIN, 100);
+  lv_slider_set_value(dsl, g_dimBright, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(dsl, TC(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(dsl, TC(C_AMBER), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(dsl, TC(C_AMBER), LV_PART_KNOB);
+  char dv[12];
+  snprintf(dv, sizeof(dv), "%d%%", g_dimBright);
+  g_alsDimLbl = lbl(scr, dv, C_LIGHT, &lv_font_montserrat_48, 920, 386);
+  lv_obj_add_event_cb(dsl, [](lv_event_t *e) {
+    g_dimBright = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
+    char t[12];
+    snprintf(t, sizeof(t), "%d%%", g_dimBright);
+    setTxt(g_alsDimLbl, t, &lv_font_montserrat_48);
+    if (g_alsDark) { g_alsBri = g_dimBright; espp::M5StackTab5::get().brightness((float)g_dimBright); }  // see it now
+  }, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(dsl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
+  lbl(scr, "At the dark reading or below: dark look and this level.", C_DIM, &lv_font_montserrat_28, 250, 466);
+  lbl(scr, "Brighter again from +10, full brightness from +40.", C_DIM, &lv_font_montserrat_28, 250, 504);
+  lbl(scr, "0 = never dark.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_28, 250, 542);
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);

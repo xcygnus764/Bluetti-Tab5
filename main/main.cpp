@@ -2555,13 +2555,17 @@ static void alsTask(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
     auto &tab5 = espp::M5StackTab5::get();
-    if (!g_alsEnable) {
+    // The camera streams into PSRAM all the time it runs; while a firmware
+    // download, a CoreS3 flash or a log send is going on it is paused so they
+    // get the memory bandwidth and CPU (the screen keeps its last level).
+    bool busy = bluetti_ota_state() == OTA_UPDATING || bluetti_subfw_busy() || bluetti_logsend_state(nullptr, 0) == 1;
+    if (!g_alsEnable || busy) {
       if (running) {
         tab5.stop_camera();
         running = false;
-        g_alsLuma = -1;
+        if (!busy) g_alsLuma = -1;  // paused: keep the last reading
         s_alsInflight = 0;
-        ui_event(-1, "light sensor: camera off", "");
+        ui_event(-1, busy ? "light sensor: paused (busy)" : "light sensor: camera off", "");
       }
       continue;
     }

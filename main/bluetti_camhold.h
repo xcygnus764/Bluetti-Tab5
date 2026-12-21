@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 void bluetti_camera_hold(bool on);
+// true once the camera was stopped for an update: it stays off (and the SD card
+// may not read) until a restart, so a failed update restarts the Tab5.
+bool bluetti_camera_stopped(void);
 #ifdef __cplusplus
 }
 struct CamHold {

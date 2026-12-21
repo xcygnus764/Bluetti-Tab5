@@ -209,7 +209,15 @@ static void task(void *) {
       esp_err_t b = esp_hosted_bt_controller_enable();
       ESP_LOGI(T, "C6 Bluetooth controller on: init %s, enable %s", esp_err_to_name(a), esp_err_to_name(b));
     } else if (job == JOB_PROBE) probe();
-    else if (job == JOB_INSTALL) install();
+    else if (job == JOB_INSTALL) {
+      install();  // returns only if it failed before the write
+      if (bluetti_camera_stopped()) {
+        // the camera was stopped for it and only comes back with a restart
+        vTaskDelay(pdMS_TO_TICKS(10000));  // let the error show
+        bluetti_ble_prepare_reboot();
+        restart_soon(1500);
+      }
+    }
     else if (lookup()) s_state = C6FW_READY;
   }
 }

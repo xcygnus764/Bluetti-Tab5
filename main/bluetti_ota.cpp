@@ -281,6 +281,18 @@ static void apply_task(void *) {
     vTaskDelay(pdMS_TO_TICKS(1500));  // let the UI show DONE and the terminates go out
     esp_restart();
   }
+  if (bluetti_camera_stopped()) {
+    // The camera was stopped for the download: it (and maybe the SD card) only
+    // comes back with a restart. Show the error for a while, then restart.
+    ESP_LOGW(T, "%s - restarting to bring the camera back", s_error);
+    size_t n = strlen(s_error);
+    snprintf(s_error + n, sizeof(s_error) - n, " (restarting)");
+    s_state = OTA_ERROR;
+    vTaskDelay(pdMS_TO_TICKS(10000));
+    bluetti_ble_prepare_reboot();
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_restart();
+  }
   s_state = OTA_ERROR;
   s_busy = false;
   esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // back to the normal power save

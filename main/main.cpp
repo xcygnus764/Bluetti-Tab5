@@ -2570,6 +2570,8 @@ static volatile uint32_t s_alsFrames = 0;
 #define ALS_INFLIGHT 0x414C5331u
 static __NOINIT_ATTR uint32_t s_alsInflight;
 static bool g_alsCrashed = false;
+static volatile bool s_camStoppedHold = false;  // stopped for an update: off until the restart
+extern "C" bool bluetti_camera_stopped(void) { return s_camStoppedHold; }
 static volatile int s_camHolds = 0;     // how many https jobs hold the camera off
 static volatile bool s_camRunning = false;
 // Only jobs that end in a restart hold the camera (the firmware update and the
@@ -2621,6 +2623,7 @@ static void alsTask(void *) {
       if (running) {
         tab5.stop_camera();
         running = false;
+        s_camStoppedHold = true;
         ui_event(-1, "light sensor: off for the update", "");
       }
       s_alsInflight = 0;

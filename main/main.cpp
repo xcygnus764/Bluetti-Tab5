@@ -81,7 +81,8 @@ static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sens
 // suffered. 1 turns it back on (SETUP > LIGHT SWITCH reappears).
 #define ALS_FEATURE 1
 static int g_alsEnable = ALS_FEATURE;  // camera light sensor (off for one boot after a freeze)
-static int g_alsTh = 30;     // SETUP > LIGHT SWITCH: reading at or below = dark (0 = never dark; saved)
+static int g_alsTh = 30;     // colour: reading at or below = dark look (0 = never; saved as alsth)
+static int g_alsBriTh = 30;  // level: reading at or below = the dark level, 100 % from +40 (0 = always full; alsbt)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
 #define C_BG 0x0A0E16
@@ -2505,6 +2506,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "lang", g_lang);
   nvs_set_i32(h, "hicon", g_hiConUser);
   nvs_set_i32(h, "alsth", g_alsTh);
+  nvs_set_i32(h, "alsbt", g_alsBriTh);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -2523,6 +2525,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
   if (nvs_get_i32(h, "alsth", &v) == ESP_OK && v >= 0 && v <= 200) g_alsTh = v;
+  if (nvs_get_i32(h, "alsbt", &v) == ESP_OK && v >= 0 && v <= 200) g_alsBriTh = v;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
@@ -2671,21 +2674,24 @@ static void alsTask(void *) {
     ui_event(-1, "light sensor: camera running (2 fps)", "");
   }
 }
-// Apply a reading (UI task). Dark (reading 30 or less): the night level and the
-// standard dark look. Brighter: up to 100 % and the look chosen in SETUP
-// (bright text if standard was chosen). A small gap keeps it from flickering.
-#define ALS_DARK g_alsTh         // at or below: dark (SETUP > LIGHT SWITCH)
-#define ALS_BACK (g_alsTh + 10)  // at or above: light again
-#define ALS_FULL (g_alsTh + 40)  // at or above: 100 %
+// Apply a reading (UI task). Two thresholds (SETUP > LIGHT SWITCH):
+// colour: at g_alsTh or below the standard dark look, back at +10;
+// level: at g_alsBriTh or below the dark level, back at +10, then rising to
+// 100 % at g_alsBriTh + 40. Brighter than that: the look chosen in SETUP
+// (bright text if standard was chosen).
 static int g_alsBri = -1;
-static bool g_alsDark = false;
+static bool g_alsDark = false;  // colour side: dark look now
+static bool g_alsDim = false;   // level side: dark level now
 static void alsApply() {
   if (!g_alsEnable || g_alsLuma < 0) return;
   int L = g_alsLuma;
-  if (!g_alsDark && g_alsTh > 0 && L <= ALS_DARK) g_alsDark = true;
-  else if (g_alsDark && (g_alsTh == 0 || L >= ALS_BACK)) g_alsDark = false;
+  if (!g_alsDark && g_alsTh > 0 && L <= g_alsTh) g_alsDark = true;
+  else if (g_alsDark && (g_alsTh == 0 || L >= g_alsTh + 10)) g_alsDark = false;
+  int T = g_alsBriTh;
+  if (!g_alsDim && T > 0 && L <= T) g_alsDim = true;
+  else if (g_alsDim && (T == 0 || L >= T + 10)) g_alsDim = false;
   int lo = g_dimBright < BRI_MIN ? BRI_MIN : g_dimBright;
-  int b = g_alsDark ? lo : L >= ALS_FULL ? 100 : L <= ALS_DARK ? lo : lo + (100 - lo) * (L - ALS_DARK) / (ALS_FULL - ALS_DARK);
+  int b = g_alsDim ? lo : L >= T + 40 ? 100 : L <= T ? lo : lo + (100 - lo) * (L - T) / 40;
   if (b < lo) b = lo;
   if (!g_slept && (g_alsBri < 0 || abs(b - g_alsBri) >= 3 || (b == lo) != (g_alsBri == lo))) {
     g_alsBri = b;
@@ -3849,8 +3855,7 @@ static void showSettings() {
     char als[64];
     if (g_alsCrashed) snprintf(als, sizeof(als), "camera stopped this boot (froze)");
     else if (g_alsErr) snprintf(als, sizeof(als), "camera not available");
-    else if (g_alsTh == 0) snprintf(als, sizeof(als), "off  -  now %d", (int)g_alsLuma);
-    else snprintf(als, sizeof(als), "dark at %d or less  -  now %d", g_alsTh, (int)g_alsLuma);
+    else snprintf(als, sizeof(als), "colour %d / level %d  -  now %d", g_alsTh, g_alsBriTh, (int)g_alsLuma);
     setRow(list, y, "LIGHT SWITCH", als, C_LIGHT, true, [](lv_event_t *) { showAlsTh(); });
   }
   setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
@@ -4085,6 +4090,27 @@ static void alsThTick() {
   else snprintf(t, sizeof(t), g_alsDark ? "now: %d  (dark)" : "now: %d  (light)", (int)g_alsLuma);
   setTxt(g_alsNowLbl, t, &lv_font_montserrat_48);
 }
+// one slider row: title, slider, value on the right
+static lv_obj_t *alsSlider(lv_obj_t *scr, int y, const char *title, int lo, int hi, int val, uint32_t col,
+                           lv_obj_t **valLbl, const char *fmt0, lv_event_cb_t onChange) {
+  lbl(scr, title, C_DIM, &lv_font_montserrat_28, 250, y);
+  lv_obj_t *sl = lv_slider_create(scr);
+  lv_obj_set_pos(sl, 250, y + 44);
+  lv_obj_set_size(sl, 640, 30);
+  lv_slider_set_range(sl, lo, hi);
+  lv_slider_set_value(sl, val, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(sl, TC(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(sl, TC(col), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(sl, TC(col), LV_PART_KNOB);
+  char v[16];
+  if (val == 0 && fmt0) snprintf(v, sizeof(v), "%s", fmt0);
+  else snprintf(v, sizeof(v), strcmp(title, "SCREEN LEVEL WHEN DARK") == 0 ? "%d%%" : "%d", val);
+  *valLbl = lbl(scr, v, C_LIGHT, &lv_font_montserrat_48, 920, y + 22);
+  lv_obj_add_event_cb(sl, onChange, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(sl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
+  return sl;
+}
+static lv_obj_t *g_alsBriLbl = nullptr;
 static void showAlsTh() {
   g_pendingShow = showAlsTh;
   g_screen = 2;
@@ -4092,52 +4118,31 @@ static void showAlsTh() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "LIGHT SWITCH", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  g_alsNowLbl = lbl(scr, "now: -", C_GREEN, &lv_font_montserrat_48, 250, 140);
-  lbl(scr, "SWITCH TO DARK AT", C_DIM, &lv_font_montserrat_28, 250, 240);
-  lv_obj_t *sl = lv_slider_create(scr);
-  lv_obj_set_pos(sl, 250, 290);
-  lv_obj_set_size(sl, 640, 34);
-  lv_slider_set_range(sl, 0, 150);
-  lv_slider_set_value(sl, g_alsTh, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(sl, TC(C_TILE), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(sl, TC(C_CYAN), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(sl, TC(C_CYAN), LV_PART_KNOB);
-  char v[24];
-  if (g_alsTh) snprintf(v, sizeof(v), "%d", g_alsTh);
-  else snprintf(v, sizeof(v), "off");
-  g_alsThLbl = lbl(scr, v, C_LIGHT, &lv_font_montserrat_48, 920, 276);
-  lv_obj_add_event_cb(sl, [](lv_event_t *e) {
+  g_alsNowLbl = lbl(scr, "now: -", C_GREEN, &lv_font_montserrat_48, 700, 56);
+  // 1) colour: dark look at this reading or below
+  alsSlider(scr, 130, "COLOUR: DARK LOOK AT", 0, 150, g_alsTh, C_CYAN, &g_alsThLbl, "off", [](lv_event_t *e) {
     g_alsTh = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
-    char t[24];
-    if (g_alsTh) snprintf(t, sizeof(t), "%d", g_alsTh);
-    else snprintf(t, sizeof(t), "off");
+    char t[16];
+    if (g_alsTh) snprintf(t, sizeof(t), "%d", g_alsTh); else snprintf(t, sizeof(t), "off");
     setTxt(g_alsThLbl, t, &lv_font_montserrat_48);
-  }, LV_EVENT_VALUE_CHANGED, nullptr);
-  lv_obj_add_event_cb(sl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
-  // the screen level when it is dark (was the night-dim level)
-  lbl(scr, "SCREEN LEVEL WHEN DARK", C_DIM, &lv_font_montserrat_28, 250, 350);
-  lv_obj_t *dsl = lv_slider_create(scr);
-  lv_obj_set_pos(dsl, 250, 400);
-  lv_obj_set_size(dsl, 640, 34);
-  lv_slider_set_range(dsl, BRI_MIN, 100);
-  lv_slider_set_value(dsl, g_dimBright, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(dsl, TC(C_TILE), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(dsl, TC(C_AMBER), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(dsl, TC(C_AMBER), LV_PART_KNOB);
-  char dv[12];
-  snprintf(dv, sizeof(dv), "%d%%", g_dimBright);
-  g_alsDimLbl = lbl(scr, dv, C_LIGHT, &lv_font_montserrat_48, 920, 386);
-  lv_obj_add_event_cb(dsl, [](lv_event_t *e) {
+  });
+  // 2) level: the dark level at this reading or below, 100 % from +40
+  alsSlider(scr, 250, "LEVEL: DARK LEVEL AT", 0, 150, g_alsBriTh, C_GREEN, &g_alsBriLbl, "off", [](lv_event_t *e) {
+    g_alsBriTh = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
+    char t[16];
+    if (g_alsBriTh) snprintf(t, sizeof(t), "%d", g_alsBriTh); else snprintf(t, sizeof(t), "off");
+    setTxt(g_alsBriLbl, t, &lv_font_montserrat_48);
+  });
+  // 3) the dark level itself
+  alsSlider(scr, 370, "SCREEN LEVEL WHEN DARK", BRI_MIN, 100, g_dimBright, C_AMBER, &g_alsDimLbl, nullptr, [](lv_event_t *e) {
     g_dimBright = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
-    char t[12];
+    char t[16];
     snprintf(t, sizeof(t), "%d%%", g_dimBright);
     setTxt(g_alsDimLbl, t, &lv_font_montserrat_48);
-    if (g_alsDark) { g_alsBri = g_dimBright; espp::M5StackTab5::get().brightness((float)g_dimBright); }  // see it now
-  }, LV_EVENT_VALUE_CHANGED, nullptr);
-  lv_obj_add_event_cb(dsl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
-  lbl(scr, "At the dark reading or below: dark look and this level.", C_DIM, &lv_font_montserrat_28, 250, 466);
-  lbl(scr, "Brighter again from +10, full brightness from +40.", C_DIM, &lv_font_montserrat_28, 250, 504);
-  lbl(scr, "0 = never dark.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_28, 250, 542);
+    if (g_alsDim) { g_alsBri = g_dimBright; espp::M5StackTab5::get().brightness((float)g_dimBright); }  // see it now
+  });
+  lbl(scr, "Each switches back at +10. Full brightness at the level value + 40.", C_DIM, &lv_font_montserrat_20, 250, 500);
+  lbl(scr, "0 = off.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_20, 250, 532);
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);

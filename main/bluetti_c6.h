@@ -17,11 +17,12 @@ typedef enum {
 void bluetti_c6_bt_on(void);         // switch on the C6 Bluetooth controller (esp-hosted >= 2.5.2 starts it off)
 void bluetti_c6_probe(void);          // read the C6 version (call once the BLE host is synced)
 const char *bluetti_c6_version(void); // "2.13.80", "old" (factory, no version), "" = not read yet
-int bluetti_c6_links(void);           // BLE links the C6 holds: 3 (factory) or 8 (our build)
+int bluetti_c6_links(void);           // BLE links the C6 holds: 3 (factory / standard), 5 or 8 (our builds)
 
 void bluetti_c6_check(void);          // async: read ota/c6/latest.txt
 void bluetti_c6_install(void);        // async: download, write, restart
 void bluetti_c6_install_std(void);    // the same, with the standard build (factory Bluetooth settings, 3 links)
+void bluetti_c6_install_mid(void);    // the 5-link build (factory buffers: Wi-Fi keeps its speed)
 c6fw_state_t bluetti_c6_state(void);
 bool bluetti_c6_busy(void);
 int bluetti_c6_progress(void);        // 0-100 in DOWNLOAD and WRITE

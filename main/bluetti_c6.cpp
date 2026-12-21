@@ -56,7 +56,7 @@ static void probe(void) {
   if (esp_hosted_get_coprocessor_fwversion(&v) == 0 && (v.major1 || v.minor1 || v.patch1)) {
     snprintf(s_ver, sizeof(s_ver), "%u.%u.%u", (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
     // Our builds use patch 80+ (patch / 10 = links); anything else keeps the factory 3.
-    int n = (v.major1 == 2 && v.patch1 >= 80) ? (int)(v.patch1 / 10) : 3;
+    int n = (v.major1 == 2 && v.patch1 >= 50) ? (int)(v.patch1 / 10) : 3;  // 50: 5 links, 80: 8 links
     s_links = n < 3 ? 3 : n > 8 ? 8 : n;
   } else {
     snprintf(s_ver, sizeof(s_ver), "old");  // factory firmware: reports no version
@@ -240,3 +240,4 @@ static void start(uint32_t job, c6fw_state_t st) {
 void bluetti_c6_check(void) { s_file = "latest.txt"; start(JOB_CHECK, C6FW_CHECKING); }
 void bluetti_c6_install(void) { s_file = "latest.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 void bluetti_c6_install_std(void) { s_file = "std.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
+void bluetti_c6_install_mid(void) { s_file = "mid.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }

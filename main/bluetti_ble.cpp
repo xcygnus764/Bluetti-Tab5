@@ -2074,6 +2074,12 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   lk.live.chgState = bluetti::u16(a, 100, 103);
   lk.live.minFull = bluetti::u16(a, 100, 104);
   lk.live.minEmpty = bluetti::u16(a, 100, 105);
+  // The AC2A gives R104/R105 in 0.1 h, not minutes (masapp: 20 here while the
+  // unit's own screen showed 2:00).
+  if (strncmp(lk.live.model, "AC2A", 4) == 0) {
+    if (lk.live.minFull > 0 && lk.live.minFull < 65535) lk.live.minFull = lk.live.minFull * 6 > 65534 ? 65534 : lk.live.minFull * 6;
+    if (lk.live.minEmpty > 0 && lk.live.minEmpty < 65535) lk.live.minEmpty = lk.live.minEmpty * 6 > 65534 ? 65534 : lk.live.minEmpty * 6;
+  }
   if (okB) {
     lk.live.dcOut = bluetti::u16(b, 140, 140);
     lk.live.acOut = bluetti::u16(b, 140, 142);

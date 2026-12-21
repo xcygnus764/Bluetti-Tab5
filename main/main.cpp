@@ -1633,8 +1633,10 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
   lv_obj_t *st = lbl(scr, t, !live ? C_AMBER : fault ? C_RED : working ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(st, LV_ALIGN_TOP_RIGHT, -12, 84);
   // car battery
-  snprintf(big, sizeof(big), "%d W", L.cgAltW);
-  snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgCarDV / 10.0f, L.cgBatType == 1 ? "12V lead" : L.cgBatType == 2 ? "24V lead" : "");
+  // The Charger 1 gives no car-side current or power (masapp, SCR0020/21:
+  // R15510 volts only), so the car battery shows its voltage, not watts.
+  snprintf(big, sizeof(big), "%.1f V", L.cgCarDV / 10.0f);
+  snprintf(sub, sizeof(sub), "%s", L.cgBatType == 1 ? "12V lead" : L.cgBatType == 2 ? "24V lead" : "");
   cgBox(scr, mx, 200, 320, 184, C_AMBER, "CAR BATTERY", big, sub);
   // charger
   lv_obj_t *c = panel(scr, 618, 200, 250, 184, 0x082630, C_CYAN);
@@ -1654,7 +1656,7 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(big, sizeof(big), "%d W", L.cgOutW);
   snprintf(sub, sizeof(sub), "%.1f V  %.1f A", L.cgOutDV / 10.0f, L.cgOutCA / 100.0f);
   cgBox(scr, 940, 200, 337, 184, C_GREEN, "TO STATION", big, sub);
-  cgArrow(scr, 562, 280, (L.cgFlow & 1) || L.cgAltW > 5 ? 1 : 0, C_AMBER);
+  cgArrow(scr, 562, 280, (L.cgFlow & 1) || L.cgAltW > 5 || L.cgOutW > 5 ? 1 : 0, C_AMBER);
   cgArrow(scr, 882, 280, (L.cgFlow & 2) || L.cgOutW > 5 ? 1 : 0, C_GREEN);
   // totals
   lv_obj_t *tb = panel(scr, mx, 410, 1049, 60, C_PANEL, C_PANEL_BD);

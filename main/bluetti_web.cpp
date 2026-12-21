@@ -1,4 +1,5 @@
 #include "bluetti_web.h"
+#include "bluetti_sdpath.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -480,14 +481,17 @@ static esp_err_t h_sd(httpd_req_t *req) {
        "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
   if (bluetti_obd_enabled())
     h += "<p><b><a href='/obd'>プリウス（OBD-II）</a></b> — ハイブリッド電池の14ブロック電圧、SOC、温度。</p>";
-  DIR *d = opendir("/sdcard");
+  DIR *d = opendir(SD_ROOT);
   if (!d) {
     h += "<p>SD カードがありません。</p>";
   } else {
+    closedir(d);
     // Grouped by kind, each group in name order (dates / numbers ascending).
     struct Ent { int kind; std::string name; long kb; };
     std::vector<Ent> ents;
     struct dirent *e;
+    for (const char *dir : {SD_DATA, SD_SHOTS, SD_LOGS, SD_ROOT}) {
+    if (!(d = opendir(dir))) continue;
     while ((e = readdir(d)) != nullptr) {
       size_t L = strlen(e->d_name);
       bool isCsv = L >= 5 && strcasecmp(e->d_name + L - 4, ".csv") == 0;  // *.csv (any case)
@@ -504,12 +508,19 @@ static esp_err_t h_sd(httpd_req_t *req) {
       int kind = isDay ? 0 : isCsv ? 1 : isShot ? 2 : isBoot ? 3 : isDump ? 4 : isFlog ? 5 : -1;
       if (kind < 0) continue;
       char full[300];
-      snprintf(full, sizeof(full), "/sdcard/%s", e->d_name);
+      snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
       struct stat st;
       long kb = (stat(full, &st) == 0) ? (long)(st.st_size / 1024) : 0;
       ents.push_back({kind, e->d_name, kb});
     }
     closedir(d);
+    }
+    for (const std::string &nm : sd_day_files()) {  // DATA/YYYY/MM/YYYYMMDD.CSV
+      char full[300];
+      sd_path(full, sizeof(full), nm.c_str());
+      struct stat st;
+      ents.push_back({0, nm, (stat(full, &st) == 0) ? (long)(st.st_size / 1024) : 0});
+    }
     std::sort(ents.begin(), ents.end(), [](const Ent &x, const Ent &y) {
       if (x.kind != y.kind) return x.kind < y.kind;
       return strcasecmp(x.name.c_str(), y.name.c_str()) < 0;
@@ -609,7 +620,7 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || (!csv && !boot && !dump && !flog && !shot))
     return sendText(req, "bad name");
   char full[300];
-  snprintf(full, sizeof(full), "/sdcard/%s", name);
+  sd_path(full, sizeof(full), name);
   FILE *f = fopen(full, "rb");
   if (!f) {
     httpd_resp_set_status(req, "404 Not Found");

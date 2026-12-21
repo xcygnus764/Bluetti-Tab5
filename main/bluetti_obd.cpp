@@ -89,7 +89,7 @@ static volatile bool s_want = false;
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
 static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
-static const char *SD_CSV = "/sdcard/PRIUS.CSV";
+static const char *SD_CSV = "/sdcard/DATA/PRIUS.CSV";
 static const long SD_CSV_MAX = 16L * 1024 * 1024;
 
 // chars found during discovery: pick the serial pair afterwards
@@ -112,9 +112,9 @@ static SemaphoreHandle_t s_log_lock = nullptr;
 static char *s_log = nullptr;  // ring of text, PSRAM
 static const int LOG_MAX = 12000;
 static int s_logn = 0;
-static const char *SD_LOG = "/sdcard/OBDLOG.TXT";
+static const char *SD_LOG = "/sdcard/LOGS/OBDLOG.TXT";
 static const long SD_LOG_MAX = 512 * 1024;
-static const char *SD_LOG_OLD = "/sdcard/OBDLOG1.TXT";  // the previous full log
+static const char *SD_LOG_OLD = "/sdcard/LOGS/OBDLOG1.TXT";  // the previous full log
 // Lines also wait here for the OBD task to append them to the SD card: many
 // come from the Bluetooth host task, which must never wait on the card.
 static char *s_pend = nullptr;

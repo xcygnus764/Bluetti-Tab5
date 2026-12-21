@@ -40,6 +40,7 @@
 #include "bluetti_remote.h"
 #include "bluetti_logsend.h"
 #include "bluetti_camhold.h"
+#include "bluetti_sdpath.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -2741,7 +2742,7 @@ static void shotWrite(void *arg) {
   Shot *sh = (Shot *)arg;
   char path[32] = "";
   for (int n = 1; n < 1000; n++) {
-    snprintf(path, sizeof(path), "/sdcard/SCR%03d.BMP", n);
+    snprintf(path, sizeof(path), SD_SHOTS "/SCR%03d.BMP", n);
     FILE *t = fopen(path, "rb");
     if (!t) break;
     fclose(t);
@@ -4335,7 +4336,11 @@ static int statBuckets(int unit, int period, int offset, float *inWh, float *out
 
   if (haveNow && period == 0) {  // hourly, the selected day's file, bucket by HH
     char full[48];
-    snprintf(full, sizeof(full), "/sdcard/%04d%02d%02d.csv", Y, Mo, D);
+    {
+      char dn[40];
+      snprintf(dn, sizeof(dn), "%04d%02d%02d.csv", Y, Mo, D);
+      sd_path(full, sizeof(full), dn);
+    }
     FILE *f = fopen(full, "rb");
     if (f) {
       char line[200];
@@ -4354,27 +4359,18 @@ static int statBuckets(int unit, int period, int offset, float *inWh, float *out
       fclose(f);
     }
   } else if (haveNow) {  // MONTH/YEAR: one file per day, bucket by day / month
-    DIR *d = opendir("/sdcard");
-    if (d) {
-      struct dirent *e;
-      while ((e = readdir(d)) != nullptr) {
-        const char *p = e->d_name;  // YYYYMMDD.CSV (uppercase on FATFS)
-        if (strlen(p) != 12 || strcasecmp(p + 8, ".csv") != 0) continue;
-        bool dig = true;
-        for (int i = 0; i < 8; i++)
-          if (!isdigit((unsigned char)p[i])) dig = false;
-        if (!dig) continue;
-        int fy = (p[0] - '0') * 1000 + (p[1] - '0') * 100 + (p[2] - '0') * 10 + (p[3] - '0');
-        int fm = (p[4] - '0') * 10 + (p[5] - '0');
-        int fd = (p[6] - '0') * 10 + (p[7] - '0');
-        char full[48];
-        snprintf(full, sizeof(full), "/sdcard/%.8s.csv", p);
-        if (period == 1 && fy == Y && fm == Mo && fd >= 1 && fd <= 31)
-          accFile(unit, full, acc, fd - 1);
-        else if (period == 2 && fy == Y && fm >= 1 && fm <= 12)
-          accFile(unit, full, acc, fm - 1);
-      }
-      closedir(d);
+    for (const std::string &nm : sd_day_files()) {
+      const char *p = nm.c_str();  // YYYYMMDD.CSV
+      int fy = (p[0] - '0') * 1000 + (p[1] - '0') * 100 + (p[2] - '0') * 10 + (p[3] - '0');
+      int fm = (p[4] - '0') * 10 + (p[5] - '0');
+      int fd = (p[6] - '0') * 10 + (p[7] - '0');
+      if (fy != Y) continue;
+      char full[64];
+      sd_path(full, sizeof(full), p);
+      if (period == 1 && fm == Mo && fd >= 1 && fd <= 31)
+        accFile(unit, full, acc, fd - 1);
+      else if (period == 2 && fm >= 1 && fm <= 12)
+        accFile(unit, full, acc, fm - 1);
     }
   }
 
@@ -5686,7 +5682,8 @@ static void showDiag() {
 // delete one (hold DELETE). Folders open; ".." goes up. ----
 static char g_sdDir[160] = "/sdcard";
 static char g_sdName[96] = "";     // the file open in the viewer
-static int g_sdTail = 0;           // viewer: 0 the start of the file, 1 its end
+static int g_sdTail = 0;           // viewer: 1 = opened at the end (scrolled to the bottom)
+static int g_sdPage = 0;           // viewer: which 8 KB page, -1 = the last one
 static int g_sdScrollY = 0;
 static char g_sdMsg[64] = "";
 static void showSdFile();
@@ -5746,6 +5743,13 @@ static bool showBmp(const char *path) {
   g_bmpDsc.data = g_bmpPx;
   g_bmpDsc.data_size = (uint32_t)w * hh * 2;
   g_bmpView = overlayCard(&g_bmpDsc, bmpClose);
+  {  // a BACK button in the lower right (tapping anywhere still closes it)
+    lv_obj_t *bk = panel(g_bmpView, 1060, 636, 200, 68, 0x0C141B, C_SKY);
+    lv_obj_set_style_border_width(bk, 2, 0);
+    lv_obj_set_style_bg_opa(bk, LV_OPA_90, 0);
+    lv_obj_center(lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+    lv_obj_remove_flag(bk, LV_OBJ_FLAG_CLICKABLE);  // the tap falls through to the card, which closes
+  }
   return true;
 }
 struct SdEnt { char name[64]; bool dir; long size; time_t mt; };
@@ -5776,6 +5780,7 @@ static void onSdEntry(lv_event_t *e) {
   }
   snprintf(g_sdName, sizeof(g_sdName), "%s", nm);
   g_sdTail = 0;
+  g_sdPage = 0;
   size_t L = strlen(nm);
   if (L > 4 && strcasecmp(nm + L - 4, ".bmp") == 0 && showBmp(full)) return;  // a picture: shown full screen
   showSdFile();
@@ -5927,16 +5932,34 @@ static void showSdFile() {
   lv_obj_set_style_text_color(t, TC(C_CYAN), 0);
   lv_obj_set_pos(t, 250, 64);
   char sz[24] = "";
+  // the whole file, 8 KB a page: |< first, < previous, > next, >| last
+  const int CAP = 8192;
+  int npages = size > 0 ? (int)((size + CAP - 1) / CAP) : 1;
+  if (g_sdPage < 0 || g_sdPage >= npages) g_sdPage = npages - 1;
+  long pos = (long)g_sdPage * CAP;
+  if (g_sdPage == npages - 1 && size > CAP) pos = size - CAP;  // the last page: a full 8 KB up to the end
+  g_sdTail = (npages > 1 && g_sdPage == npages - 1) ? 1 : 0;
   if (size >= 0) sdSize(sz, sizeof(sz), size);
-  lbl(scr, sz, C_DIM, &lv_font_montserrat_20, 250, 100);
+  char pg[48];
+  snprintf(pg, sizeof(pg), "%s   %d / %d", sz, g_sdPage + 1, npages);
+  lbl(scr, pg, C_DIM, &lv_font_montserrat_20, 250, 100);
 
-  // buttons: start / end of the file, delete (hold), back
-  lv_obj_t *b1 = panel(scr, 520, 92, 150, 44, 0x0C141B, g_sdTail ? C_GRAY : C_CYAN);
-  lv_obj_center(lbl(b1, "START", g_sdTail ? C_SKY : C_CYAN, &lv_font_montserrat_20, 0, 0));
-  clk(b1, [](lv_event_t *) { g_sdTail = 0; showSdFile(); }, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *b2 = panel(scr, 680, 92, 150, 44, 0x0C141B, g_sdTail ? C_CYAN : C_GRAY);
-  lv_obj_center(lbl(b2, "END", g_sdTail ? C_CYAN : C_SKY, &lv_font_montserrat_20, 0, 0));
-  clk(b2, [](lv_event_t *) { g_sdTail = 1; showSdFile(); }, LV_EVENT_CLICKED, nullptr);
+  // buttons: pages, delete (hold), back
+  static const char *const nav[4] = {LV_SYMBOL_PREV, LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT, LV_SYMBOL_NEXT};
+  for (int k = 0; k < 4; k++) {
+    bool can = (k < 2) ? g_sdPage > 0 : g_sdPage < npages - 1;
+    lv_obj_t *nb = panel(scr, 520 + k * 78, 84, 70, 52, 0x0C141B, can ? C_CYAN : C_GRAY);
+    lv_obj_center(lbl(nb, nav[k], can ? C_CYAN : C_GRAYTX, &lv_font_montserrat_28, 0, 0));
+    if (can)
+      clk(nb, [](lv_event_t *e) {
+        int k = (int)(intptr_t)lv_event_get_user_data(e);
+        if (k == 0) g_sdPage = 0;
+        else if (k == 1) g_sdPage--;
+        else if (k == 2) g_sdPage++;
+        else g_sdPage = -1;
+        showSdFile();
+      }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+  }
   lv_obj_t *dl = panel(scr, 840, 64, 200, 72, 0x2A1012, 0x6B2630);
   lv_obj_set_style_border_width(dl, 2, 0);
   lv_obj_center(lbl(dl, "DELETE\n(hold)", 0xF08080, &lv_font_montserrat_20, 0, 0));
@@ -5945,13 +5968,12 @@ static void showSdFile() {
   lv_obj_center(lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(bk, [](lv_event_t *) { showSdFiles(); }, nullptr);
 
-  // the text: 8 KB from the start or the end; other bytes shown as '.'
-  const int CAP = 8192;
+  // the text: this page's 8 KB; other bytes shown as '.'
   char *buf = (char *)heap_caps_malloc(CAP + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   int got = 0, odd = 0;
   if (buf) {
     if (FILE *f = fopen(full, "rb")) {
-      if (g_sdTail && size > CAP) fseek(f, size - CAP, SEEK_SET);
+      if (pos > 0) fseek(f, pos, SEEK_SET);
       got = (int)fread(buf, 1, CAP, f);
       fclose(f);
     }
@@ -5968,14 +5990,14 @@ static void showSdFile() {
   bool csv = nl > 4 && strcasecmp(g_sdName + nl - 4, ".csv") == 0;
   if (csv && buf && got > 0 && odd <= got / 10) {
     char head[512] = "";
-    if (g_sdTail && size > CAP) {  // the header lives at the start
+    if (pos > 0) {  // the header lives at the start
       if (FILE *f = fopen(full, "rb")) {
         if (!fgets(head, sizeof(head), f)) head[0] = 0;
         fclose(f);
       }
     }
     char *p = buf;
-    if (g_sdTail && size > CAP) {  // skip the cut first line
+    if (pos > 0) {  // skip the cut first line
       char *e = strchr(p, '\n');
       p = e ? e + 1 : p + strlen(p);
     }
@@ -6620,7 +6642,7 @@ static void cryptoSelfTest() {
 // Write queued operation-history lines to /sdcard/EVENTS.TXT (UI loop only).
 static void eventsFlush() {
   if (!g_evQ || uxQueueMessagesWaiting(g_evQ) == 0) return;
-  FILE *f = g_sdOk ? fopen("/sdcard/events.txt", "a") : nullptr;
+  FILE *f = g_sdOk ? fopen(SD_LOGS "/events.txt", "a") : nullptr;
   unsigned fk, mk; heapInfo(fk, mk);  // heap now ~= the toggle that queued these events
   // DMA-capable internal RAM: what the SD card and HTTPS run short of
   unsigned dk = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024);
@@ -6657,15 +6679,20 @@ static void sdLogTick() {
   char fn[64], ts[24];
   // 8.3-compliant names (FATFS long-filename support is off): YYYYMMDD.csv
   if (haveTime) {
-    snprintf(fn, sizeof(fn), "/sdcard/%04d%02d%02d.csv", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    {
+      char dn[40];
+      snprintf(dn, sizeof(dn), "%04d%02d%02d.csv", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+      sd_day_dirs(dn);
+      sd_path(fn, sizeof(fn), dn);
+    }
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M", &t);
   } else {
-    snprintf(fn, sizeof(fn), "/sdcard/notime.csv");
+    snprintf(fn, sizeof(fn), SD_DATA "/notime.csv");
     snprintf(ts, sizeof(ts), "%lu", (unsigned long)(now / 1000000));
   }
   {  // per-minute internal-heap trend (reboot-on-AC-off investigation)
     unsigned fk, mk; heapInfo(fk, mk);
-    FILE *hf = fopen("/sdcard/heaplog.csv", "a");
+    FILE *hf = fopen(SD_DATA "/heaplog.csv", "a");
     if (hf) { fprintf(hf, "%s,%u,%u\n", ts, fk, mk); fclose(hf); }
   }
   bool isNew = (access(fn, F_OK) != 0);
@@ -6900,6 +6927,7 @@ static void uiMain(void *) {
     espp::M5StackTab5::SdCardConfig cfg;  // defaults: no format, 5 files
     g_sdOk = tab5.initialize_sdcard(cfg) && tab5.is_sd_card_available();
     ESP_LOGI(TAG, "SD card %s", g_sdOk ? "mounted" : "not detected");
+    if (g_sdOk) bluetti_sd_migrate();  // DATA / LOGS / SCREEN folders; old flat files moved in
   }
   // Why did we (re)boot? Logged to serial and to boot.txt so an unexpected
   // restart (e.g. while the external light is on) can be diagnosed afterwards.
@@ -6920,7 +6948,7 @@ static void uiMain(void *) {
   ESP_LOGW(TAG, "reset reason: %s (code %d)", rr, rrNum);
   if (g_sdOk) {  // diagnostic: can we actually write to the card?
     errno = 0;
-    FILE *tf = fopen("/sdcard/boot.txt", "a");
+    FILE *tf = fopen(SD_LOGS "/boot.txt", "a");
     if (tf) {
       struct tm bt;
       char bts[24] = "no clock";
@@ -6929,7 +6957,7 @@ static void uiMain(void *) {
       fprintf(tf, "boot %s reason=%s code=%d heap_free=%uK max=%uK ver=%s slot=%s%s%s\n", bts, rr, rrNum, fk, mk,
               bluetti_ota_version(), bluetti_ota_slot(), bluetti_ota_rolled_back() ? " UPDATE-ROLLED-BACK" : "", pmInfo);
       fclose(tf);
-      ESP_LOGI(TAG, "SD write test OK (/sdcard/boot.txt)");
+      ESP_LOGI(TAG, "SD write test OK (" SD_LOGS "/boot.txt)");
     } else {
       ESP_LOGW(TAG, "SD write test FAILED: fopen errno=%d (%s)", errno, strerror(errno));
     }

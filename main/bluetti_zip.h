@@ -2,6 +2,7 @@
 // the list of log files a tester would send. Used by the web page /logs.zip
 // and by sending the logs to Discord.
 #pragma once
+#include "bluetti_sdpath.h"
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -119,20 +120,22 @@ struct ZipW {
 // passwords) or screenshots (large).
 static inline std::vector<std::string> bluetti_log_files() {
   std::vector<std::string> files, days;
-  if (DIR *d = opendir("/sdcard")) {
+  for (const char *dir : {SD_LOGS, SD_DATA, SD_ROOT})
+  if (DIR *d = opendir(dir)) {
     while (struct dirent *e = readdir(d)) {
       const char *n = e->d_name;
       size_t L = strlen(n);
       bool txt = L >= 5 && strcasecmp(n + L - 4, ".txt") == 0;
       bool csv = L >= 5 && strcasecmp(n + L - 4, ".csv") == 0;
-      if (csv && L == 12 && isdigit((unsigned char)n[0])) days.push_back(n);  // YYYYMMDD.CSV
-      else if (txt && (strcasecmp(n, "boot.txt") == 0 || strcasecmp(n, "events.txt") == 0 ||
+      (void)csv;
+      if (txt && (strcasecmp(n, "boot.txt") == 0 || strcasecmp(n, "events.txt") == 0 ||
                        strncasecmp(n, "obdlog", 6) == 0 || strncasecmp(n, "regdump", 7) == 0 ||
                        strncasecmp(n, "flog", 4) == 0))
         files.push_back(n);
     }
     closedir(d);
   }
+  days = sd_day_files();  // DATA/YYYY/MM/YYYYMMDD.CSV
   std::sort(days.begin(), days.end(), [](const std::string &a, const std::string &b) { return strcasecmp(a.c_str(), b.c_str()) < 0; });
   for (size_t i = days.size() > 3 ? days.size() - 3 : 0; i < days.size(); i++) files.push_back(days[i]);
   return files;
@@ -189,7 +192,7 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
   if (!buf) { z.finish(); return; }
   for (const std::string &n : bluetti_log_files()) {
     char full[300];
-    snprintf(full, sizeof(full), "/sdcard/%s", n.c_str());
+    sd_path(full, sizeof(full), n.c_str());
     struct stat st;
     FILE *f = fopen(full, "rb");
     if (!f) continue;

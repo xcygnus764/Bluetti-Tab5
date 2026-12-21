@@ -7,6 +7,7 @@
 // the bluetti_crypto V2 handshake, then a poll task reads Modbus registers
 // (encrypted) and fills that slot's live snapshot.
 #include "bluetti_ble.h"
+#include "bluetti_sdpath.h"
 #include "build_flags.h"
 
 #include <cstring>
@@ -1363,7 +1364,7 @@ static void tlog_service(void) {
     s_tlog_req = -1;
     if (s_tlog_f) { fclose(s_tlog_f); s_tlog_f = nullptr; }
     char fn[40];
-    snprintf(fn, sizeof(fn), "/sdcard/TEMPLOG%d.CSV", r + 1);
+    snprintf(fn, sizeof(fn), SD_DATA "/TEMPLOG%d.CSV", r + 1);
     s_tlog_f = fopen(fn, "a");
     if (s_tlog_f) {
       if (ftell(s_tlog_f) == 0) {
@@ -2252,7 +2253,7 @@ static void dump_line(FILE *f, uint16_t addr, const Bytes &p) {
 static void do_dump(int idx) {
   Link &lk = L[idx];
   char fn[40];
-  snprintf(fn, sizeof(fn), "/sdcard/REGDUMP%d.TXT", idx + 1);
+  snprintf(fn, sizeof(fn), SD_LOGS "/REGDUMP%d.TXT", idx + 1);
   FILE *f = fopen(fn, "w");
   if (!f) {
     ESP_LOGW(T, "[dump] cannot create %s (no SD card?)", fn);
@@ -2359,7 +2360,7 @@ static void flog_service(void) {
   bool have = s_flog_q && uxQueueMessagesWaiting(s_flog_q) > 0;
   if (!hdr && !hb && !have) return;      // nothing to do this poll: don't touch the SD
   char fn[40];
-  snprintf(fn, sizeof(fn), "/sdcard/FLOG%d.TXT", slot + 1);  // 8.3 name (FATFS LFN off)
+  snprintf(fn, sizeof(fn), SD_LOGS "/FLOG%d.TXT", slot + 1);  // 8.3 name (FATFS LFN off)
   FILE *f = fopen(fn, hdr ? "w" : "a");
   if (!f) { s_flog_state = 2; s_flog_slot = -1; return; }
   if (hdr) {

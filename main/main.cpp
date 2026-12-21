@@ -62,6 +62,7 @@
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "driver/i2c_master.h"
 #include "lvgl.h"
 #include "m5stack-tab5.hpp"
 
@@ -78,7 +79,7 @@ static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sens
 // The camera light sensor is switched off for now: starting / stopping the
 // camera froze the unit (INT_WDT) and, while it ran, the SD card and updates
 // suffered. 1 turns it back on (SETUP > LIGHT SWITCH reappears).
-#define ALS_FEATURE 0
+#define ALS_FEATURE 1
 static int g_alsEnable = ALS_FEATURE;  // camera light sensor (off for one boot after a freeze)
 static int g_alsTh = 30;     // SETUP > LIGHT SWITCH: reading at or below = dark (0 = never dark; saved)
 // level 2 (light) uses the standard palette and turns it over in TC() below
@@ -2577,35 +2578,67 @@ extern "C" void bluetti_camera_hold(bool on) {
   // wait for the light-sensor task to stop the camera (it checks every 100 ms)
   for (int i = 0; i < 30 && s_camRunning; i++) vTaskDelay(pdMS_TO_TICKS(100));
 }
-// The camera holds about 100 KB of internal RAM while it runs, which the SD
-// card (DMA bounce buffers), the web page and TLS also need. So it is not left
-// running: every 5 s it is started, a few frames are averaged (~0.5 s), and it
-// is stopped again, which frees the memory in between.
-#define ALS_PERIOD_US 5000000LL
-static volatile uint32_t s_alsSum = 0, s_alsN = 0;
+// The camera is started once and left running (starting / stopping it again
+// and again froze the unit: INT_WDT). Right after the start the sensor's frame
+// length is stretched so it sends only ~2 frames a second instead of 30: the
+// image pipeline then hardly loads the PSRAM / CPU, and the SD card, the web
+// page and downloads keep their speed. It is stopped only while a firmware
+// download / log send holds it.
+#define SC202CS_ADDR 0x36
+static i2c_master_dev_handle_t s_camDev = nullptr;
+static bool camWrite(uint16_t reg, uint8_t v) {
+  if (!s_camDev) {
+    i2c_device_config_t dc = {};
+    dc.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    dc.device_address = SC202CS_ADDR;
+    dc.scl_speed_hz = 400000;  // the sensor's SCCB speed
+    if (i2c_master_bus_add_device(espp::M5StackTab5::get().internal_i2c().native_bus_handle(), &dc, &s_camDev) != ESP_OK) {
+      s_camDev = nullptr;
+      return false;
+    }
+  }
+  uint8_t b[3] = {(uint8_t)(reg >> 8), (uint8_t)reg, v};
+  return i2c_master_transmit(s_camDev, b, 3, 100) == ESP_OK;
+}
+static void camSlow() {
+  // VTS (frame length in lines): 30 fps uses ~1250; 0x4B00 = 19200 lines ~2 fps.
+  // The exposure (in lines) stays as it is, so the readings do not change.
+  bool ok = camWrite(0x320e, 0x4B) && camWrite(0x320f, 0x00);
+  ESP_LOGI(TAG, "camera frame rate lowered: %s", ok ? "ok" : "failed");
+}
 static void alsTask(void *) {
-  int64_t failAt = 0, holdEnd = 0, last = 0;
+  bool running = false;
+  int64_t failAt = 0, resumeAt = 0;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(200));
     auto &tab5 = espp::M5StackTab5::get();
-    int64_t now = esp_timer_get_time();
     bool busy = s_camHolds > 0 || bluetti_ota_state() == OTA_UPDATING || bluetti_subfw_busy() ||
                 bluetti_logsend_state(nullptr, 0) == 1;
-    if (busy) { holdEnd = now + 3000000LL; continue; }  // 3 s grace after a hold (back-to-back downloads)
-    if (!g_alsEnable || now < holdEnd) continue;
-    if (failAt && now - failAt < 30000000LL) continue;  // retry a failed start after 30 s
-    if (last && now - last < ALS_PERIOD_US) continue;
-    last = now;
+    if (!g_alsEnable || busy) {
+      if (running) {
+        tab5.stop_camera();
+        running = false;
+        s_camRunning = false;
+        s_alsInflight = 0;
+        ui_event(-1, "light sensor: paused (busy)", "");
+      }
+      resumeAt = 0;
+      continue;
+    }
+    if (running) continue;
+    int64_t now = esp_timer_get_time();
+    if (failAt && now - failAt < 60000000LL) continue;  // retry a failed start after a minute
+    if (resumeAt == 0) { resumeAt = now + 5000000LL; continue; }  // 5 s after boot / a hold
+    if (now < resumeAt) continue;
+    resumeAt = 0;
     s_alsFrames = 0;
-    s_alsSum = 0;
-    s_alsN = 0;
     s_alsInflight = ALS_INFLIGHT;
-    s_camRunning = true;  // from here a hold waits for the stop
+    s_camRunning = true;
     if (s_camHolds > 0) { s_camRunning = false; s_alsInflight = 0; continue; }
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
     tab5.set_camera_controls(cc);
-    bool ok = tab5.initialize_camera(
+    running = tab5.initialize_camera(
         [](const uint8_t *d, int w, int h, size_t) {
           if (s_alsFrames++ < 3) return;  // the first frames are still settling
           const uint16_t *px = (const uint16_t *)d;
@@ -2617,26 +2650,25 @@ static void alsTask(void *) {
               sum += (r * 77 + g * 150 + b * 29) >> 8;
               k++;
             }
-          if (k) { s_alsSum += sum / k; s_alsN++; }
+          if (!k) return;
+          int v = (int)(sum / k);
+          g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma * 2 + v) / 3;  // a little smoothing
         },
         {.name = "als_cam", .stack_size_bytes = 6 * 1024, .priority = 3, .core_id = 0});
-    if (ok) {
-      for (int i = 0; i < 20 && s_alsN < 3 && s_camHolds == 0; i++) vTaskDelay(pdMS_TO_TICKS(50));
-    }
-    tab5.stop_camera();
-    s_alsInflight = 0;
-    s_camRunning = false;
-    if (!ok) {
+    if (!running) {
       g_alsErr = 1;
       failAt = esp_timer_get_time();
+      tab5.stop_camera();
+      s_alsInflight = 0;
+      s_camRunning = false;
       ui_event(-1, "light sensor: camera start failed", "");
       continue;
     }
-    if (s_alsN) {
-      int v = (int)(s_alsSum / s_alsN);
-      g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma + v * 2) / 3;  // a little smoothing
-      g_alsErr = 0;
-    }
+    vTaskDelay(pdMS_TO_TICKS(300));  // the sensor is streaming: now slow it down
+    camSlow();
+    g_alsErr = 0;
+    failAt = 0;
+    ui_event(-1, "light sensor: camera running (2 fps)", "");
   }
 }
 // Apply a reading (UI task). Dark (reading 30 or less): the night level and the

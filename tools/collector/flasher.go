@@ -399,22 +399,52 @@ func flashRun(port, target, pw string) {
 		for attempt := 1; attempt <= 2 && !ok; attempt++ {
 			flashSet(func(s *flashState) { s.Step = "書き込み中: " + pt.name })
 			eraseT := time.Duration(10+len(pt.data)*40/(1<<20)) * time.Second
-			if _, _, err := r.command(0x10, le(uint32(eraseBlocks*blk), uint32(nblk), blk, pt.off, 0), 0, eraseT); err != nil {
-				fail(err)
-				return
-			}
-			for i := 0; i < nblk; i++ {
-				chunk := z[i*blk:]
-				if len(chunk) > blk {
-					chunk = chunk[:blk]
-				}
-				pl := append(le(uint32(len(chunk)), uint32(i), 0, 0), chunk...)
-				if _, _, err := r.command(0x11, pl, checksum(chunk), 15*time.Second); err != nil {
-					fail(fmt.Errorf("%s の %d / %d 番目: %v", pt.name, i+1, nblk, err))
+			if wantChip == 9 {
+				// CoreS3: plain (not compressed) writing, exactly as the Tab5
+				// does when it updates the sub unit - that way is proven
+				nb := (len(pt.data) + blk - 1) / blk
+				if _, _, err := r.command(0x02, le(uint32(len(pt.data)), uint32(nb), blk, pt.off, 0), 0, eraseT+15*time.Second); err != nil {
+					fail(err)
 					return
 				}
-				approx := doneBytes + len(pt.data)*(i+1)/nblk
-				flashSet(func(s *flashState) { s.Pct = approx * 100 / total })
+				for i := 0; i < nb; i++ {
+					chunk := make([]byte, blk)
+					for k := range chunk {
+						chunk[k] = 0xFF
+					}
+					copy(chunk, pt.data[i*blk:])
+					pl := append(le(blk, uint32(i), 0, 0), chunk...)
+					var err error
+					for t := 0; t < 3; t++ {
+						if _, _, err = r.command(0x03, pl, checksum(chunk), 5*time.Second); err == nil {
+							break
+						}
+					}
+					if err != nil {
+						fail(fmt.Errorf("%s の %d / %d 番目: %v", pt.name, i+1, nb, err))
+						return
+					}
+					approx := doneBytes + len(pt.data)*(i+1)/nb
+					flashSet(func(s *flashState) { s.Pct = approx * 100 / total })
+				}
+			} else {
+				if _, _, err := r.command(0x10, le(uint32(eraseBlocks*blk), uint32(nblk), blk, pt.off, 0), 0, eraseT); err != nil {
+					fail(err)
+					return
+				}
+				for i := 0; i < nblk; i++ {
+					chunk := z[i*blk:]
+					if len(chunk) > blk {
+						chunk = chunk[:blk]
+					}
+					pl := append(le(uint32(len(chunk)), uint32(i), 0, 0), chunk...)
+					if _, _, err := r.command(0x11, pl, checksum(chunk), 15*time.Second); err != nil {
+						fail(fmt.Errorf("%s の %d / %d 番目: %v", pt.name, i+1, nblk, err))
+						return
+					}
+					approx := doneBytes + len(pt.data)*(i+1)/nblk
+					flashSet(func(s *flashState) { s.Pct = approx * 100 / total })
+				}
 			}
 			// check what was written
 			flashSet(func(s *flashState) { s.Step = "確認中: " + pt.name })
@@ -439,7 +469,9 @@ func flashRun(port, target, pw string) {
 		}
 		doneBytes += len(pt.data)
 	}
-	r.command(0x12, le(1), 0, 2*time.Second) // FLASH_DEFL_END, stay in the loader; then reset
+	if wantChip != 9 {
+		r.command(0x12, le(1), 0, 2*time.Second) // FLASH_DEFL_END, stay in the loader; then reset
+	}
 	if wantChip == 9 {
 		// the USB reset left "boot into the loader" set: clear it, or the
 		// CoreS3 comes straight back to the loader instead of starting

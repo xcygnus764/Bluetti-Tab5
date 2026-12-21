@@ -78,11 +78,15 @@ using bluetti::Bytes;
 #define C_GREEN 0x3EF0A8
 #define C_AMBER 0xF5B53A
 #define C_GRAY 0x2B3B47
-#define C_GRAYTX 0x4A6675
-#define C_DIM 0x5B7A8C
-#define C_LABEL 0x3B5A6B
-#define C_LIGHT 0xD6F3F0
-#define C_SKY 0x9FD4DF
+// The text greys have a brighter set for bright rooms / daylight
+// (SETUP > TEXT CONTRAST). Screens are rebuilt each time they are shown, so a
+// change shows on the next screen.
+static int g_hiCon = 0;
+#define C_GRAYTX (g_hiCon ? 0x8FAAB8 : 0x4A6675)
+#define C_DIM (g_hiCon ? 0xA9C5D3 : 0x5B7A8C)
+#define C_LABEL (g_hiCon ? 0x86A6B6 : 0x3B5A6B)
+#define C_LIGHT (g_hiCon ? 0xF4FFFE : 0xD6F3F0)
+#define C_SKY (g_hiCon ? 0xC6EEF4 : 0x9FD4DF)
 
 // ---- mock unit state (replaced by live BLE data later) ----
 struct Unit {
@@ -2422,6 +2426,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "dmnd", g_dimEnd);
   nvs_set_i32(h, "qcen", g_qcEnable);
   nvs_set_i32(h, "lang", g_lang);
+  nvs_set_i32(h, "hicon", g_hiCon);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -2438,6 +2443,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
+  if (nvs_get_i32(h, "hicon", &v) == ESP_OK) g_hiCon = v ? 1 : 0;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
@@ -3560,6 +3566,11 @@ static void showSettings() {
   if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
   else snprintf(sub, sizeof(sub), "off");
   setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
+  setRow(list, y, "TEXT CONTRAST", g_hiCon ? "bright  -  tap: normal" : "normal  -  tap: bright", C_LIGHT, false, [](lv_event_t *) {
+    g_hiCon = !g_hiCon;
+    ui_settings_save();
+    showSettings();
+  });
   setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
          C_LIGHT, false, onLangToggle);
 

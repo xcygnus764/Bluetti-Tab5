@@ -13,6 +13,7 @@
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "esp_crt_bundle.h"
+#include "esp_wifi.h"
 #include "nvs.h"
 
 #include "bluetti_wifi.h"
@@ -207,9 +208,18 @@ static void apply_task(void *) {
   http.crt_bundle_attach = esp_crt_bundle_attach;
   http.timeout_ms = 20000;
   http.keep_alive_enable = true;
+  // Big reads: the default 512-byte buffer meant ~10,000 small read / flash-
+  // write rounds for a 4.9 MB image. 32 KB (over the 16 KB internal-RAM malloc
+  // threshold, so it lands in PSRAM) cuts the round trips a lot.
+  http.buffer_size = 32768;
+  http.buffer_size_tx = 2048;
 
   esp_https_ota_config_t ota = {};
   ota.http_config = &http;
+  ota.bulk_flash_erase = true;  // erase the slot once up front, not sector by sector while downloading
+
+  // Wi-Fi power save (min modem) slows a long download down; full power while updating.
+  esp_wifi_set_ps(WIFI_PS_NONE);
 
   // Network trouble (begin / download) is retried from the start; a single
   // dropped packet used to end the update. A verify failure is not retried.
@@ -261,6 +271,7 @@ static void apply_task(void *) {
   }
   s_state = OTA_ERROR;
   s_busy = false;
+  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // back to the normal power save
   bluetti_camera_hold(false);
   vTaskDelete(nullptr);
 }

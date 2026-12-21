@@ -28,6 +28,8 @@ import (
 	"time"
 )
 
+const appVersion = "2026-12-21b"
+
 //go:embed page.html
 var page []byte
 
@@ -333,11 +335,23 @@ func jsonOut(w http.ResponseWriter, v any) {
 
 func main() {
 	loadCfg()
-	// one copy only: a second start just opens the page of the first
+	// one copy only: a newer start asks the running copy to quit and takes over
+	// (so a downloaded new version is the one that runs)
 	ln, err := net.Listen("tcp", "127.0.0.1:47321")
 	if err != nil {
-		openBrowser("http://127.0.0.1:47321/")
-		return
+		req, _ := http.NewRequest("POST", "http://127.0.0.1:47321/quit", nil)
+		req.Header.Set("X-DP", "1")
+		if r, e := (&http.Client{Timeout: 3 * time.Second}).Do(req); e == nil {
+			r.Body.Close()
+		}
+		for i := 0; i < 30 && err != nil; i++ {
+			time.Sleep(200 * time.Millisecond)
+			ln, err = net.Listen("tcp", "127.0.0.1:47321")
+		}
+		if err != nil {
+			openBrowser("http://127.0.0.1:47321/")
+			return
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +366,7 @@ func main() {
 			lr = lastRun.Format("2006-01-02 15:04:05")
 		}
 		jsonOut(w, map[string]any{"cfg": cfg, "log": logLines, "lastRun": lr, "lastOK": lastOK, "busy": busy,
-			"units": units, "tab5": tab5Ver, "flash": fl})
+			"units": units, "tab5": tab5Ver, "flash": fl, "app": appVersion})
 	})
 	mux.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

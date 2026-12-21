@@ -19,7 +19,7 @@ td.l,th.l{text-align:left}
 .ok{color:#5fd38a}.ng{color:#f5b53a}
 small{color:#6f8794}
 </style></head><body>
-<h1>Display Plus Collector</h1>
+<h1>Display Plus Collector <small id="appv"></small></h1>
 
 <div class="card">
   <div class="row">Tab5：<span id="tab5">-</span>　最後の収集：<span id="last">-</span></div>
@@ -82,7 +82,7 @@ function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;
 function refresh(){
   fetch('/state').then(r=>r.json()).then(s=>{
     if(!edited){document.getElementById('host').value=s.cfg.host;document.getElementById('folder').value=s.cfg.folder;document.getElementById('iv').value=s.cfg.interval;}
-    document.getElementById('tab5').textContent=s.tab5||'-';
+    document.getElementById('tab5').textContent=s.tab5||'-';document.getElementById('appv').textContent=s.app||'';
     document.getElementById('last').innerHTML=s.busy?'収集中…':(s.lastRun?esc(s.lastRun)+(s.lastOK?' <span class=ok>成功</span>':' <span class=ng>失敗</span>'):'-');
     document.getElementById('units').textContent=(s.units||[]).map(u=>u.n+'号機 '+(u.name||u.model)+(u.connected?'（接続中）':'')).join('　');
     const f=s.flash||{};const fe=document.getElementById('fst');

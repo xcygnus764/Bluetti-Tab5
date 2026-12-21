@@ -71,6 +71,7 @@ Display Plus は **M5Stack Tab5**（型番 **M5STACK-C145**）で動きます。
 | AORA200 V2（Elite 200 V2） | ○ | Elite 200 V2 で確認（同じ機種） |
 | AORA300（Elite 300） | ○ |  |
 | **AC シリーズ** | | |
+| AC2A | ○ |  |
 | AC50B | ○ |  |
 | AC60 | ○ | 拡張B80対応（台数で容量） |
 | AC60P | ○ | 拡張B80P対応（台数で容量） |

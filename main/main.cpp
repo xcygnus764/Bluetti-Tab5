@@ -67,26 +67,28 @@ static const char *TAG = "bluetti_tab5";
 using bluetti::Bytes;
 
 // ---- colors ----
+// Text contrast (SETUP > TEXT CONTRAST): 0 standard (cyber), 2 middle
+// (the same look, a little brighter), 1 bright (for daylight; 1 is kept from
+// the first two-step version so a saved "bright" stays bright). Screens are
+// rebuilt each time they are shown, so a change shows on the next screen.
+static int g_hiCon = 0;
+#define HC3(a, b, c) (g_hiCon == 1 ? (c) : g_hiCon == 2 ? (b) : (a))  // normal, middle, bright
 #define C_BG 0x0A0E16
 #define C_STATUS 0x17304A
 #define C_SIDE 0x0D1824
 #define C_TILE 0x0C1620
-#define C_TILE_BD 0x1D3A4A
+#define C_TILE_BD (g_hiCon ? 0x2A5266 : 0x1D3A4A)
 #define C_PANEL 0x09131C
-#define C_PANEL_BD 0x24505F
+#define C_PANEL_BD (g_hiCon ? 0x33707F : 0x24505F)
 #define C_CYAN 0x2FE6D6
 #define C_GREEN 0x3EF0A8
 #define C_AMBER 0xF5B53A
 #define C_GRAY 0x2B3B47
-// The text greys have a brighter set for bright rooms / daylight
-// (SETUP > TEXT CONTRAST). Screens are rebuilt each time they are shown, so a
-// change shows on the next screen.
-static int g_hiCon = 0;
-#define C_GRAYTX (g_hiCon ? 0x8FAAB8 : 0x4A6675)
-#define C_DIM (g_hiCon ? 0xA9C5D3 : 0x5B7A8C)
-#define C_LABEL (g_hiCon ? 0x86A6B6 : 0x3B5A6B)
-#define C_LIGHT (g_hiCon ? 0xF4FFFE : 0xD6F3F0)
-#define C_SKY (g_hiCon ? 0xC6EEF4 : 0x9FD4DF)
+#define C_GRAYTX HC3(0x4A6675, 0x6C8896, 0x8FAAB8)
+#define C_DIM HC3(0x5B7A8C, 0x82A0B0, 0xA9C5D3)
+#define C_LABEL HC3(0x3B5A6B, 0x608090, 0x86A6B6)
+#define C_LIGHT HC3(0xD6F3F0, 0xE6FAF8, 0xF4FFFE)
+#define C_SKY HC3(0x9FD4DF, 0xB3E1EA, 0xC6EEF4)
 
 // ---- mock unit state (replaced by live BLE data later) ----
 struct Unit {
@@ -2443,7 +2445,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
-  if (nvs_get_i32(h, "hicon", &v) == ESP_OK) g_hiCon = v ? 1 : 0;
+  if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = v;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
@@ -3566,8 +3568,10 @@ static void showSettings() {
   if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
   else snprintf(sub, sizeof(sub), "off");
   setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
-  setRow(list, y, "TEXT CONTRAST", g_hiCon ? "bright  -  tap: normal" : "normal  -  tap: bright", C_LIGHT, false, [](lv_event_t *) {
-    g_hiCon = !g_hiCon;
+  setRow(list, y, "TEXT CONTRAST",
+         g_hiCon == 1 ? "bright  -  tap: normal" : g_hiCon == 2 ? "middle  -  tap: bright" : "normal  -  tap: middle", C_LIGHT,
+         false, [](lv_event_t *) {
+    g_hiCon = g_hiCon == 0 ? 2 : g_hiCon == 2 ? 1 : 0;  // normal -> middle -> bright
     ui_settings_save();
     showSettings();
   });

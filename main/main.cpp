@@ -5615,6 +5615,64 @@ static int g_sdTail = 0;           // viewer: 0 the start of the file, 1 its end
 static int g_sdScrollY = 0;
 static char g_sdMsg[64] = "";
 static void showSdFile();
+// ---- a BMP from the SD card (screenshots), full screen; tap to close ----
+// 24-bit (BI_RGB) and 16-bit RGB565 (BI_BITFIELDS, older screenshots), up to
+// 1280x720. The picture is read into PSRAM and freed when it is closed.
+static lv_obj_t *g_bmpView = nullptr;
+static lv_image_dsc_t g_bmpDsc;
+static uint8_t *g_bmpPx = nullptr;
+static void bmpClose(lv_event_t *) {
+  if (g_bmpView) { lv_obj_delete(g_bmpView); g_bmpView = nullptr; }
+  if (g_bmpPx) {
+    lv_image_cache_drop(&g_bmpDsc);  // the next picture reuses this descriptor
+    heap_caps_free(g_bmpPx);
+    g_bmpPx = nullptr;
+  }
+}
+static bool showBmp(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  uint8_t h[54];
+  bool ok = fread(h, 1, 54, f) == 54 && h[0] == 'B' && h[1] == 'M';
+  auto rd16 = [&](int o) { return (uint32_t)h[o] | (uint32_t)h[o + 1] << 8; };
+  auto rd32 = [&](int o) { return rd16(o) | rd16(o + 2) << 16; };
+  uint32_t off = ok ? rd32(10) : 0, comp = ok ? rd32(30) : 0, bpp = ok ? rd16(28) : 0;
+  int32_t w = ok ? (int32_t)rd32(18) : 0, hh = ok ? (int32_t)rd32(22) : 0;
+  bool up = hh > 0;  // positive height: rows stored bottom-up
+  if (hh < 0) hh = -hh;
+  ok = ok && w > 0 && hh > 0 && w <= 1280 && hh <= 720 &&
+       ((bpp == 24 && comp == 0) || (bpp == 16 && (comp == 3 || comp == 0)));
+  if (!ok) { fclose(f); return false; }
+  bmpClose(nullptr);
+  uint32_t srow = ((uint32_t)w * (bpp / 8) + 3) & ~3u;  // rows padded to 4 bytes
+  g_bmpPx = (uint8_t *)heap_caps_malloc((size_t)w * hh * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint8_t *line = (uint8_t *)heap_caps_malloc(srow, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!g_bmpPx || !line) { if (line) heap_caps_free(line); bmpClose(nullptr); fclose(f); return false; }
+  fseek(f, off, SEEK_SET);
+  for (int32_t y = 0; y < hh && ok; y++) {
+    ok = fread(line, 1, srow, f) == srow;
+    uint16_t *dst = (uint16_t *)(g_bmpPx + (size_t)(up ? hh - 1 - y : y) * w * 2);
+    for (int32_t x = 0; ok && x < w; x++) {
+      if (bpp == 16) dst[x] = (uint16_t)(line[x * 2] | line[x * 2 + 1] << 8);  // already RGB565
+      else {
+        uint8_t b = line[x * 3], g = line[x * 3 + 1], r = line[x * 3 + 2];
+        dst[x] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+      }
+    }
+  }
+  heap_caps_free(line);
+  fclose(f);
+  if (!ok) { bmpClose(nullptr); return false; }
+  memset(&g_bmpDsc, 0, sizeof(g_bmpDsc));
+  g_bmpDsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  g_bmpDsc.header.w = w;
+  g_bmpDsc.header.h = hh;
+  g_bmpDsc.header.stride = w * 2;
+  g_bmpDsc.data = g_bmpPx;
+  g_bmpDsc.data_size = (uint32_t)w * hh * 2;
+  g_bmpView = overlayCard(&g_bmpDsc, bmpClose);
+  return true;
+}
 struct SdEnt { char name[64]; bool dir; long size; time_t mt; };
 static void sdSize(char *b, size_t n, long v) {
   if (v >= 1024L * 1024L) snprintf(b, n, "%.1f MB", v / 1048576.0);
@@ -5643,6 +5701,8 @@ static void onSdEntry(lv_event_t *e) {
   }
   snprintf(g_sdName, sizeof(g_sdName), "%s", nm);
   g_sdTail = 0;
+  size_t L = strlen(nm);
+  if (L > 4 && strcasecmp(nm + L - 4, ".bmp") == 0 && showBmp(full)) return;  // a picture: shown full screen
   showSdFile();
 }
 // delete a folder with everything in it; returns the number of files removed (-1: failed)

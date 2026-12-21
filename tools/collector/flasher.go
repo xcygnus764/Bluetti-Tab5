@@ -387,38 +387,50 @@ func flashRun(port, target, pw string) {
 		z := zb.Bytes()
 		nblk := (len(z) + blk - 1) / blk
 		eraseBlocks := (len(pt.data) + blk - 1) / blk
-		flashSet(func(s *flashState) { s.Step = "書き込み中: " + pt.name })
-		eraseT := time.Duration(10+len(pt.data)*40/(1<<20)) * time.Second
-		if _, _, err := r.command(0x10, le(uint32(eraseBlocks*blk), uint32(nblk), blk, pt.off, 0), 0, eraseT); err != nil {
-			fail(err)
-			return
-		}
-		for i := 0; i < nblk; i++ {
-			chunk := z[i*blk:]
-			if len(chunk) > blk {
-				chunk = chunk[:blk]
-			}
-			pl := append(le(uint32(len(chunk)), uint32(i), 0, 0), chunk...)
-			if _, _, err := r.command(0x11, pl, checksum(chunk), 15*time.Second); err != nil {
+		want := md5.Sum(pt.data)
+		ok := false
+		for attempt := 1; attempt <= 2 && !ok; attempt++ {
+			flashSet(func(s *flashState) { s.Step = "書き込み中: " + pt.name })
+			eraseT := time.Duration(10+len(pt.data)*40/(1<<20)) * time.Second
+			if _, _, err := r.command(0x10, le(uint32(eraseBlocks*blk), uint32(nblk), blk, pt.off, 0), 0, eraseT); err != nil {
 				fail(err)
 				return
 			}
-			approx := doneBytes + len(pt.data)*(i+1)/nblk
-			flashSet(func(s *flashState) { s.Pct = approx * 100 / total })
+			for i := 0; i < nblk; i++ {
+				chunk := z[i*blk:]
+				if len(chunk) > blk {
+					chunk = chunk[:blk]
+				}
+				pl := append(le(uint32(len(chunk)), uint32(i), 0, 0), chunk...)
+				if _, _, err := r.command(0x11, pl, checksum(chunk), 15*time.Second); err != nil {
+					fail(fmt.Errorf("%s の %d / %d 番目: %v", pt.name, i+1, nblk, err))
+					return
+				}
+				approx := doneBytes + len(pt.data)*(i+1)/nblk
+				flashSet(func(s *flashState) { s.Pct = approx * 100 / total })
+			}
+			// check what was written
+			flashSet(func(s *flashState) { s.Step = "確認中: " + pt.name })
+			_, d, err := r.command(0x13, le(pt.off, uint32(len(pt.data)), 0, 0), 0, time.Duration(15+len(pt.data)*20/(1<<20))*time.Second)
+			if err != nil {
+				logf("%s の確認: %v", pt.name, err)
+				continue
+			}
+			got := strings.ToLower(string(d))
+			if len(d) == 16 {
+				got = hex.EncodeToString(d)
+			}
+			ok = got == hex.EncodeToString(want[:])
+			if !ok {
+				logf("%s の確認（%d 回目）: 書いた中身 %s / 期待 %s（%d バイト、圧縮 %d ブロック）", pt.name, attempt, got,
+					hex.EncodeToString(want[:]), len(pt.data), nblk)
+			}
 		}
-		doneBytes += len(pt.data)
-		// check what was written
-		flashSet(func(s *flashState) { s.Step = "確認中: " + pt.name })
-		_, d, err := r.command(0x13, le(pt.off, uint32(len(pt.data)), 0, 0), 0, time.Duration(5+len(pt.data)*8/(1<<20))*time.Second)
-		want := md5.Sum(pt.data)
-		got := strings.ToLower(string(d))
-		if len(d) == 16 {
-			got = hex.EncodeToString(d)
-		}
-		if err != nil || got != hex.EncodeToString(want[:]) {
-			fail(fmt.Errorf("%s の確認で一致しませんでした。もう一度書き込んでください", pt.name))
+		if !ok {
+			fail(fmt.Errorf("%s の確認で一致しませんでした（2回試しました）。下の「動作の記録」を開発者に送ってください", pt.name))
 			return
 		}
+		doneBytes += len(pt.data)
 	}
 	r.command(0x12, le(1), 0, 2*time.Second) // FLASH_DEFL_END, stay in the loader; then reset
 	r.hardReset()

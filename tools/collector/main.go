@@ -309,7 +309,8 @@ func guard(h http.Handler) http.Handler {
 			http.Error(w, "forbidden", 403)
 			return
 		}
-		if r.URL.Path != "/" && r.URL.Path != "/state" && r.URL.Path != "/summary" && r.Header.Get("X-DP") != "1" {
+		if r.URL.Path != "/" && r.URL.Path != "/state" && r.URL.Path != "/summary" && r.URL.Path != "/ports" &&
+			r.Header.Get("X-DP") != "1" {
 			http.Error(w, "forbidden", 403)
 			return
 		}

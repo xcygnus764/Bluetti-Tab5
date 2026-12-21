@@ -125,7 +125,13 @@ static uint32_t lightOf(uint32_t c) {
   }
   return ((uint32_t)(R * 255 + 0.5f) << 16) | ((uint32_t)(G * 255 + 0.5f) << 8) | (uint32_t)(B * 255 + 0.5f);
 }
-static inline lv_color_t TC(uint32_t c) { return lv_color_hex(g_hiCon == 2 ? lightOf(c) : c); }
+// RAW(x): a colour used as written, not turned over (for colours picked for
+// the light look itself)
+#define RAW(x) (0x1000000u | (uint32_t)(x))
+static inline lv_color_t TC(uint32_t c) {
+  if (c & 0x1000000u) return lv_color_hex(c & 0xFFFFFF);
+  return lv_color_hex(g_hiCon == 2 ? lightOf(c) : c);
+}
 
 // ---- mock unit state (replaced by live BLE data later) ----
 struct Unit {
@@ -1398,15 +1404,18 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   const char *navs[] = {"STATS", "SETUP", "LIGHT", "DEVICE"};
   for (int i = 0; i < 4; i++) {
     bool on = navActive && (i == 0);  // highlight handled by caller via showScreen
-    lv_obj_t *nv = panel(side, 16, 164 + i * 124, 178, 104, 0x091320, 0x2B4150);
+    // light look: the tabs stay blue, a bright blue with white letters
+    bool lt = g_hiCon == 2;
+    lv_obj_t *nv = panel(side, 16, 164 + i * 124, 178, 104, lt ? RAW(0x5E8FE8) : 0x091320, lt ? RAW(0x3F6FCB) : 0x2B4150);
     bool fwBadge = (i == 1 && g_fwNew);  // new firmware published -> flag SETUP (leads to FIRMWARE)
-    lv_obj_t *nl = lbl(nv, navs[i], fwBadge ? 0xF5B53A : 0x7FA0B2, &lv_font_montserrat_28, 0, 0);
+    lv_obj_t *nl = lbl(nv, navs[i], fwBadge ? (lt ? RAW(0xFFE08A) : 0xF5B53A) : (lt ? RAW(0xFFFFFF) : 0x7FA0B2),
+                       &lv_font_montserrat_28, 0, 0);
     lv_obj_center(nl);
     if (fwBadge) {  // amber dot + hint so it reads across the room
-      lv_obj_t *d = panel(nv, 150, 10, 16, 16, 0xF5B53A, 0xF5B53A);
+      lv_obj_t *d = panel(nv, 150, 10, 16, 16, lt ? RAW(0xFFE08A) : 0xF5B53A, lt ? RAW(0xFFE08A) : 0xF5B53A);
       lv_obj_set_style_radius(d, 8, 0);
       lv_obj_set_style_border_width(d, 0, 0);
-      lv_obj_t *h = lbl(nv, "NEW FW", 0xF5B53A, &lv_font_montserrat_14, 0, 0);
+      lv_obj_t *h = lbl(nv, "NEW FW", lt ? RAW(0xFFE08A) : 0xF5B53A, &lv_font_montserrat_14, 0, 0);
       lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
     if (i == 3) {  // DEVICE: tap = DEVICE, hold = PRIUS (so the tap waits for the finger to lift)

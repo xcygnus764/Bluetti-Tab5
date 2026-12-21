@@ -2061,6 +2061,12 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   if (!m.empty()) snprintf(lk.live.model, sizeof(lk.live.model), "%s", m.c_str());
   lk.live.packV = bluetti::u16(a, 100, 100);
   lk.live.packI = (int16_t)bluetti::u16(a, 100, 101);
+  // The AC2A reports R101 in 0.01 A, not 0.1 A (masapp, SCR008: 3.7 A / 98 W
+  // shown with a < 1 W camera on DC, idle; one tenth fits). Round to 0.1 A.
+  if (strncmp(lk.live.model, "AC2A", 4) == 0) {
+    int c = lk.live.packI;
+    lk.live.packI = c >= 0 ? (c + 5) / 10 : -((-c + 5) / 10);
+  }
   lk.live.packCount = 0;  // AORA/plaintext units report a single aggregated pack here
   lk.live.packSoc = -1;
   lk.live.packName[0] = 0;

@@ -351,7 +351,7 @@ func main() {
 			lr = lastRun.Format("2006-01-02 15:04:05")
 		}
 		jsonOut(w, map[string]any{"cfg": cfg, "log": logLines, "lastRun": lr, "lastOK": lastOK, "busy": busy,
-			"units": units, "tab5": tab5Ver})
+			"units": units, "tab5": tab5Ver, "flash": fl})
 	})
 	mux.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -395,6 +395,30 @@ func main() {
 		if runtime.GOOS == "windows" {
 			_ = exec.Command("explorer", dir).Start()
 		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
+		ps := listPorts()
+		if ps == nil {
+			ps = []portInfo{}
+		}
+		jsonOut(w, ps)
+	})
+	mux.HandleFunc("/flash", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Port, Target, Pw string }
+		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Port == "" || (q.Target != "tab5" && q.Target != "cores3") {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		mu.Lock()
+		if fl.Busy {
+			mu.Unlock()
+			http.Error(w, "busy", 409)
+			return
+		}
+		fl = flashState{Busy: true, Step: "準備中"}
+		mu.Unlock()
+		go flashRun(q.Port, q.Target, q.Pw)
 		jsonOut(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("/quit", func(w http.ResponseWriter, r *http.Request) {

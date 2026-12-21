@@ -32,6 +32,17 @@ small{color:#6f8794}
 </div>
 
 <div class="card">
+  <h2 style="margin-top:0">ファームを書き込む（USB）</h2>
+  <div class="row"><label>書き込む先</label><select id="tgt" onchange="tg()">
+    <option value="tab5">Tab5（Display Plus）</option><option value="cores3">CoreS3 子機</option></select></div>
+  <div class="row"><label>COM ポート</label><select id="port"></select> <button onclick="ports()">一覧を更新</button></div>
+  <div class="row" id="pwrow"><label>合言葉</label><input type="password" id="pw" autocomplete="off" style="width:200px"> <small>空欄＝公開版（リリース）、合言葉あり＝検証版（ベータ）</small></div>
+  <div class="row"><button id="fbtn" onclick="flash()">書き込む</button></div>
+  <div class="row" id="fst"></div>
+  <small>設定は消えません。書き込み中は USB を抜かないでください。Tab5 で動いているほかのアプリ（シリアルモニタなど）は閉じてください。</small>
+</div>
+
+<div class="card">
   <h2 style="margin-top:0">設定</h2>
   <div class="row"><label>Tab5 のアドレス</label><input type="text" id="host"> <small>bluetti.local か IP（例 192.168.1.23）</small></div>
   <div class="row"><label>保存先フォルダ</label><input type="text" id="folder"></div>
@@ -58,6 +69,15 @@ function save(){
   const c={host:document.getElementById('host').value,folder:document.getElementById('folder').value,interval:+document.getElementById('iv').value};
   fetch('/config',{method:'POST',headers:{'X-DP':'1'},body:JSON.stringify(c)}).then(r=>{if(!r.ok)alert('設定が正しくありません');edited=false;refresh();});
 }
+function tg(){document.getElementById('pwrow').style.display=document.getElementById('tgt').value=='tab5'?'':'none';}
+function ports(){fetch('/ports').then(r=>r.json()).then(a=>{const s=document.getElementById('port');const cur=s.value;
+  s.innerHTML=a.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}${p.usb?'（USB）':''}</option>`).join('')||'<option value="">見つかりません</option>';
+  if(cur)s.value=cur; else {const u=a.find(p=>p.usb); if(u)s.value=u.name;}});}
+function flash(){const port=document.getElementById('port').value;if(!port){alert('COM ポートを選んでください');return;}
+  const t=document.getElementById('tgt').value,pw=t=='tab5'?document.getElementById('pw').value:'';
+  const what=t=='tab5'?(pw?'Tab5 に検証版（ベータ）':'Tab5 に公開版（リリース）'):'CoreS3 子機に最新版';
+  if(!confirm(port+' の '+what+'を書き込みます。よろしいですか？'))return;
+  fetch('/flash',{method:'POST',headers:{'X-DP':'1'},body:JSON.stringify({port:port,target:t,pw:pw})}).then(r=>{if(!r.ok)alert('書き込みを始められません（書き込み中かもしれません）');setTimeout(refresh,300);});}
 function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 function refresh(){
   fetch('/state').then(r=>r.json()).then(s=>{
@@ -65,6 +85,9 @@ function refresh(){
     document.getElementById('tab5').textContent=s.tab5||'-';
     document.getElementById('last').innerHTML=s.busy?'収集中…':(s.lastRun?esc(s.lastRun)+(s.lastOK?' <span class=ok>成功</span>':' <span class=ng>失敗</span>'):'-');
     document.getElementById('units').textContent=(s.units||[]).map(u=>u.n+'号機 '+(u.name||u.model)+(u.connected?'（接続中）':'')).join('　');
+    const f=s.flash||{};const fe=document.getElementById('fst');
+    fe.innerHTML=f.busy?esc(f.step)+'　'+f.pct+'%':(f.error?'<span class=ng>'+esc(f.error)+'</span>':(f.done?'<span class=ok>'+esc(f.step)+'</span>':''));
+    document.getElementById('fbtn').disabled=!!f.busy;
     const lg=document.getElementById('log');lg.textContent=(s.log||[]).slice().reverse().join('\n');
   });
   fetch('/summary?days=31').then(r=>r.json()).then(a=>{
@@ -74,5 +97,5 @@ function refresh(){
     document.getElementById('sum').innerHTML=h||'<tr><td class=l colspan=7>まだ記録がありません。「今すぐ収集」を押してください。</td></tr>';
   });
 }
-refresh();setInterval(refresh,5000);
+refresh();ports();tg();setInterval(refresh,1000);
 </script></body></html>

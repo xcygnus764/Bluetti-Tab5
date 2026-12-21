@@ -41,6 +41,7 @@
 #include "bluetti_logsend.h"
 #include "bluetti_camhold.h"
 #include "bluetti_sdpath.h"
+#include "bluetti_pcapp.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -5884,6 +5885,29 @@ static void showSdFiles() {
                           LV_EVENT_LONG_PRESSED);
     lv_obj_set_style_bg_color(rm, TC(0x2A1012), 0);
     lv_obj_set_style_border_color(rm, TC(0x6B2630), 0);
+  }
+  if (strcmp(g_sdDir, "/sdcard") == 0) {
+    // the Windows app onto the card (PC/DPCOLL.EXE), to take to a PC
+    int ps = bluetti_pcapp_state();
+    char sub[96];
+    if (ps == PCAPP_BUSY) snprintf(sub, sizeof(sub), "downloading... %d%%", bluetti_pcapp_pct());
+    else if (ps == PCAPP_DONE) snprintf(sub, sizeof(sub), "saved: PC/DPCOLL.EXE  -  tap to download again");
+    else if (ps == PCAPP_ERROR) snprintf(sub, sizeof(sub), "failed: %s", bluetti_pcapp_error());
+    else snprintf(sub, sizeof(sub), "tap: download the Windows app to the card (PC/DPCOLL.EXE)");
+    setRow(list, y, "PC APP (WINDOWS)", sub, C_GREEN, false, [](lv_event_t *) {
+      if (bluetti_wifi_state() != BW_CONNECTED) { snprintf(g_sdMsg, sizeof(g_sdMsg), "Wi-Fi not connected (SETTINGS -> WI-FI)"); showSdFiles(); return; }
+      bluetti_pcapp_start();
+      showSdFiles();
+    }, LV_EVENT_CLICKED);
+    if (ps == PCAPP_BUSY) {
+      static int lastPct = -1, lastSt = -1;
+      lastPct = bluetti_pcapp_pct(); lastSt = ps;
+      g_screenTick = [] {  // redraw as the download moves on
+        static int n = 0;
+        if (++n % 5) return;
+        if (bluetti_pcapp_pct() != lastPct || bluetti_pcapp_state() != lastSt) showSdFiles();
+      };
+    }
   }
   if (n == 0) setRow(list, y, "(empty)", "", C_DIM, false, nullptr);
   for (int i = 0; i < n; i++) {

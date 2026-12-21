@@ -407,3 +407,11 @@ JA.update({
 JA.update({"TO RELEASE": "リリース版へ", "TO BETA": "ベータ版へ", "BETA CHANNEL": "ベータチャンネル",
 "Test builds, for testers. Enter the beta word.": "テスター向けの検証版です。合言葉を入れてください。",
 "Not the beta word": "合言葉が違います"})
+JA.update({"PC APP (WINDOWS)": "PC アプリ（Windows）",
+"downloading... %d%%": "ダウンロード中... %d%%",
+"saved: PC/DPCOLL.EXE  -  tap to download again": "保存しました：PC フォルダの DPCOLL.EXE  -  タップでもう一度",
+"failed: %s": "失敗：%s",
+"tap: download the Windows app to the card (PC/DPCOLL.EXE)": "タップ：Windows アプリを SD に保存（PC フォルダの DPCOLL.EXE）",
+"no connection": "つながりません", "not enough memory": "メモリが足りません",
+"cannot write to the SD card": "SD カードに書けません", "download incomplete, try again": "ダウンロードが途中で切れました。もう一度試してください",
+"low memory - restart the Tab5": "メモリ不足です。Tab5 を再起動してください"})

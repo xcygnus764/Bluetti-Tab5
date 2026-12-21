@@ -1626,7 +1626,14 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
   char t[48], big[24], sub[48];
   g_cgShownSig = cgSig(L);
   snprintf(t, sizeof(t), "Unit %d  Charger 1", cur + 1);
-  lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
+  {
+    // long press on the heading: the raw-value screen (for looking into a
+    // unit that reads oddly); the readings themselves are fixed to A
+    lv_obj_t *hd = lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
+    lv_obj_add_flag(hd, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(hd, 12);
+    lv_obj_add_event_cb(hd, [](lv_event_t *) { showCg1Type(); }, LV_EVENT_LONG_PRESSED, nullptr);
+  }
   bool fault = live && L.cgState && !(L.cgState & 2);
   bool working = (L.cgState & 1) || L.cgOutW > 5;  // some units keep the state bit at 0 while charging
   snprintf(t, sizeof(t), "%s", !live ? "CONN" : fault ? "FAULT" : working ? "WORKING" : "STANDBY");
@@ -1673,8 +1680,9 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
   cgArrow(scr, 882, 280, (L.cgFlow & 2) || L.cgOutW > 5 ? 1 : 0, C_GREEN);
   // no TOTAL row: the Charger 1 doesn't count energy (stays 0.0), and the
   // tester didn't want the Tab5 to count it either (masapp)
-  // buttons
-  int by = 504, bh = 202, bw = 335, gx = 22;
+  // buttons: OUTPUT and SILENT across the width (no TYPE button: the A
+  // readings were confirmed on masapp's unit)
+  int by = 504, bh = 202, gx = 22, bw = (1049 - gx) / 2;
   const char *names[2] = {"OUTPUT", "SILENT"};
   for (int i = 0; i < 2; i++) {
     int v = cgState(L, i);
@@ -1688,15 +1696,6 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
     lv_obj_align(sv, LV_ALIGN_TOP_MID, 0, 118);
     clkq(bt, onCgSwitch, LV_EVENT_CLICKED, (void *)(intptr_t)i);
   }
-  int ty = bluetti_ble_cg1_type_get();
-  lv_obj_t *tyb = panel(scr, mx + 2 * (bw + gx), by, bw, bh, 0x082630, C_SKY);
-  lv_obj_set_style_border_width(tyb, 2, 0);
-  lv_obj_t *tn = lbl(tyb, "TYPE  >", C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(tn, LV_ALIGN_TOP_MID, 0, 58);
-  snprintf(sub, sizeof(sub), "%c %c %c", ty & 1 ? 'B' : 'A', ty & 2 ? 'B' : 'A', ty & 4 ? 'B' : 'A');
-  lv_obj_t *tv = lbl(tyb, sub, C_SKY, &lv_font_montserrat_28, 0, 0);
-  lv_obj_align(tv, LV_ALIGN_TOP_MID, 0, 118);
-  clk(tyb, [](lv_event_t *) { showCg1Type(); }, LV_EVENT_CLICKED, nullptr);
 }
 // TYPE screen: each disputed item with both readings, live, and an A / B switch.
 static int g_cg1TypeSig = 0;
@@ -2538,7 +2537,9 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
   if (nvs_get_i32(h, "alsth", &v) == ESP_OK && v >= 0 && v <= 200) g_alsTh = v;
   if (nvs_get_i32(h, "alsbt", &v) == ESP_OK && v >= 0 && v <= 200) g_alsBriTh = v;
-  if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
+  // Charger 1 readings: always A now (confirmed on a unit); a choice made on
+  // the raw-value screen lasts until the next restart only
+  bluetti_ble_cg1_type(0);
   nvs_close(h);
 }
 // --- auto night-dim (time-based) ---

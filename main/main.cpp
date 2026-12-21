@@ -1978,8 +1978,8 @@ static void onOvNext(lv_event_t *) { lv_obj_scroll_to_x(g_ovBox, (g_ovPage < OV_
 static void onOvAdd(lv_event_t *) { showDevice(); }
 // Why no more units can be added (shown on empty slots).
 static const char *fullWhy() {
-  if (bluetti_c6_links() < 8) return "needs the CoreS3 sub unit or the C6 update";
-  if (!bluetti_relay_up()) return "units 9-13 need the CoreS3 sub unit";
+  if (bluetti_c6_links() < 5) return "needs the CoreS3 sub unit or the C6 update";
+  if (!bluetti_relay_up()) return "more units need the CoreS3 sub unit";
   return "all slots in use";
 }
 // Can one more unit be registered? The Tab5's own C6 takes 3 (factory firmware)
@@ -3534,17 +3534,18 @@ static void showC6Fw() {
     button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);
     button(640, 300, "CANCEL", C_SKY, onC6FwNo);
   } else if (st != C6FW_CHECKING) {
-    button(250, 200, "CHECK", C_CYAN, wconn ? onC6FwCheck : nullptr);
+    button(250, 300, "CHECK", C_CYAN, wconn ? onC6FwCheck : nullptr);
     if (latest[0]) {
       snprintf(t, sizeof(t), same ? "WRITE AGAIN" : "WRITE %s", latest);
-      button(470, 330, t, C_GREEN, wconn ? onC6FwAsk : nullptr);
+      button(580, 380, t, C_GREEN, wconn ? onC6FwAsk : nullptr);
     }
-    // the choices: 5 units (Wi-Fi keeps its speed) and the standard 3 units
-    button(820, 200, "5 UNITS", C_SKY, wconn ? onC6FwAskMid : nullptr);
-    button(1040, 200, "STANDARD (3)", C_SKY, wconn ? onC6FwAskStd : nullptr);
+    // the way back: the standard 3-unit build. (The 8-unit build is withdrawn:
+    // it left the C6 too little RAM for Wi-Fi; GitHub's latest is the 5-unit one.)
+    button(980, 260, "STANDARD (3)", C_SKY, wconn ? onC6FwAskStd : nullptr);
+    (void)onC6FwAskMid;
   }
   static const char *const help[] = {
-      "The C6 chip carries Wi-Fi and Bluetooth. Standard: 3 units, 5 UNITS: 5, latest: 8 (slower Wi-Fi).",
+      "The C6 chip carries Wi-Fi and Bluetooth. Standard: 3 units, latest (2.13.50): 5 units.",
       "Registered units and settings stay. Units reconnect after the restart.",
       "If the C6 does not start afterwards, write it again with a USB downloader",
       "(M5Stack ESP32 Downloader), or put the factory firmware back the same way."};

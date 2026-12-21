@@ -18,6 +18,10 @@ th{color:#8fd0ff;font-weight:normal}
 td.l,th.l{text-align:left}
 .ok{color:#5fd38a}.ng{color:#f5b53a}
 small{color:#6f8794}
+canvas{display:block;width:100%;height:190px;margin:10px 0 2px;background:#0b141c;border-radius:8px;touch-action:none}
+.ct{color:#8fd0ff;font-size:14px;margin-top:10px}
+.lg span{display:inline-block;margin-right:14px;font-size:13px}
+.lg i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
 </style></head><body>
 <h1>Display Plus Collector <small id="appv"></small></h1>
 
@@ -34,7 +38,7 @@ small{color:#6f8794}
 <div class="card">
   <h2 style="margin-top:0">ファームを書き込む（USB）</h2>
   <div class="row"><label>書き込む先</label><select id="tgt" onchange="tg()">
-    <option value="tab5">Tab5（Display Plus）</option><option value="cores3">CoreS3 子機</option></select></div>
+    <option value="tab5">Tab5（Display Plus）</option></select> <small>CoreS3 子機は Tab5 から更新してください</small></div>
   <div class="row"><label>COM ポート</label><select id="port"></select> <button onclick="ports()">一覧を更新</button></div>
   <div class="row" id="pwrow"><label>合言葉</label><input type="password" id="pw" autocomplete="off" style="width:200px"> <small>空欄＝公開版（リリース）、合言葉あり＝検証版（ベータ）</small></div>
   <div class="row"><button id="fbtn" onclick="flash()">書き込む</button></div>
@@ -51,6 +55,19 @@ small{color:#6f8794}
     <option value="60">1時間ごと</option><option value="360">6時間ごと</option></select></div>
   <div class="row"><button onclick="save()">設定を保存</button></div>
   <small>このページを閉じても、アプリは裏で動き続けて自動収集します。止めるときは「終了」を押してください。</small>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">1日のグラフ</h2>
+  <div class="row">
+    <button onclick="dayStep(1)">◀ 前の日</button>
+    <select id="gday" onchange="drawDay()"></select>
+    <button onclick="dayStep(-1)">次の日 ▶</button>
+    <select id="gunit" onchange="drawDay()"></select>
+    <button onclick="loadDays()">最新にする</button>
+  </div>
+  <div id="charts"></div>
+  <small>グラフの上を指やマウスでなぞると、その時刻の値が出ます。</small>
 </div>
 
 <div class="card">
@@ -78,6 +95,61 @@ function flash(){const port=document.getElementById('port').value;if(!port){aler
   const what=t=='tab5'?(pw?'Tab5 に検証版（ベータ）':'Tab5 に公開版（リリース）'):'CoreS3 子機に最新版';
   if(!confirm(port+' の '+what+'を書き込みます。よろしいですか？'))return;
   fetch('/flash',{method:'POST',headers:{'X-DP':'1'},body:JSON.stringify({port:port,target:t,pw:pw})}).then(r=>{if(!r.ok)alert('書き込みを始められません（書き込み中かもしれません）');setTimeout(refresh,300);});}
+
+// ---- 1-day graphs ----
+let DAY=null, DAYS=[];
+const CH=[
+  {t:'残量（%）',s:[{k:1,n:'残量',c:'#5fd38a'}],min:0,max:100},
+  {t:'入力（W）',s:[{k:2,n:'AC 入力',c:'#43e0f0'},{k:3,n:'DC 入力（ソーラーなど）',c:'#f5b53a'}],min:0},
+  {t:'出力（W）',s:[{k:4,n:'AC 出力',c:'#ff8a8a'},{k:5,n:'DC 出力',c:'#c792ea'}],min:0},
+  {t:'電池の電圧（V）',s:[{k:6,n:'電圧',c:'#8fd0ff'}]},
+  {t:'電池の電流（A）',s:[{k:7,n:'電流',c:'#f5b53a'}]},
+  {t:'温度（℃）',s:[{k:8,n:'温度',c:'#ff9f6b'}]},
+  {t:'残り（Wh）',s:[{k:9,n:'残り Wh',c:'#5fd38a'}],min:0},
+];
+function loadDays(){fetch('/days').then(r=>r.json()).then(a=>{DAYS=a||[];const s=document.getElementById('gday');const cur=s.value;
+  s.innerHTML=DAYS.map(d=>`<option value="${d}">${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6,8)}</option>`).join('')||'<option value="">記録なし</option>';
+  if(cur&&DAYS.includes(cur))s.value=cur;drawDay();});}
+function dayStep(k){const s=document.getElementById('gday');const i=s.selectedIndex+k;if(i>=0&&i<s.options.length){s.selectedIndex=i;drawDay();}}
+function drawDay(){const d=document.getElementById('gday').value;if(!d){document.getElementById('charts').innerHTML='';return;}
+  fetch('/day?d='+d).then(r=>r.json()).then(j=>{DAY=j.units||{};const us=document.getElementById('gunit');const cur=us.value;
+    const ks=Object.keys(DAY).sort((a,b)=>a-b);
+    us.innerHTML=ks.map(k=>`<option value="${k}">${k}号機 ${esc(DAY[k].model)}</option>`).join('');
+    if(cur&&ks.includes(cur))us.value=cur;
+    const box=document.getElementById('charts');box.innerHTML='';
+    const u=DAY[us.value];if(!u)return;
+    CH.forEach((c,i)=>{const has=u.rows.some(r=>c.s.some(x=>r[x.k]!=null));if(!has)return;
+      const t=document.createElement('div');t.className='ct';t.innerHTML=esc(c.t)+' <span class=lg>'+c.s.map(x=>`<span><i style="background:${x.c}"></i>${esc(x.n)}</span>`).join('')+'</span>';
+      const cv=document.createElement('canvas');box.appendChild(t);box.appendChild(cv);plot(cv,u.rows,c,null);
+      const mv=e=>{const b=cv.getBoundingClientRect();const p=e.touches?e.touches[0]:e;plotAll(((p.clientX-b.left)/b.width));};
+      cv.addEventListener('mousemove',mv);cv.addEventListener('touchmove',e=>{mv(e);e.preventDefault();},{passive:false});
+      cv.addEventListener('mouseleave',()=>plotAll(null));});
+  });}
+function plotAll(fx){const u=DAY[document.getElementById('gunit').value];if(!u)return;
+  const cvs=[...document.querySelectorAll('#charts canvas')];let i=0;
+  CH.forEach(c=>{if(!u.rows.some(r=>c.s.some(x=>r[x.k]!=null)))return;plot(cvs[i++],u.rows,c,fx);});}
+function plot(cv,rows,c,fx){
+  const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;
+  const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,W,H);
+  const L=52,R=12,T=10,B=24,pw=W-L-R,ph=H-T-B;
+  let lo=Infinity,hi=-Infinity;rows.forEach(r=>c.s.forEach(x=>{const v=r[x.k];if(v!=null){lo=Math.min(lo,v);hi=Math.max(hi,v);}}));
+  if(c.min!=null)lo=Math.min(lo,c.min);if(c.max!=null)hi=Math.max(hi,c.max);
+  if(!(hi>lo)){hi=lo+1;lo=lo-1;}const pad=(hi-lo)*0.05;if(c.min==null)lo-=pad;if(c.max==null)hi+=pad;
+  const X=m=>L+m/1440*pw,Y=v=>T+(hi-v)/(hi-lo)*ph;
+  g.font='11px sans-serif';g.fillStyle='#6f8794';g.strokeStyle='#1c2a36';g.lineWidth=1;
+  for(let h=0;h<=24;h+=3){const x=X(h*60);g.beginPath();g.moveTo(x,T);g.lineTo(x,T+ph);g.stroke();g.fillText(h+'時',x-10,H-7);}
+  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(L+pw,y);g.stroke();
+    g.fillText(Math.abs(hi-lo)<10?v.toFixed(1):Math.round(v),4,y+4);}
+  c.s.forEach(x=>{g.strokeStyle=x.c;g.lineWidth=1.6;g.beginPath();let on=false,pm=-9;
+    rows.forEach(r=>{const v=r[x.k];if(v==null||r[0]-pm>3){on=false;}if(v!=null){const px=X(r[0]),py=Y(v);on?g.lineTo(px,py):g.moveTo(px,py);on=true;pm=r[0];}});g.stroke();});
+  if(fx!=null&&fx>=0&&fx<=1){const m=(fx*W-L)/pw*1440;if(m>=0&&m<=1440){
+    let best=null;rows.forEach(r=>{if(best==null||Math.abs(r[0]-m)<Math.abs(best[0]-m))best=r;});
+    if(best){const x=X(best[0]);g.strokeStyle='#e6f2f0';g.lineWidth=1;g.beginPath();g.moveTo(x,T);g.lineTo(x,T+ph);g.stroke();
+      const hm=String(Math.floor(best[0]/60)).padStart(2,'0')+':'+String(best[0]%60).padStart(2,'0');
+      const txt=hm+'  '+c.s.map(s=>s.n+' '+(best[s.k]==null?'-':(Math.abs(best[s.k])<100&&best[s.k]%1?best[s.k].toFixed(2):Math.round(best[s.k])))).join('  ');
+      g.font='12px sans-serif';const tw=g.measureText(txt).width+12;let tx=Math.min(x+8,W-tw-4);
+      g.fillStyle='rgba(8,14,20,0.9)';g.fillRect(tx,T+2,tw,20);g.fillStyle='#e6f2f0';g.fillText(txt,tx+6,T+16);}}}
+}
 function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 function refresh(){
   fetch('/state').then(r=>r.json()).then(s=>{
@@ -97,5 +169,5 @@ function refresh(){
     document.getElementById('sum').innerHTML=h||'<tr><td class=l colspan=7>まだ記録がありません。「今すぐ収集」を押してください。</td></tr>';
   });
 }
-refresh();ports();tg();setInterval(refresh,1000);
+refresh();ports();tg();loadDays();setInterval(refresh,1000);window.addEventListener('resize',()=>plotAll(null));
 </script></body></html>

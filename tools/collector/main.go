@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-const appVersion = "2026-12-21h"
+const appVersion = "2026-12-21i"
 
 //go:embed page.html
 var page []byte
@@ -312,12 +312,80 @@ func guard(h http.Handler) http.Handler {
 			return
 		}
 		if r.URL.Path != "/" && r.URL.Path != "/state" && r.URL.Path != "/summary" && r.URL.Path != "/ports" &&
+			r.URL.Path != "/days" && r.URL.Path != "/day" &&
 			r.Header.Get("X-DP") != "1" {
 			http.Error(w, "forbidden", 403)
 			return
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// ---- one day's records for the graphs ----
+// /days -> ["20261221", ...] newest first
+// /day?d=YYYYMMDD -> {"units":{"1":{"model":..,"rows":[[minute,soc,acIn,dcIn,acOut,dcOut,packV,packA,tempC,remWh],...]}}}
+func dayPaths() []string {
+	mu.Lock()
+	root := filepath.Join(cfg.Folder, "DATA")
+	mu.Unlock()
+	var paths []string
+	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() && strings.EqualFold(filepath.Ext(p), ".csv") && digits8(strings.TrimSuffix(fi.Name(), filepath.Ext(fi.Name()))) {
+			paths = append(paths, p)
+		}
+		return nil
+	})
+	sort.Strings(paths)
+	return paths
+}
+
+type dayUnit struct {
+	Model string       `json:"model"`
+	Rows  [][]*float64 `json:"rows"`
+}
+
+func dayData(d string) map[string]*dayUnit {
+	out := map[string]*dayUnit{}
+	if !digits8(d) {
+		return out
+	}
+	mu.Lock()
+	p := filepath.Join(cfg.Folder, "DATA", d[:4], d[4:6], d+".CSV")
+	mu.Unlock()
+	f, err := os.Open(p)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	num := func(s string, bad float64) *float64 {
+		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if err != nil || v == bad {
+			return nil
+		}
+		return &v
+	}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		c := strings.Split(sc.Text(), ",")
+		if len(c) < 12 || c[0] == "time" || len(c[0]) < 16 {
+			continue
+		}
+		hh, e1 := strconv.Atoi(c[0][11:13])
+		mm, e2 := strconv.Atoi(c[0][14:16])
+		if e1 != nil || e2 != nil {
+			continue
+		}
+		u := out[c[1]]
+		if u == nil {
+			u = &dayUnit{Model: c[2]}
+			out[c[1]] = u
+		}
+		m := float64(hh*60 + mm)
+		row := []*float64{&m, num(c[3], -1), num(c[4], -99999), num(c[5], -99999), num(c[6], -99999), num(c[7], -99999),
+			num(c[8], -99999), num(c[9], -99999), num(c[10], -100), num(c[11], -99999)}
+		u.Rows = append(u.Rows, row)
+	}
+	return out
 }
 
 func openBrowser(url string) {
@@ -412,6 +480,18 @@ func main() {
 		}
 		jsonOut(w, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("/days", func(w http.ResponseWriter, r *http.Request) {
+		ps := dayPaths()
+		out := []string{}
+		for i := len(ps) - 1; i >= 0; i-- {
+			b := filepath.Base(ps[i])
+			out = append(out, strings.TrimSuffix(b, filepath.Ext(b)))
+		}
+		jsonOut(w, out)
+	})
+	mux.HandleFunc("/day", func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, map[string]any{"units": dayData(r.URL.Query().Get("d"))})
+	})
 	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
 		ps := listPorts()
 		if ps == nil {
@@ -421,7 +501,7 @@ func main() {
 	})
 	mux.HandleFunc("/flash", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Port, Target, Pw string }
-		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Port == "" || (q.Target != "tab5" && q.Target != "cores3") {
+		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Port == "" || q.Target != "tab5" /* CoreS3: from the Tab5 for now */ {
 			http.Error(w, "bad request", 400)
 			return
 		}

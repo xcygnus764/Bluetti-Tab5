@@ -449,6 +449,11 @@ func flashRun(port, target, pw string) {
 		doneBytes += len(pt.data)
 	}
 	r.command(0x12, le(1), 0, 2*time.Second) // FLASH_DEFL_END, stay in the loader; then reset
+	if wantChip == 9 {
+		// the USB reset left "boot into the loader" set: clear it, or the
+		// CoreS3 comes straight back to the loader instead of starting
+		r.command(0x09, le(0x6000812C, 0, 1, 0), 0, 2*time.Second)
+	}
 	r.hardReset()
 	logf("書き込み完了: %s（%s）", label, port)
 	flashSet(func(s *flashState) {

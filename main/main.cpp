@@ -2541,6 +2541,13 @@ static volatile int g_alsErr = 0;         // the camera didn't start
 static volatile int g_alsNow = 0;         // (kept for the settings toggle)
 static volatile uint32_t s_alsFrames = 0;
 static volatile int64_t s_alsLast = 0;
+// Set while the camera is starting / running / stopping; kept over a crash
+// restart (no-init RAM). Found set after an abnormal restart = the camera
+// (or the work around it) froze the unit: the sensor is switched off at boot
+// so it can't loop, and SETUP says why.
+#define ALS_INFLIGHT 0x414C5331u
+static __NOINIT_ATTR uint32_t s_alsInflight;
+static bool g_alsCrashed = false;
 static void alsTask(void *) {
   bool running = false;
   int64_t failAt = 0;
@@ -2548,13 +2555,21 @@ static void alsTask(void *) {
     vTaskDelay(pdMS_TO_TICKS(500));
     auto &tab5 = espp::M5StackTab5::get();
     if (!g_alsEnable) {
-      if (running) { tab5.stop_camera(); running = false; g_alsLuma = -1; }
+      if (running) {
+        tab5.stop_camera();
+        running = false;
+        g_alsLuma = -1;
+        s_alsInflight = 0;
+        ui_event(-1, "light sensor: camera off", "");
+      }
       continue;
     }
     if (running) continue;
     if (failAt && esp_timer_get_time() - failAt < 30000000LL) continue;  // retry a failed start after 30 s
     s_alsFrames = 0;
     s_alsLast = 0;
+    s_alsInflight = ALS_INFLIGHT;
+    ui_event(-1, "light sensor: camera starting", "");
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
     tab5.set_camera_controls(cc);
@@ -2583,9 +2598,12 @@ static void alsTask(void *) {
       g_alsErr = 1;
       failAt = esp_timer_get_time();
       tab5.stop_camera();
+      s_alsInflight = 0;
+      ui_event(-1, "light sensor: camera start failed", "");
     } else {
       g_alsErr = 0;
       failAt = 0;
+      ui_event(-1, "light sensor: camera running", "");
     }
   }
 }
@@ -3720,12 +3738,14 @@ static void showSettings() {
   });
   {
     char als[64];
-    if (!g_alsEnable) snprintf(als, sizeof(als), "off  -  tap to turn on");
+    if (!g_alsEnable && g_alsCrashed) snprintf(als, sizeof(als), "off  -  turned off after a freeze");
+    else if (!g_alsEnable) snprintf(als, sizeof(als), "off  -  tap to turn on");
     else if (g_alsErr) snprintf(als, sizeof(als), "on  -  camera not available");
     else if (g_alsLuma < 0) snprintf(als, sizeof(als), "on  -  measuring...");
     else snprintf(als, sizeof(als), "on  -  light %d / 255  -  tap to turn off", (int)g_alsLuma);
     setRow(list, y, "LIGHT SENSOR (CAMERA)", als, C_LIGHT, false, [](lv_event_t *) {
       g_alsEnable = !g_alsEnable;
+      g_alsCrashed = false;
       if (g_alsEnable) g_alsNow = 1;
       else { g_alsBri = -1; applyAutoDim(true); }
       ui_settings_save();
@@ -6636,8 +6656,20 @@ static void uiMain(void *) {
 
   bluetti_stats_begin();  // energy statistics (NVS)
   ui_settings_load();     // brightness + sleep timeout + volume + auto-dim + fast-charge
-  // light sensor task (small, PSRAM stack: it only waits and calls the camera driver)
-  xTaskCreatePinnedToCoreWithCaps(alsTask, "als", 8192, nullptr, 2, nullptr, tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  {
+    esp_reset_reason_t rr = esp_reset_reason();
+    bool abnormal = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    if (s_alsInflight == ALS_INFLIGHT && abnormal && g_alsEnable) {
+      g_alsEnable = 0;  // the camera was on when it froze: off, so it can't loop
+      g_alsCrashed = true;
+      ui_settings_save();
+      ui_event(-1, "light sensor off (froze with camera)", "");
+    }
+    s_alsInflight = 0;
+  }
+  // light sensor task. Internal-RAM stack: the camera start (LDO, interrupts,
+  // I2C) must not run on a PSRAM stack.
+  xTaskCreatePinnedToCore(alsTask, "als", 6144, nullptr, 2, nullptr, tskNO_AFFINITY);
   g_battPresent = tab5.read_battery_status().is_present;  // charger still off: a clean reading
   qc_apply();             // start charging if enabled and a battery is present
   bluetti_sound_set_volume(g_volume);

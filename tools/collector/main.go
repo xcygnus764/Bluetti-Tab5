@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-const appVersion = "2026-12-21d"
+const appVersion = "2026-12-21e"
 
 //go:embed page.html
 var page []byte

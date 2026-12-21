@@ -365,6 +365,22 @@ func flashRun(port, target, pw string) {
 			return
 		}
 	}
+	if wantChip == 9 {
+		// ESP32-S3 reset into the loader over its own USB: the RTC watchdog and
+		// the super watchdog keep running and restart it a few seconds into a
+		// long write (the CoreS3 vanished while its firmware was being written).
+		// Turn them off for the loader, as esptool does.
+		const rtc = 0x60008000
+		wr := func(a, v uint32) { r.command(0x09, le(a, v, 0xFFFFFFFF, 0), 0, 2*time.Second) }
+		wr(rtc+0xB0, 0x50D83AA1) // WDT write protect off
+		wr(rtc+0x98, 0)          // RTC WDT off
+		wr(rtc+0xB0, 0)
+		wr(rtc+0xB8, 0x8F1D312A) // SWD write protect off
+		if v, _, err := r.command(0x0A, le(rtc+0xB4), 0, 2*time.Second); err == nil {
+			wr(rtc+0xB4, v|1<<31) // SWD feeds itself
+		}
+		wr(rtc+0xB8, 0)
+	}
 	if _, _, err := r.command(0x0D, le(0, 0), 0, 3*time.Second); err != nil { // SPI_ATTACH
 		fail(err)
 		return

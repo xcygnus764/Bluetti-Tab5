@@ -2555,7 +2555,6 @@ static volatile int g_alsLuma = -1;       // last reading 0-255, -1 none yet
 static volatile int g_alsErr = 0;         // the camera didn't start
 static volatile int g_alsNow = 0;         // (kept for the settings toggle)
 static volatile uint32_t s_alsFrames = 0;
-static volatile int64_t s_alsLast = 0;
 // Set while the camera is starting / running / stopping; kept over a crash
 // restart (no-init RAM). Found set after an abnormal restart = the camera
 // (or the work around it) froze the unit: the sensor is switched off at boot
@@ -2574,49 +2573,37 @@ extern "C" void bluetti_camera_hold(bool on) {
   // wait for the light-sensor task to stop the camera (it checks every 100 ms)
   for (int i = 0; i < 30 && s_camRunning; i++) vTaskDelay(pdMS_TO_TICKS(100));
 }
+// The camera holds about 100 KB of internal RAM while it runs, which the SD
+// card (DMA bounce buffers), the web page and TLS also need. So it is not left
+// running: every 5 s it is started, a few frames are averaged (~0.5 s), and it
+// is stopped again, which frees the memory in between.
+#define ALS_PERIOD_US 5000000LL
+static volatile uint32_t s_alsSum = 0, s_alsN = 0;
 static void alsTask(void *) {
-  bool running = false;
-  int64_t failAt = 0, resumeAt = 0;
+  int64_t failAt = 0, holdEnd = 0, last = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(100));
     auto &tab5 = espp::M5StackTab5::get();
-    // The camera streams into PSRAM all the time it runs; while a firmware
-    // download, a CoreS3 flash or a log send is going on it is paused so they
-    // get the memory bandwidth and CPU (the screen keeps its last level).
+    int64_t now = esp_timer_get_time();
     bool busy = s_camHolds > 0 || bluetti_ota_state() == OTA_UPDATING || bluetti_subfw_busy() ||
                 bluetti_logsend_state(nullptr, 0) == 1;
-    if (!g_alsEnable || busy) {
-      if (running) {
-        tab5.stop_camera();
-        running = false;
-        s_camRunning = false;
-        if (!busy) g_alsLuma = -1;  // paused: keep the last reading
-        s_alsInflight = 0;
-        ui_event(-1, busy ? "light sensor: paused (busy)" : "light sensor: camera off", "");
-      }
-      continue;
-    }
-    if (running) continue;
-    if (failAt && esp_timer_get_time() - failAt < 30000000LL) continue;  // retry a failed start after 30 s
-    if (resumeAt == 0) resumeAt = esp_timer_get_time() + 3000000LL;  // after a hold: 3 s grace (back-to-back downloads)
-    if (esp_timer_get_time() < resumeAt) continue;
-    resumeAt = 0;
+    if (busy) { holdEnd = now + 3000000LL; continue; }  // 3 s grace after a hold (back-to-back downloads)
+    if (!g_alsEnable || now < holdEnd) continue;
+    if (failAt && now - failAt < 30000000LL) continue;  // retry a failed start after 30 s
+    if (last && now - last < ALS_PERIOD_US) continue;
+    last = now;
     s_alsFrames = 0;
-    s_alsLast = 0;
+    s_alsSum = 0;
+    s_alsN = 0;
     s_alsInflight = ALS_INFLIGHT;
     s_camRunning = true;  // from here a hold waits for the stop
-    if (s_camHolds > 0) { s_camRunning = false; continue; }  // a hold came in just now
-    ui_event(-1, "light sensor: camera starting", "");
+    if (s_camHolds > 0) { s_camRunning = false; s_alsInflight = 0; continue; }
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
     tab5.set_camera_controls(cc);
-    running = tab5.initialize_camera(
+    bool ok = tab5.initialize_camera(
         [](const uint8_t *d, int w, int h, size_t) {
-          // skip the first frames (settling), then one reading a second
-          if (s_alsFrames++ < 6) return;
-          int64_t now = esp_timer_get_time();
-          if (s_alsLast && now - s_alsLast < 1000000LL) return;
-          s_alsLast = now;
+          if (s_alsFrames++ < 3) return;  // the first frames are still settling
           const uint16_t *px = (const uint16_t *)d;
           uint32_t sum = 0, k = 0;
           for (int y = 0; y < h; y += 6)
@@ -2626,22 +2613,25 @@ static void alsTask(void *) {
               sum += (r * 77 + g * 150 + b * 29) >> 8;
               k++;
             }
-          if (!k) return;
-          int v = (int)(sum / k);
-          g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma * 2 + v) / 3;  // a little smoothing
+          if (k) { s_alsSum += sum / k; s_alsN++; }
         },
         {.name = "als_cam", .stack_size_bytes = 6 * 1024, .priority = 3, .core_id = 0});
-    if (!running) {
+    if (ok) {
+      for (int i = 0; i < 20 && s_alsN < 3 && s_camHolds == 0; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    tab5.stop_camera();
+    s_alsInflight = 0;
+    s_camRunning = false;
+    if (!ok) {
       g_alsErr = 1;
       failAt = esp_timer_get_time();
-      tab5.stop_camera();
-      s_alsInflight = 0;
-      s_camRunning = false;
       ui_event(-1, "light sensor: camera start failed", "");
-    } else {
+      continue;
+    }
+    if (s_alsN) {
+      int v = (int)(s_alsSum / s_alsN);
+      g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma + v * 2) / 3;  // a little smoothing
       g_alsErr = 0;
-      failAt = 0;
-      ui_event(-1, "light sensor: camera running", "");
     }
   }
 }

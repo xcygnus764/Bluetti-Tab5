@@ -74,7 +74,8 @@ using bluetti::Bytes;
 // rebuilt each time they are shown, so a change shows on the next screen.
 static int g_hiCon = 0;      // the look on screen now
 static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sensor may show standard in the dark
-static int g_alsEnable = 0;  // SETUP > LIGHT SENSOR (camera as a light meter, saved)
+static int g_alsEnable = 1;  // camera light sensor: always on (off for one boot after a freeze)
+static int g_alsTh = 30;     // SETUP > LIGHT SWITCH: reading at or below = dark (0 = never dark; saved)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
 #define C_BG 0x0A0E16
@@ -177,6 +178,10 @@ static volatile bool g_fwNew = false;  // a newer firmware is published (set by 
 static bool g_settingsActive = false;  // true while the SETTINGS screen is shown (SETUP again -> FIRMWARE)
 // an auto-refreshing sub-screen (DEVICE/slot): rebuilt when link status changes
 static void (*g_liveSub)() = nullptr;
+// The screen now open, for a redraw when the light sensor changes the look
+// (nullptr on screens with typing in progress or that show once).
+static void (*g_lastShow)() = nullptr;
+static void (*g_pendingShow)() = nullptr;  // set by a show function just before resetScreen()
 static int g_subSig = -1;
 // lightweight per-screen tick: runs every loop pass WITHOUT rebuilding the
 // screen, so a screen with a live text field (the Wi-Fi password) can refresh
@@ -1091,6 +1096,8 @@ static void touchTune() {
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
 static lv_obj_t *resetScreen() {
   perfBuild();
+  g_lastShow = g_pendingShow;  // screens built without a show function: no redraw
+  g_pendingShow = nullptr;
   g_liveSub = nullptr;  // screens that want live refresh re-arm it after this
   g_screenTick = nullptr;
   g_settingsActive = false;
@@ -1136,6 +1143,7 @@ static lv_obj_t *overlayCard(const lv_image_dsc_t *dsc, lv_event_cb_t onTap) {
   return bg;
 }
 static void showDonate() {
+  g_pendingShow = nullptr;
   if (g_donate) { lv_obj_delete(g_donate); g_donate = nullptr; }
   if (!g_donateDsc.data) {
     g_donateDsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -1179,6 +1187,7 @@ static lv_obj_t *g_support = nullptr;
 static uint32_t g_supportUntil = 0;
 static void onSupportTap(lv_event_t *) { if (g_support) { lv_obj_delete(g_support); g_support = nullptr; } }
 static void showSupport() {
+  g_pendingShow = nullptr;
   if (g_support) { lv_obj_delete(g_support); g_support = nullptr; }
   if (!g_supDsc.data) {
     g_supDsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -1746,6 +1755,7 @@ static void showCg1Type() {
 }
 
 static void showDashboard() {
+  g_pendingShow = showDashboard;
   g_screen = 0;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -2004,6 +2014,7 @@ static int packCapWh(const char *name) {
   return 0;
 }
 static void showCell() {
+  g_pendingShow = showCell;
   g_screen = 3;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -2225,6 +2236,7 @@ static uint32_t overviewSig() {
   return h;
 }
 static void showOverview() {
+  g_pendingShow = showOverview;
   g_screen = 1;
   g_ovSig = overviewSig();
   lv_obj_t *scr = resetScreen();
@@ -2384,6 +2396,7 @@ static void onLedMode(lv_event_t *e) {
   showLight();
 }
 static void showLight() {
+  g_pendingShow = showLight;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -2485,7 +2498,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "qcen", g_qcEnable);
   nvs_set_i32(h, "lang", g_lang);
   nvs_set_i32(h, "hicon", g_hiConUser);
-  nvs_set_i32(h, "als", g_alsEnable);
+  nvs_set_i32(h, "alsth", g_alsTh);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -2503,7 +2516,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
-  if (nvs_get_i32(h, "als", &v) == ESP_OK) g_alsEnable = v ? 1 : 0;
+  if (nvs_get_i32(h, "alsth", &v) == ESP_OK && v >= 0 && v <= 200) g_alsTh = v;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
@@ -2615,18 +2628,18 @@ static void alsTask(void *) {
 // Apply a reading (UI task). Dark (reading 30 or less): the night level and the
 // standard dark look. Brighter: up to 100 % and the look chosen in SETUP
 // (bright text if standard was chosen). A small gap keeps it from flickering.
-#define ALS_DARK 30    // at or below: dark
-#define ALS_BACK 40    // at or above: light again
-#define ALS_FULL 70    // at or above: 100 %
+#define ALS_DARK g_alsTh         // at or below: dark (SETUP > LIGHT SWITCH)
+#define ALS_BACK (g_alsTh + 10)  // at or above: light again
+#define ALS_FULL (g_alsTh + 40)  // at or above: 100 %
 static int g_alsBri = -1;
 static bool g_alsDark = false;
 static void alsApply() {
   if (!g_alsEnable || g_alsLuma < 0) return;
   int L = g_alsLuma;
-  if (!g_alsDark && L <= ALS_DARK) g_alsDark = true;
-  else if (g_alsDark && L >= ALS_BACK) g_alsDark = false;
+  if (!g_alsDark && g_alsTh > 0 && L <= ALS_DARK) g_alsDark = true;
+  else if (g_alsDark && (g_alsTh == 0 || L >= ALS_BACK)) g_alsDark = false;
   int lo = g_dimBright < BRI_MIN ? BRI_MIN : g_dimBright;
-  int b = g_alsDark ? lo : L >= ALS_FULL ? 100 : lo + (100 - lo) * (L - ALS_DARK) / (ALS_FULL - ALS_DARK);
+  int b = g_alsDark ? lo : L >= ALS_FULL ? 100 : L <= ALS_DARK ? lo : lo + (100 - lo) * (L - ALS_DARK) / (ALS_FULL - ALS_DARK);
   if (b < lo) b = lo;
   if (!g_slept && (g_alsBri < 0 || abs(b - g_alsBri) >= 3 || (b == lo) != (g_alsBri == lo))) {
     g_alsBri = b;
@@ -2635,8 +2648,7 @@ static void alsApply() {
   int want = g_alsDark ? 0 : (g_hiConUser == 0 ? 1 : g_hiConUser);
   if (want != g_hiCon) {
     g_hiCon = want;  // not saved: the sensor decides again next time
-    if (g_screen == 0) showDashboard();
-    else if (g_screen == 1) showOverview();
+    if (g_lastShow) g_lastShow();  // redraw the open screen in the new look
   }
 }
 
@@ -2821,6 +2833,7 @@ static void onClockSave(lv_event_t *) {
 }
 static void onClockBack(lv_event_t *) { showSettings(); }
 static void showClock() {
+  g_pendingShow = nullptr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -3038,6 +3051,7 @@ static void drawKeypad(lv_obj_t *scr) {
 }
 
 static void showWifi() {
+  g_pendingShow = nullptr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -3163,6 +3177,7 @@ static lv_obj_t *makeQr(lv_obj_t *parent, const char *data, int scale) {
 
 // ---- SIRI / WEB screen: access URL + shortcut install QR ----
 static void showSiri() {
+  g_pendingShow = showSiri;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -3224,6 +3239,7 @@ static void onRestoreNow(lv_event_t *) {
   }
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
+static void showAlsTh();  // light switch level (defined below)
 static void showUpdate();
 static void showVersions();              // beta version picker / downgrade (defined below)
 static void onOpenVersions(lv_event_t *);
@@ -3253,6 +3269,7 @@ static void onBetaDone() {
   showBetaWord();
 }
 static void showBetaWord() {
+  g_pendingShow = nullptr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_wifiPwLbl = nullptr;
@@ -3275,6 +3292,7 @@ static void showBetaWord() {
   drawKeypad(scr);
 }
 static void showUpdate() {
+  g_pendingShow = showUpdate;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = updateTick;  // poll OTA state so the screen leaves "Checking..." on its own
@@ -3532,6 +3550,7 @@ static void onVerReload(lv_event_t *) { g_verPending[0] = 0; bluetti_ota_list_fe
 static void onOpenVersions(lv_event_t *) { g_verPending[0] = 0; bluetti_ota_list_fetch(); showVersions(); }
 
 static void showVersions() {
+  g_pendingShow = showVersions;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = versionsTick;
@@ -3690,6 +3709,7 @@ static void onLangToggle(lv_event_t *) {
 }
 
 static void showSettings() {
+  g_pendingShow = showSettings;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_settingsActive = true;  // a second SETUP press now opens FIRMWARE
@@ -3747,19 +3767,11 @@ static void showSettings() {
   });
   {
     char als[64];
-    if (!g_alsEnable && g_alsCrashed) snprintf(als, sizeof(als), "off  -  turned off after a freeze");
-    else if (!g_alsEnable) snprintf(als, sizeof(als), "off  -  tap to turn on");
-    else if (g_alsErr) snprintf(als, sizeof(als), "on  -  camera not available");
-    else if (g_alsLuma < 0) snprintf(als, sizeof(als), "on  -  measuring...");
-    else snprintf(als, sizeof(als), "on  -  light %d / 255  -  tap to turn off", (int)g_alsLuma);
-    setRow(list, y, "LIGHT SENSOR (CAMERA)", als, C_LIGHT, false, [](lv_event_t *) {
-      g_alsEnable = !g_alsEnable;
-      g_alsCrashed = false;
-      if (g_alsEnable) g_alsNow = 1;
-      else { g_alsBri = -1; g_alsDark = false; g_hiCon = g_hiConUser; applyAutoDim(true); }
-      ui_settings_save();
-      showSettings();
-    });
+    if (g_alsCrashed) snprintf(als, sizeof(als), "camera stopped this boot (froze)");
+    else if (g_alsErr) snprintf(als, sizeof(als), "camera not available");
+    else if (g_alsTh == 0) snprintf(als, sizeof(als), "off  -  now %d", (int)g_alsLuma);
+    else snprintf(als, sizeof(als), "dark at %d or less  -  now %d", g_alsTh, (int)g_alsLuma);
+    setRow(list, y, "LIGHT SWITCH", als, C_LIGHT, true, [](lv_event_t *) { showAlsTh(); });
   }
   setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
          C_LIGHT, false, onLangToggle);
@@ -3866,6 +3878,7 @@ static void onZipSet(lv_event_t *) {
   showZip();
 }
 static void showZip() {
+  g_pendingShow = showZip;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = zipTick;
@@ -3970,7 +3983,61 @@ static void hourStepper(lv_obj_t *scr, int x, int y, const char *label, int hour
   clk(plus, cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
 }
 
+// ---- light switch level: the camera reading at which the screen turns dark ----
+static lv_obj_t *g_alsNowLbl = nullptr, *g_alsThLbl = nullptr;
+static void alsThTick() {
+  static int64_t last = 0;
+  int64_t now = esp_timer_get_time();
+  if (now - last < 500000LL || !g_alsNowLbl) return;
+  last = now;
+  char t[48];
+  if (g_alsLuma < 0) snprintf(t, sizeof(t), "now: -");
+  else snprintf(t, sizeof(t), g_alsDark ? "now: %d  (dark)" : "now: %d  (light)", (int)g_alsLuma);
+  setTxt(g_alsNowLbl, t, &lv_font_montserrat_48);
+}
+static void showAlsTh() {
+  g_pendingShow = showAlsTh;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "LIGHT SWITCH", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  g_alsNowLbl = lbl(scr, "now: -", C_GREEN, &lv_font_montserrat_48, 250, 140);
+  lbl(scr, "SWITCH TO DARK AT", C_DIM, &lv_font_montserrat_28, 250, 240);
+  lv_obj_t *sl = lv_slider_create(scr);
+  lv_obj_set_pos(sl, 250, 290);
+  lv_obj_set_size(sl, 640, 34);
+  lv_slider_set_range(sl, 0, 150);
+  lv_slider_set_value(sl, g_alsTh, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(sl, TC(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(sl, TC(C_CYAN), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(sl, TC(C_CYAN), LV_PART_KNOB);
+  char v[24];
+  if (g_alsTh) snprintf(v, sizeof(v), "%d", g_alsTh);
+  else snprintf(v, sizeof(v), "off");
+  g_alsThLbl = lbl(scr, v, C_LIGHT, &lv_font_montserrat_48, 920, 276);
+  lv_obj_add_event_cb(sl, [](lv_event_t *e) {
+    g_alsTh = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
+    char t[24];
+    if (g_alsTh) snprintf(t, sizeof(t), "%d", g_alsTh);
+    else snprintf(t, sizeof(t), "off");
+    setTxt(g_alsThLbl, t, &lv_font_montserrat_48);
+  }, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(sl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
+  lbl(scr, "At this reading or below: dark look, night level.", C_DIM, &lv_font_montserrat_28, 250, 380);
+  lbl(scr, "Brighter again from +10, full brightness from +40.", C_DIM, &lv_font_montserrat_28, 250, 420);
+  lbl(scr, "0 = never dark (the level still follows the light).", C_DIM, &lv_font_montserrat_28, 250, 460);
+  lbl(scr, "Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_28, 250, 500);
+  lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clkFast(back, [](lv_event_t *) { g_alsNowLbl = nullptr; showSettings(); }, nullptr);
+  g_screenTick = alsThTick;
+  alsThTick();
+}
+
 static void showDim() {
+  g_pendingShow = showDim;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -4225,6 +4292,7 @@ static void statsArrows(lv_obj_t *p) {
   }
 }
 static void showStats() {
+  g_pendingShow = showStats;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -4562,6 +4630,7 @@ static void pwButton(lv_obj_t *scr, int x, int y, int w, const char *t, uint32_t
   clk(b, cb, LV_EVENT_CLICKED, nullptr);
 }
 static void showPw() {
+  g_pendingShow = nullptr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = pwTick;
@@ -4685,6 +4754,7 @@ static void onSubFwYes(lv_event_t *) {
 }
 static void onSubFwBack(lv_event_t *) { g_subAsk = false; showSettings(); }
 static void showSubFw() {
+  g_pendingShow = showSubFw;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = subFwTick;
@@ -4832,6 +4902,7 @@ static lv_obj_t *carLine(lv_obj_t *parent, int x, int y) {
 }
 
 static void showPrius() {
+  g_pendingShow = showPrius;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   bluetti_obd_view(true);  // talk to the adapter while this screen is open
@@ -4984,6 +5055,7 @@ static void showPrius() {
 }
 
 static void showDevice() {
+  g_pendingShow = showDevice;
   if (g_pwAsk >= 0) {  // just registered: go straight to the password entry when it needs one
     if (!bluetti_ble_slot_valid(g_pwAsk)) g_pwAsk = -1;
     else if (bluetti_ble_slot_locked(g_pwAsk)) { g_slotEdit = g_pwAsk; g_pwAsk = -1; openPw(); return; }
@@ -5370,6 +5442,7 @@ static void onDiagRelink(lv_event_t *) {
 }
 // QR for the phone: http://<Tab5>/logs.zip (same Wi-Fi). The phone saves one ZIP.
 static void showLogQr() {
+  g_pendingShow = showLogQr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -5395,6 +5468,7 @@ static void showLogQr() {
   lbl(scr, "register surveys, frame logs, the last 3 days. No passwords.", C_DIM, &lv_font_montserrat_20, 640, 478);
 }
 static void showDiag() {
+  g_pendingShow = showDiag;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = diagTick;
@@ -5552,6 +5626,7 @@ static void onSdRmDir(lv_event_t *) {  // held: delete the folder on screen, the
 }
 static void onSdScroll(lv_event_t *e) { g_sdScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_target(e)); }
 static void showSdFiles() {
+  g_pendingShow = showSdFiles;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -5646,6 +5721,7 @@ static void onSdDelete(lv_event_t *) {  // held: delete the open file
   showSdFiles();
 }
 static void showSdFile() {
+  g_pendingShow = showSdFile;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -5863,6 +5939,7 @@ static void ecoRow(lv_obj_t *scr, int y, const char *label, int on, int w, int h
   clk(hb, hCb, LV_EVENT_CLICKED, nullptr);
 }
 static void showEco() {
+  g_pendingShow = showEco;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -5931,6 +6008,7 @@ static void onConfigOpen(lv_event_t *) {
   showConfig();
 }
 static void showConfig() {
+  g_pendingShow = showConfig;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -5989,6 +6067,7 @@ static void showConfig() {
 }
 
 static void showSlot() {
+  g_pendingShow = showSlot;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_liveSub = showSlot;  // auto-refresh so RELINK status change is visible
@@ -6123,6 +6202,7 @@ static void onCommonClear(lv_event_t *) {
 }
 static void onCommonBack(lv_event_t *) { memset(g_cpwBuf, 0, sizeof(g_cpwBuf)); showSettings(); }
 static void showCommonPw() {
+  g_pendingShow = nullptr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_wifiPwLbl = nullptr;
@@ -6206,6 +6286,7 @@ static void showNick(bool forced) {
 // over its Modbus slave address): SOC / voltage / current / temperature.
 static void onPacksBack(lv_event_t *) { showSlot(); }
 static void showPacks() {
+  g_pendingShow = showPacks;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_liveSub = showPacks;  // re-render as the poll fills each node's telemetry
@@ -6259,6 +6340,7 @@ static void showPacks() {
 
 // 0-9 keypad for entering the rated capacity by hand
 static void showCapPad() {
+  g_pendingShow = nullptr;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
@@ -6669,9 +6751,8 @@ static void uiMain(void *) {
     esp_reset_reason_t rr = esp_reset_reason();
     bool abnormal = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
     if (s_alsInflight == ALS_INFLIGHT && abnormal && g_alsEnable) {
-      g_alsEnable = 0;  // the camera was on when it froze: off, so it can't loop
+      g_alsEnable = 0;  // the camera was on when it froze: off for this boot, so it can't loop
       g_alsCrashed = true;
-      ui_settings_save();
       ui_event(-1, "light sensor off (froze with camera)", "");
     }
     s_alsInflight = 0;

@@ -2695,20 +2695,33 @@ static void shotWrite(void *arg) {
   bool ok = false;
   FILE *f = fopen(path, "wb");
   if (f) {
-    const uint32_t W = 1280, H = 720, row = W * 2, img = row * H, off = 14 + 40 + 12;
+    // 24-bit BMP: every viewer opens it (the 16-bit RGB565 "bitfields" kind
+    // was refused by some phones and PCs). 2.7 MB.
+    const uint32_t W = 1280, H = 720, row = W * 3, img = row * H, off = 14 + 40;
     uint8_t h[off];
     memset(h, 0, sizeof(h));
     auto u16 = [&](int o, uint32_t v) { h[o] = v; h[o + 1] = v >> 8; };
     auto u32 = [&](int o, uint32_t v) { u16(o, v & 0xFFFF); u16(o + 2, v >> 16); };
     h[0] = 'B'; h[1] = 'M';
     u32(2, off + img); u32(10, off);
-    u32(14, 40); u32(18, W); u32(22, H); u16(26, 1); u16(28, 16);
-    u32(30, 3);  // BI_BITFIELDS: RGB565
+    u32(14, 40); u32(18, W); u32(22, H); u16(26, 1); u16(28, 24);
+    u32(30, 0);  // BI_RGB
     u32(34, img); u32(38, 2835); u32(42, 2835);
-    u32(54, 0xF800); u32(58, 0x07E0); u32(62, 0x001F);
     ok = fwrite(h, 1, off, f) == off;
-    for (int y = (int)H - 1; ok && y >= 0; y--)  // BMP rows go bottom-up
-      ok = fwrite(sh->px + (size_t)y * sh->stride, 1, row, f) == row;
+    uint8_t *line = (uint8_t *)heap_caps_malloc(row, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!line) ok = false;
+    for (int y = (int)H - 1; ok && y >= 0; y--) {  // BMP rows go bottom-up
+      const uint16_t *src = (const uint16_t *)(sh->px + (size_t)y * sh->stride);
+      for (uint32_t x = 0; x < W; x++) {
+        uint16_t c = src[x];
+        uint8_t r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+        line[x * 3 + 0] = (b << 3) | (b >> 2);  // BMP pixel order: B, G, R
+        line[x * 3 + 1] = (g << 2) | (g >> 4);
+        line[x * 3 + 2] = (r << 3) | (r >> 2);
+      }
+      ok = fwrite(line, 1, row, f) == row;
+    }
+    if (line) heap_caps_free(line);
     ok = (fclose(f) == 0) && ok;
   }
   heap_caps_free(sh->px);

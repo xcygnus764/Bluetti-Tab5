@@ -6692,7 +6692,7 @@ static void sdLogTick() {
   }
   {  // per-minute internal-heap trend (reboot-on-AC-off investigation)
     unsigned fk, mk; heapInfo(fk, mk);
-    FILE *hf = fopen(SD_DATA "/heaplog.csv", "a");
+    FILE *hf = fopen(SD_LOGS "/heaplog.csv", "a");
     if (hf) { fprintf(hf, "%s,%u,%u\n", ts, fk, mk); fclose(hf); }
   }
   bool isNew = (access(fn, F_OK) != 0);

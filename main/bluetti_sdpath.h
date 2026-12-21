@@ -1,7 +1,7 @@
 // Where each kind of file lives on the SD card.
 //   DATA/    other CSV logs; the 1-minute records by year and month:
 //            DATA/YYYY/MM/YYYYMMDD.CSV
-//   LOGS/    restart / operation history, frame logs, register surveys, OBD log
+//   LOGS/    restart / operation history, frame logs, register surveys, OBD log, heap log
 //   SCREEN/  screenshots (SCRnnn.BMP)
 //   (root)   the settings backup, and anything else
 // Names stay 8.3 (FATFS long names are off). Files from the old flat layout
@@ -27,6 +27,7 @@ static inline bool sd_ends(const char *n, const char *ext) {
 // The folder a file of this name belongs in.
 static inline const char *sd_dir_for(const char *n) {
   if (sd_ends(n, ".bmp") && strncasecmp(n, "scr", 3) == 0) return SD_SHOTS;
+  if (strcasecmp(n, "heaplog.csv") == 0) return SD_LOGS;  // a diagnostic, not a record
   if (sd_ends(n, ".csv")) return SD_DATA;
   if (sd_ends(n, ".txt") &&
       (strcasecmp(n, "boot.txt") == 0 || strcasecmp(n, "events.txt") == 0 || strncasecmp(n, "flog", 4) == 0 ||
@@ -88,6 +89,11 @@ static inline void bluetti_sd_migrate() {
     while (struct dirent *e = readdir(d))
       if (e->d_type != DT_DIR && strcmp(sd_dir_for(e->d_name), SD_ROOT) != 0) names.push_back(e->d_name);
     closedir(d);
+  }
+  {  // the first folder version put HEAPLOG.CSV in DATA
+    struct stat st;
+    if (stat(SD_DATA "/HEAPLOG.CSV", &st) == 0 && stat(SD_LOGS "/HEAPLOG.CSV", &st) != 0)
+      rename(SD_DATA "/HEAPLOG.CSV", SD_LOGS "/HEAPLOG.CSV");
   }
   for (const std::string &nm : names) {
     char src[300], dst[300];

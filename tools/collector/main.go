@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-const appVersion = "2026-12-21i"
+const appVersion = "2026-12-21j"
 
 //go:embed page.html
 var page []byte
@@ -312,7 +312,7 @@ func guard(h http.Handler) http.Handler {
 			return
 		}
 		if r.URL.Path != "/" && r.URL.Path != "/state" && r.URL.Path != "/summary" && r.URL.Path != "/ports" &&
-			r.URL.Path != "/days" && r.URL.Path != "/day" &&
+			r.URL.Path != "/days" && r.URL.Path != "/day" && r.URL.Path != "/agg" &&
 			r.Header.Get("X-DP") != "1" {
 			http.Error(w, "forbidden", 403)
 			return
@@ -386,6 +386,105 @@ func dayData(d string) map[string]*dayUnit {
 		u.Rows = append(u.Rows, row)
 	}
 	return out
+}
+
+// ---- month / year totals for the bar graphs ----
+// /agg?p=m&k=YYYYMM -> one bucket per day; /agg?p=y&k=YYYY -> one per month
+type aggB struct {
+	In, Out  float64
+	SocMin   int
+	SocMax   int
+	TSum, TN float64
+	Minutes  int
+}
+
+func aggData(period, key string) (map[string]map[string]any, int) {
+	nb := 12
+	if period == "m" {
+		if len(key) != 6 {
+			return nil, 0
+		}
+		y, _ := strconv.Atoi(key[:4])
+		m, _ := strconv.Atoi(key[4:])
+		nb = time.Date(y, time.Month(m)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	} else if len(key) != 4 {
+		return nil, 0
+	}
+	units := map[string][]*aggB{}
+	models := map[string]string{}
+	for _, p := range dayPaths() {
+		d := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+		if !strings.HasPrefix(d, key) {
+			continue
+		}
+		var bi int
+		if period == "m" {
+			bi, _ = strconv.Atoi(d[6:8])
+		} else {
+			bi, _ = strconv.Atoi(d[4:6])
+		}
+		bi--
+		if bi < 0 || bi >= nb {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			c := strings.Split(sc.Text(), ",")
+			if len(c) < 11 || c[0] == "time" {
+				continue
+			}
+			u := c[1]
+			if units[u] == nil {
+				units[u] = make([]*aggB, nb)
+				for i := range units[u] {
+					units[u][i] = &aggB{SocMin: -1, SocMax: -1}
+				}
+			}
+			models[u] = c[2]
+			b := units[u][bi]
+			ai, _ := strconv.ParseFloat(c[4], 64)
+			di, _ := strconv.ParseFloat(c[5], 64)
+			ao, _ := strconv.ParseFloat(c[6], 64)
+			do, _ := strconv.ParseFloat(c[7], 64)
+			b.In += (ai + di) / 60
+			b.Out += (ao + do) / 60
+			if soc, err := strconv.Atoi(c[3]); err == nil && soc >= 0 && soc <= 100 {
+				if b.SocMin < 0 || soc < b.SocMin {
+					b.SocMin = soc
+				}
+				if soc > b.SocMax {
+					b.SocMax = soc
+				}
+			}
+			if t, err := strconv.ParseFloat(c[10], 64); err == nil && t != -100 {
+				b.TSum += t
+				b.TN++
+			}
+			b.Minutes++
+		}
+		f.Close()
+	}
+	out := map[string]map[string]any{}
+	for u, bs := range units {
+		var rows [][]any
+		for _, b := range bs {
+			var t any
+			if b.TN > 0 {
+				t = b.TSum / b.TN
+			}
+			var smin, smax any
+			if b.SocMin >= 0 {
+				smin, smax = b.SocMin, b.SocMax
+			}
+			rows = append(rows, []any{b.In, b.Out, smin, smax, t, b.Minutes})
+		}
+		out[u] = map[string]any{"model": models[u], "b": rows}
+	}
+	return out, nb
 }
 
 func openBrowser(url string) {
@@ -491,6 +590,13 @@ func main() {
 	})
 	mux.HandleFunc("/day", func(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, map[string]any{"units": dayData(r.URL.Query().Get("d"))})
+	})
+	mux.HandleFunc("/agg", func(w http.ResponseWriter, r *http.Request) {
+		u, n := aggData(r.URL.Query().Get("p"), r.URL.Query().Get("k"))
+		if u == nil {
+			u = map[string]map[string]any{}
+		}
+		jsonOut(w, map[string]any{"units": u, "n": n})
 	})
 	mux.HandleFunc("/ports", func(w http.ResponseWriter, r *http.Request) {
 		ps := listPorts()

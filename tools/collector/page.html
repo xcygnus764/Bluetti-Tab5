@@ -19,6 +19,7 @@ td.l,th.l{text-align:left}
 .ok{color:#5fd38a}.ng{color:#f5b53a}
 small{color:#6f8794}
 canvas{display:block;width:100%;height:190px;margin:10px 0 2px;background:#0b141c;border-radius:8px;touch-action:none}
+.tabs button{margin-right:0;border-radius:0}.tabs button:first-child{border-radius:8px 0 0 8px}.tabs button:last-child{border-radius:0 8px 8px 0;margin-right:10px}.tabs button.on{background:#43e0f0;color:#0b0f17}
 .ct{color:#8fd0ff;font-size:14px;margin-top:10px}
 .lg span{display:inline-block;margin-right:14px;font-size:13px}
 .lg i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
@@ -58,16 +59,16 @@ canvas{display:block;width:100%;height:190px;margin:10px 0 2px;background:#0b141
 </div>
 
 <div class="card">
-  <h2 style="margin-top:0">1日のグラフ</h2>
+  <h2 style="margin-top:0">グラフ</h2>
   <div class="row">
-    <button onclick="dayStep(1)">◀ 前の日</button>
-    <select id="gday" onchange="drawDay()"></select>
-    <button onclick="dayStep(-1)">次の日 ▶</button>
-    <select id="gunit" onchange="drawDay()"></select>
+    <span class="tabs"><button id="pd" onclick="setP('d')">日</button><button id="pm" onclick="setP('m')">月</button><button id="py" onclick="setP('y')">年</button></span>
+    <button onclick="gStep(-1)">◀</button> <b id="glabel" style="display:inline-block;min-width:120px;text-align:center">-</b> <button onclick="gStep(1)">▶</button>
+    <select id="gunit" onchange="gDraw()"></select>
+    <select id="gsel" onchange="gDraw()"><option value="">グラフ：すべて</option></select>
     <button onclick="loadDays()">最新にする</button>
   </div>
   <div id="charts"></div>
-  <small>グラフの上を指やマウスでなぞると、その時刻の値が出ます。</small>
+  <small>グラフの上を指やマウスでなぞると、その時刻（日・月）の値が出ます。「グラフ」でひとつを選ぶと大きく出します。</small>
 </div>
 
 <div class="card">
@@ -96,59 +97,86 @@ function flash(){const port=document.getElementById('port').value;if(!port){aler
   if(!confirm(port+' の '+what+'を書き込みます。よろしいですか？'))return;
   fetch('/flash',{method:'POST',headers:{'X-DP':'1'},body:JSON.stringify({port:port,target:t,pw:pw})}).then(r=>{if(!r.ok)alert('書き込みを始められません（書き込み中かもしれません）');setTimeout(refresh,300);});}
 
-// ---- 1-day graphs ----
-let DAY=null, DAYS=[];
-const CH=[
-  {t:'残量（%）',s:[{k:1,n:'残量',c:'#5fd38a'}],min:0,max:100},
-  {t:'入力（W）',s:[{k:2,n:'AC 入力',c:'#43e0f0'},{k:3,n:'DC 入力（ソーラーなど）',c:'#f5b53a'}],min:0},
-  {t:'出力（W）',s:[{k:4,n:'AC 出力',c:'#ff8a8a'},{k:5,n:'DC 出力',c:'#c792ea'}],min:0},
-  {t:'電池の電圧（V）',s:[{k:6,n:'電圧',c:'#8fd0ff'}]},
-  {t:'電池の電流（A）',s:[{k:7,n:'電流',c:'#f5b53a'}]},
-  {t:'温度（℃）',s:[{k:8,n:'温度',c:'#ff9f6b'}]},
-  {t:'残り（Wh）',s:[{k:9,n:'残り Wh',c:'#5fd38a'}],min:0},
+// ---- graphs: day (1-minute lines), month (per day), year (per month) ----
+let P='d', DAYS=[], DIDX=0, YM='', YY='', GD=null;
+const DCH=[
+  {id:'soc',t:'残量（%）',s:[{k:1,n:'残量',c:'#5fd38a'}],min:0,max:100},
+  {id:'in',t:'入力（W）',s:[{k:2,n:'AC 入力',c:'#43e0f0'},{k:3,n:'DC 入力（ソーラーなど）',c:'#f5b53a'}],min:0},
+  {id:'out',t:'出力（W）',s:[{k:4,n:'AC 出力',c:'#ff8a8a'},{k:5,n:'DC 出力',c:'#c792ea'}],min:0},
+  {id:'v',t:'電池の電圧（V）',s:[{k:6,n:'電圧',c:'#8fd0ff'}]},
+  {id:'a',t:'電池の電流（A）',s:[{k:7,n:'電流',c:'#f5b53a'}]},
+  {id:'t',t:'温度（℃）',s:[{k:8,n:'温度',c:'#ff9f6b'}]},
+  {id:'wh',t:'残り（Wh）',s:[{k:9,n:'残り Wh',c:'#5fd38a'}],min:0},
 ];
-function loadDays(){fetch('/days').then(r=>r.json()).then(a=>{DAYS=a||[];const s=document.getElementById('gday');const cur=s.value;
-  s.innerHTML=DAYS.map(d=>`<option value="${d}">${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6,8)}</option>`).join('')||'<option value="">記録なし</option>';
-  if(cur&&DAYS.includes(cur))s.value=cur;drawDay();});}
-function dayStep(k){const s=document.getElementById('gday');const i=s.selectedIndex+k;if(i>=0&&i<s.options.length){s.selectedIndex=i;drawDay();}}
-function drawDay(){const d=document.getElementById('gday').value;if(!d){document.getElementById('charts').innerHTML='';return;}
-  fetch('/day?d='+d).then(r=>r.json()).then(j=>{DAY=j.units||{};const us=document.getElementById('gunit');const cur=us.value;
-    const ks=Object.keys(DAY).sort((a,b)=>a-b);
-    us.innerHTML=ks.map(k=>`<option value="${k}">${k}号機 ${esc(DAY[k].model)}</option>`).join('');
-    if(cur&&ks.includes(cur))us.value=cur;
-    const box=document.getElementById('charts');box.innerHTML='';
-    const u=DAY[us.value];if(!u)return;
-    CH.forEach((c,i)=>{const has=u.rows.some(r=>c.s.some(x=>r[x.k]!=null));if(!has)return;
-      const t=document.createElement('div');t.className='ct';t.innerHTML=esc(c.t)+' <span class=lg>'+c.s.map(x=>`<span><i style="background:${x.c}"></i>${esc(x.n)}</span>`).join('')+'</span>';
-      const cv=document.createElement('canvas');box.appendChild(t);box.appendChild(cv);plot(cv,u.rows,c,null);
-      const mv=e=>{const b=cv.getBoundingClientRect();const p=e.touches?e.touches[0]:e;plotAll(((p.clientX-b.left)/b.width));};
-      cv.addEventListener('mousemove',mv);cv.addEventListener('touchmove',e=>{mv(e);e.preventDefault();},{passive:false});
-      cv.addEventListener('mouseleave',()=>plotAll(null));});
-  });}
-function plotAll(fx){const u=DAY[document.getElementById('gunit').value];if(!u)return;
-  const cvs=[...document.querySelectorAll('#charts canvas')];let i=0;
-  CH.forEach(c=>{if(!u.rows.some(r=>c.s.some(x=>r[x.k]!=null)))return;plot(cvs[i++],u.rows,c,fx);});}
+const ACH=[
+  {id:'e',t:'電力量（Wh）',s:[{k:0,n:'入力',c:'#43e0f0'},{k:1,n:'出力',c:'#ff8a8a'}],bars:true,min:0,all:true},
+  {id:'soc',t:'残量の範囲（%）',s:[{k:2,k2:3,n:'最小〜最大',c:'#5fd38a'}],range:true,min:0,max:100},
+  {id:'t',t:'平均温度（℃）',s:[{k:4,n:'平均',c:'#ff9f6b'}],bars:true},
+  {id:'h',t:'記録した時間（時間）',s:[{k:5,n:'時間',c:'#8fd0ff',div:60}],bars:true,min:0,all:true},
+];
+function setP(p){P=p;['d','m','y'].forEach(x=>document.getElementById('p'+x).classList.toggle('on',x==P));
+  const ch=P=='d'?DCH:ACH;const gs=document.getElementById('gsel');const cur=gs.value;
+  gs.innerHTML='<option value="">グラフ：すべて</option>'+ch.map(c=>`<option value="${c.id}">${esc(c.t)}</option>`).join('');
+  if(ch.some(c=>c.id==cur))gs.value=cur; gLoad();}
+function loadDays(){fetch('/days').then(r=>r.json()).then(a=>{DAYS=a||[];DIDX=0;
+  if(DAYS.length){YM=DAYS[0].slice(0,6);YY=DAYS[0].slice(0,4);}else{const n=new Date();YY=''+n.getFullYear();YM=YY+String(n.getMonth()+1).padStart(2,'0');}
+  setP(P);});}
+function gStep(k){ // ◀ = older, ▶ = newer
+  if(P=='d'){const i=DIDX-k;if(i>=0&&i<DAYS.length){DIDX=i;gLoad();}}
+  else if(P=='m'){let y=+YM.slice(0,4),m=+YM.slice(4)+k;if(m<1){m=12;y--;}if(m>12){m=1;y++;}YM=y+String(m).padStart(2,'0');gLoad();}
+  else{YY=''+(+YY+k);gLoad();}}
+function gLoad(){const L=document.getElementById('glabel');
+  if(P=='d'){const d=DAYS[DIDX];L.textContent=d?d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6,8):'記録なし';
+    if(!d){GD=null;gDraw();return;}fetch('/day?d='+d).then(r=>r.json()).then(j=>{GD={units:j.units||{}};gUnits(false);gDraw();});}
+  else{const k=P=='m'?YM:YY;L.textContent=P=='m'?YM.slice(0,4)+'年'+(+YM.slice(4))+'月':YY+'年';
+    fetch('/agg?p='+P+'&k='+k).then(r=>r.json()).then(j=>{GD={units:j.units||{},n:j.n};gUnits(true);gDraw();});}}
+function gUnits(all){const us=document.getElementById('gunit');const cur=us.value;const ks=Object.keys(GD.units).sort((a,b)=>a-b);
+  us.innerHTML=(all&&ks.length>1?'<option value="all">全号機の合計</option>':'')+ks.map(k=>`<option value="${k}">${k}号機 ${esc(GD.units[k].model)}</option>`).join('');
+  if([...us.options].some(o=>o.value==cur))us.value=cur;}
+function gSeries(){const u=document.getElementById('gunit').value;if(!GD)return null;
+  if(P=='d')return GD.units[u]?GD.units[u].rows:null;
+  if(u=='all'){const ks=Object.keys(GD.units);const n=GD.n;const b=[];for(let i=0;i<n;i++){let a=[0,0,null,null,null,0];
+      ks.forEach(k=>{const r=GD.units[k].b[i];a[0]+=r[0];a[1]+=r[1];a[5]+=r[5];});b.push(a);}return b;}
+  return GD.units[u]?GD.units[u].b:null;}
+function gDraw(){const box=document.getElementById('charts');box.innerHTML='';const rows=gSeries();if(!rows)return;
+  const one=document.getElementById('gsel').value,all=document.getElementById('gunit').value=='all';
+  const ch=(P=='d'?DCH:ACH).filter(c=>(!one||c.id==one)&&(!all||c.all));
+  ch.forEach(c=>{
+    if(!rows.some(r=>c.s.some(x=>r[x.k]!=null)))return;
+    const t=document.createElement('div');t.className='ct';t.innerHTML=esc(c.t)+' <span class=lg>'+c.s.map(x=>`<span><i style="background:${x.c}"></i>${esc(x.n)}</span>`).join('')+'</span>';
+    const cv=document.createElement('canvas');if(one)cv.style.height='420px';box.appendChild(t);box.appendChild(cv);cv._c=c;plot(cv,rows,c,null);
+    const mv=e=>{const bb=cv.getBoundingClientRect();const p=e.touches?e.touches[0]:e;plotAll((p.clientX-bb.left)/bb.width);};
+    cv.addEventListener('mousemove',mv);cv.addEventListener('touchmove',e=>{mv(e);e.preventDefault();},{passive:false});
+    cv.addEventListener('mouseleave',()=>plotAll(null));});}
+function plotAll(fx){const rows=gSeries();if(!rows)return;document.querySelectorAll('#charts canvas').forEach(cv=>plot(cv,rows,cv._c,fx));}
+function fmt(v){return v==null?'-':(Math.abs(v)<100&&v%1?v.toFixed(Math.abs(v)<10?2:1):Math.round(v));}
 function plot(cv,rows,c,fx){
   const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;
   const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,W,H);
-  const L=52,R=12,T=10,B=24,pw=W-L-R,ph=H-T-B;
-  let lo=Infinity,hi=-Infinity;rows.forEach(r=>c.s.forEach(x=>{const v=r[x.k];if(v!=null){lo=Math.min(lo,v);hi=Math.max(hi,v);}}));
+  const L=56,R=12,T=10,B=24,pw=W-L-R,ph=H-T-B,day=P=='d',n=day?1440:rows.length;
+  const val=(r,x,k)=>{let v=r[k??x.k];return v==null?null:(x.div?v/x.div:v);};
+  let lo=Infinity,hi=-Infinity;rows.forEach(r=>c.s.forEach(x=>{[x.k,x.k2].forEach(k=>{if(k==null)return;const v=val(r,x,k);if(v!=null){lo=Math.min(lo,v);hi=Math.max(hi,v);}});}));
   if(c.min!=null)lo=Math.min(lo,c.min);if(c.max!=null)hi=Math.max(hi,c.max);
-  if(!(hi>lo)){hi=lo+1;lo=lo-1;}const pad=(hi-lo)*0.05;if(c.min==null)lo-=pad;if(c.max==null)hi+=pad;
-  const X=m=>L+m/1440*pw,Y=v=>T+(hi-v)/(hi-lo)*ph;
+  if(!isFinite(lo)){lo=0;hi=1;}if(!(hi>lo)){hi=lo+1;lo=lo-1;}const pad=(hi-lo)*0.05;if(c.min==null)lo-=pad;if(c.max==null)hi+=pad;
+  const X=m=>L+m/n*pw,Y=v=>T+(hi-v)/(hi-lo)*ph;
   g.font='11px sans-serif';g.fillStyle='#6f8794';g.strokeStyle='#1c2a36';g.lineWidth=1;
-  for(let h=0;h<=24;h+=3){const x=X(h*60);g.beginPath();g.moveTo(x,T);g.lineTo(x,T+ph);g.stroke();g.fillText(h+'時',x-10,H-7);}
-  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(L+pw,y);g.stroke();
-    g.fillText(Math.abs(hi-lo)<10?v.toFixed(1):Math.round(v),4,y+4);}
-  c.s.forEach(x=>{g.strokeStyle=x.c;g.lineWidth=1.6;g.beginPath();let on=false,pm=-9;
-    rows.forEach(r=>{const v=r[x.k];if(v==null||r[0]-pm>3){on=false;}if(v!=null){const px=X(r[0]),py=Y(v);on?g.lineTo(px,py):g.moveTo(px,py);on=true;pm=r[0];}});g.stroke();});
-  if(fx!=null&&fx>=0&&fx<=1){const m=(fx*W-L)/pw*1440;if(m>=0&&m<=1440){
-    let best=null;rows.forEach(r=>{if(best==null||Math.abs(r[0]-m)<Math.abs(best[0]-m))best=r;});
-    if(best){const x=X(best[0]);g.strokeStyle='#e6f2f0';g.lineWidth=1;g.beginPath();g.moveTo(x,T);g.lineTo(x,T+ph);g.stroke();
-      const hm=String(Math.floor(best[0]/60)).padStart(2,'0')+':'+String(best[0]%60).padStart(2,'0');
-      const txt=hm+'  '+c.s.map(s=>s.n+' '+(best[s.k]==null?'-':(Math.abs(best[s.k])<100&&best[s.k]%1?best[s.k].toFixed(2):Math.round(best[s.k])))).join('  ');
-      g.font='12px sans-serif';const tw=g.measureText(txt).width+12;let tx=Math.min(x+8,W-tw-4);
-      g.fillStyle='rgba(8,14,20,0.9)';g.fillRect(tx,T+2,tw,20);g.fillStyle='#e6f2f0';g.fillText(txt,tx+6,T+16);}}}
+  if(day){for(let h=0;h<=24;h+=3){const x=X(h*60);g.beginPath();g.moveTo(x,T);g.lineTo(x,T+ph);g.stroke();g.fillText(h+'時',x-10,H-7);}}
+  else{const st=n>20?5:1;for(let i=0;i<n;i++){if((i+1)%st&&i!=0)continue;g.fillText((i+1)+(P=='m'?'日':'月'),X(i+0.5)-8,H-7);}}
+  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(L+pw,y);g.stroke();g.fillText(fmt(v),4,y+4);}
+  if(day){c.s.forEach(x=>{g.strokeStyle=x.c;g.lineWidth=1.6;g.beginPath();let on=false,pm=-9;
+    rows.forEach(r=>{const v=val(r,x);if(v==null||r[0]-pm>3)on=false;if(v!=null){const px=X(r[0]),py=Y(v);on?g.lineTo(px,py):g.moveTo(px,py);on=true;pm=r[0];}});g.stroke();});}
+  else{const bw=pw/n*0.8/c.s.length;rows.forEach((r,i)=>c.s.forEach((x,j)=>{const x0=X(i)+pw/n*0.1+j*bw;g.fillStyle=x.c;
+      if(c.range){const a=val(r,x,x.k),b=val(r,x,x.k2);if(a!=null&&b!=null)g.fillRect(x0,Y(b),bw,Math.max(2,Y(a)-Y(b)));}
+      else{const v=val(r,x);if(v!=null){const y0=Y(Math.max(lo,0));g.fillRect(x0,Math.min(Y(v),y0),bw,Math.max(1,Math.abs(y0-Y(v))));}}}));}
+  if(fx==null||fx<0||fx>1)return;
+  let best=null,label='';
+  if(day){const m=(fx*W-L)/pw*1440;if(m<0||m>1440)return;rows.forEach(r=>{if(best==null||Math.abs(r[0]-m)<Math.abs(best[0]-m))best=r;});
+    if(!best)return;label=String(Math.floor(best[0]/60)).padStart(2,'0')+':'+String(best[0]%60).padStart(2,'0');var bx=X(best[0]);}
+  else{const i=Math.floor((fx*W-L)/pw*n);if(i<0||i>=n)return;best=rows[i];label=(i+1)+(P=='m'?'日':'月');var bx=X(i+0.5);}
+  g.strokeStyle='#e6f2f0';g.lineWidth=1;g.beginPath();g.moveTo(bx,T);g.lineTo(bx,T+ph);g.stroke();
+  const txt=label+'  '+c.s.map(x=>x.n+' '+(c.range?fmt(val(best,x,x.k))+'〜'+fmt(val(best,x,x.k2)):fmt(val(best,x)))).join('  ');
+  g.font='12px sans-serif';const tw=g.measureText(txt).width+12;let tx=Math.min(bx+8,W-tw-4);
+  g.fillStyle='rgba(8,14,20,0.9)';g.fillRect(tx,T+2,tw,20);g.fillStyle='#e6f2f0';g.fillText(txt,tx+6,T+16);
 }
 function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 function refresh(){

@@ -238,10 +238,22 @@ void bluetti_wifi_begin(void) {
 void bluetti_wifi_tick(void) {
   if (!s_avail || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
   int64_t now = esp_timer_get_time();
-  if (now - s_lastPrefScan < 180000000LL || s_scanning) return;
+  // Every 30 s: an iPhone's Personal Hotspot only shows for about 90 s while
+  // nothing is joined to it, so 3 minutes often missed it (nonchan). The scan
+  // asks for that one name and stays short on each channel, so the Wi-Fi /
+  // Bluetooth radio is only busy for about a second.
+  if (now - s_lastPrefScan < 30000000LL || s_scanning) return;
   s_lastPrefScan = now;
+  s_ap_n = 0;
+  s_scanning = true;
   s_prefScan = true;
-  bluetti_wifi_scan_start();
+  wifi_scan_config_t sc;
+  memset(&sc, 0, sizeof(sc));
+  sc.ssid = (uint8_t *)s_cs[pref_slot()];
+  sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+  sc.scan_time.active.min = 30;
+  sc.scan_time.active.max = 60;
+  if (esp_wifi_scan_start(&sc, false) != ESP_OK) { s_scanning = false; s_prefScan = false; }
 }
 
 int bluetti_wifi_mode(void) { return s_mode; }

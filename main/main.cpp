@@ -1671,11 +1671,8 @@ static void showCharger1Dash(lv_obj_t *scr, const bluetti_live_t &L) {
   }
   cgArrow(scr, 562, 280, (L.cgFlow & 1) || L.cgAltW > 5 || L.cgOutW > 5 ? 1 : 0, C_AMBER);
   cgArrow(scr, 882, 280, (L.cgFlow & 2) || L.cgOutW > 5 ? 1 : 0, C_GREEN);
-  // totals
-  lv_obj_t *tb = panel(scr, mx, 410, 1049, 60, C_PANEL, C_PANEL_BD);
-  snprintf(sub, sizeof(sub), "TOTAL  IN %.1f kWh   OUT %.1f kWh", L.cgEnIn / 10.0f, L.cgEnOut / 10.0f);
-  lv_obj_t *tl = lbl(tb, sub, C_DIM, &lv_font_montserrat_28, 18, 0);
-  lv_obj_align(tl, LV_ALIGN_LEFT_MID, 18, 0);
+  // no TOTAL row: the Charger 1 doesn't count energy (stays 0.0), and the
+  // tester didn't want the Tab5 to count it either (masapp)
   // buttons
   int by = 504, bh = 202, bw = 335, gx = 22;
   const char *names[2] = {"OUTPUT", "SILENT"};

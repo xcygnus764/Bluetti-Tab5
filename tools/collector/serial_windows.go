@@ -22,6 +22,7 @@ var (
 	pRegOpenKeyExW      = adv.NewProc("RegOpenKeyExW")
 	pRegEnumValueW      = adv.NewProc("RegEnumValueW")
 	pRegCloseKey        = adv.NewProc("RegCloseKey")
+	pQueryDosDeviceW    = k32.NewProc("QueryDosDeviceW")
 )
 
 type dcb struct {
@@ -121,34 +122,78 @@ func (w *winPort) Close() error {
 	return syscall.CloseHandle(w.h)
 }
 
-// listPorts: the COM ports Windows knows now (HKLM\HARDWARE\DEVICEMAP\SERIALCOMM).
-// A USB one (the Tab5 / CoreS3 show up as USB serial) is marked.
+// listPorts: the COM ports Windows knows now. Two ways, joined: the registry
+// (HKLM\HARDWARE\DEVICEMAP\SERIALCOMM, which also says which are USB) and the
+// device name list (QueryDosDevice). What failed goes to the page's log.
 func listPorts() []portInfo {
+	seen := map[string]*portInfo{}
+	var out []*portInfo
+	add := func(name string, usb bool) {
+		name = strings.ToUpper(strings.TrimSpace(name))
+		if !strings.HasPrefix(name, "COM") || comNum(name) <= 0 {
+			return
+		}
+		if p := seen[name]; p != nil {
+			p.USB = p.USB || usb
+			return
+		}
+		p := &portInfo{Name: name, USB: usb}
+		seen[name] = p
+		out = append(out, p)
+	}
 	var key syscall.Handle
 	path, _ := syscall.UTF16PtrFromString(`HARDWARE\DEVICEMAP\SERIALCOMM`)
-	const hklm = 0x80000002
-	if r, _, _ := pRegOpenKeyExW.Call(hklm, uintptr(unsafe.Pointer(path)), 0, 0x20019, uintptr(unsafe.Pointer(&key))); r != 0 {
-		return nil
-	}
-	defer pRegCloseKey.Call(uintptr(key))
-	var out []portInfo
-	for i := 0; i < 256; i++ {
-		name := make([]uint16, 256)
-		nlen := uint32(len(name))
-		data := make([]uint16, 64)
-		dlen := uint32(len(data) * 2)
-		var typ uint32
-		r, _, _ := pRegEnumValueW.Call(uintptr(key), uintptr(i), uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&nlen)),
-			0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&data[0])), uintptr(unsafe.Pointer(&dlen)))
-		if r != 0 {
-			break
+	r, _, _ := pRegOpenKeyExW.Call(uintptr(0x80000002), uintptr(unsafe.Pointer(path)), 0, 0x20019, uintptr(unsafe.Pointer(&key)))
+	if r != 0 {
+		if r != 2 { // 2 = no key: no serial port at all
+			logf("COM ポートの一覧（レジストリ）が読めません: コード %d", r)
 		}
-		dev := syscall.UTF16ToString(name[:nlen])
-		com := syscall.UTF16ToString(data)
-		out = append(out, portInfo{Name: com, USB: strings.Contains(strings.ToUpper(dev), "USB")})
+	} else {
+		for i := 0; i < 256; i++ {
+			name := make([]uint16, 512)
+			nlen := uint32(len(name))
+			data := make([]uint16, 128)
+			dlen := uint32(len(data) * 2)
+			var typ uint32
+			e, _, _ := pRegEnumValueW.Call(uintptr(key), uintptr(i), uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&nlen)),
+				0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&data[0])), uintptr(unsafe.Pointer(&dlen)))
+			if e == 259 { // no more items
+				break
+			}
+			if e != 0 {
+				logf("COM ポートの一覧（レジストリ %d 番目）: コード %d", i, e)
+				continue
+			}
+			dev := syscall.UTF16ToString(name[:nlen])
+			add(syscall.UTF16ToString(data[:dlen/2]), strings.Contains(strings.ToUpper(dev), "USB"))
+		}
+		pRegCloseKey.Call(uintptr(key))
 	}
-	sort.Slice(out, func(a, b int) bool { return comNum(out[a].Name) < comNum(out[b].Name) })
-	return out
+	// all device names: "COM3", "COM12", ...
+	buf := make([]uint16, 65536)
+	n, _, e := pQueryDosDeviceW.Call(0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		logf("COM ポートの一覧（デバイス名）が読めません: %v", e)
+	} else {
+		start := 0
+		for i := 0; i < int(n); i++ {
+			if buf[i] == 0 {
+				if i > start {
+					add(syscall.UTF16ToString(buf[start:i]), false)
+				}
+				start = i + 1
+			}
+		}
+	}
+	res := make([]portInfo, 0, len(out))
+	for _, p := range out {
+		res = append(res, *p)
+	}
+	sort.Slice(res, func(a, b int) bool { return comNum(res[a].Name) < comNum(res[b].Name) })
+	if len(res) == 0 {
+		logf("COM ポートが見つかりません。Tab5 を USB でつなぎ、デバイスマネージャーの「ポート（COM と LPT）」に出ているか確かめてください")
+	}
+	return res
 }
 
 var _ = time.Second

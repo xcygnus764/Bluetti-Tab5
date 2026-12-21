@@ -70,9 +70,9 @@ function save(){
   fetch('/config',{method:'POST',headers:{'X-DP':'1'},body:JSON.stringify(c)}).then(r=>{if(!r.ok)alert('設定が正しくありません');edited=false;refresh();});
 }
 function tg(){document.getElementById('pwrow').style.display=document.getElementById('tgt').value=='tab5'?'':'none';}
-function ports(){fetch('/ports').then(r=>r.json()).then(a=>{const s=document.getElementById('port');const cur=s.value;
+function ports(){fetch('/ports').then(r=>{if(!r.ok)throw new Error('ports '+r.status);return r;}).then(r=>r.json()).then(a=>{const s=document.getElementById('port');const cur=s.value;
   s.innerHTML=a.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}${p.usb?'（USB）':''}</option>`).join('')||'<option value="">見つかりません</option>';
-  if(cur)s.value=cur; else {const u=a.find(p=>p.usb); if(u)s.value=u.name;}});}
+  if(cur)s.value=cur; else {const u=a.find(p=>p.usb); if(u)s.value=u.name;} refresh();}).catch(e=>alert('ポートの一覧が取れません: '+e));}
 function flash(){const port=document.getElementById('port').value;if(!port){alert('COM ポートを選んでください');return;}
   const t=document.getElementById('tgt').value,pw=t=='tab5'?document.getElementById('pw').value:'';
   const what=t=='tab5'?(pw?'Tab5 に検証版（ベータ）':'Tab5 に公開版（リリース）'):'CoreS3 子機に最新版';

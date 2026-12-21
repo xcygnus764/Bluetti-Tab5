@@ -72,7 +72,8 @@ using bluetti::Bytes;
 // text (for daylight; 1 is kept from the first two-step version), 2 light:
 // white background with dark text, made by turning the dark palette over. Screens are
 // rebuilt each time they are shown, so a change shows on the next screen.
-static int g_hiCon = 0;
+static int g_hiCon = 0;      // the look on screen now
+static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sensor may show standard in the dark
 static int g_alsEnable = 0;  // SETUP > LIGHT SENSOR (camera as a light meter, saved)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
@@ -2483,7 +2484,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "dmnd", g_dimEnd);
   nvs_set_i32(h, "qcen", g_qcEnable);
   nvs_set_i32(h, "lang", g_lang);
-  nvs_set_i32(h, "hicon", g_hiCon);
+  nvs_set_i32(h, "hicon", g_hiConUser);
   nvs_set_i32(h, "als", g_alsEnable);
   nvs_commit(h);
   nvs_close(h);
@@ -2501,7 +2502,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "dmnd", &v) == ESP_OK && v >= 0 && v <= 23) g_dimEnd = v;
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
-  if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = v;
+  if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
   if (nvs_get_i32(h, "als", &v) == ESP_OK) g_alsEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
@@ -2607,27 +2608,31 @@ static void alsTask(void *) {
     }
   }
 }
-// Apply a reading (UI task): screen level and, unless the white look is chosen,
-// standard / bright text.
-#define ALS_DARK 20     // at or below: the night level (AUTO DIM's brightness)
-#define ALS_BRIGHT 170  // at or above: 100 %
+// Apply a reading (UI task). Dark (reading 30 or less): the night level and the
+// standard dark look. Brighter: up to 100 % and the look chosen in SETUP
+// (bright text if standard was chosen). A small gap keeps it from flickering.
+#define ALS_DARK 30    // at or below: dark
+#define ALS_BACK 40    // at or above: light again
+#define ALS_FULL 70    // at or above: 100 %
 static int g_alsBri = -1;
+static bool g_alsDark = false;
 static void alsApply() {
   if (!g_alsEnable || g_alsLuma < 0) return;
   int L = g_alsLuma;
+  if (!g_alsDark && L <= ALS_DARK) g_alsDark = true;
+  else if (g_alsDark && L >= ALS_BACK) g_alsDark = false;
   int lo = g_dimBright < BRI_MIN ? BRI_MIN : g_dimBright;
-  int b = L <= ALS_DARK ? lo : L >= ALS_BRIGHT ? 100 : lo + (100 - lo) * (L - ALS_DARK) / (ALS_BRIGHT - ALS_DARK);
-  if (!g_slept && (g_alsBri < 0 || abs(b - g_alsBri) >= 3)) {
+  int b = g_alsDark ? lo : L >= ALS_FULL ? 100 : lo + (100 - lo) * (L - ALS_DARK) / (ALS_FULL - ALS_DARK);
+  if (b < lo) b = lo;
+  if (!g_slept && (g_alsBri < 0 || abs(b - g_alsBri) >= 3 || (b == lo) != (g_alsBri == lo))) {
     g_alsBri = b;
     espp::M5StackTab5::get().brightness((float)b);
   }
-  if (g_hiCon != 2) {
-    int want = L >= 150 ? 1 : L <= 110 ? 0 : g_hiCon;  // a gap between, so it doesn't flicker
-    if (want != g_hiCon) {
-      g_hiCon = want;  // not saved: the sensor decides again next time
-      if (g_screen == 0) showDashboard();
-      else if (g_screen == 1) showOverview();
-    }
+  int want = g_alsDark ? 0 : (g_hiConUser == 0 ? 1 : g_hiConUser);
+  if (want != g_hiCon) {
+    g_hiCon = want;  // not saved: the sensor decides again next time
+    if (g_screen == 0) showDashboard();
+    else if (g_screen == 1) showOverview();
   }
 }
 
@@ -3730,9 +3735,9 @@ static void showSettings() {
   else snprintf(sub, sizeof(sub), "off");
   setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
   setRow(list, y, "SCREEN COLOURS",
-         g_hiCon == 1 ? "bright text  -  tap: light" : g_hiCon == 2 ? "light  -  tap: standard" : "standard  -  tap: bright text", C_LIGHT,
+         g_hiConUser == 1 ? "bright text  -  tap: light" : g_hiConUser == 2 ? "light  -  tap: standard" : "standard  -  tap: bright text", C_LIGHT,
          false, [](lv_event_t *) {
-    g_hiCon = g_hiCon == 0 ? 1 : g_hiCon == 1 ? 2 : 0;  // standard -> bright text -> light
+    g_hiCon = g_hiConUser = g_hiConUser == 0 ? 1 : g_hiConUser == 1 ? 2 : 0;  // standard -> bright text -> light
     ui_settings_save();
     showSettings();
   });
@@ -3747,7 +3752,7 @@ static void showSettings() {
       g_alsEnable = !g_alsEnable;
       g_alsCrashed = false;
       if (g_alsEnable) g_alsNow = 1;
-      else { g_alsBri = -1; applyAutoDim(true); }
+      else { g_alsBri = -1; g_alsDark = false; g_hiCon = g_hiConUser; applyAutoDim(true); }
       ui_settings_save();
       showSettings();
     });

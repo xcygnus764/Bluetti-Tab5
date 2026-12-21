@@ -26,6 +26,7 @@
 #include "bluetti_weather.h"
 #include "bluetti_light.h"
 #include "bluetti_wifi.h"
+#include "bluetti_ota.h"
 
 static const char *TAG = "bluetti_web";
 static httpd_handle_t s_httpd = nullptr;
@@ -648,6 +649,97 @@ static esp_err_t h_sdfile(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// ---- data API for a PC analyzer (collects the 1-minute records over Wi-Fi) ----
+// /api/info  -> {"version":..., "columns":..., "units":[{"n":1,"name":..,"model":..}]}
+// /api/days  -> {"days":[{"d":"20261221","size":12345},...]}  (oldest first)
+// /api/csv?d=20261221[&from=BYTES] -> that day's CSV from byte BYTES on (the
+//    header line is the first line of the file); X-File-Size = the whole size,
+//    so an analyzer can fetch only what was added since last time.
+// Read only. Never the settings backup.
+static void jsonStr(std::string &o, const char *s) {
+  o += '"';
+  for (; *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
+    else if (c < 32) o += ' ';
+    else o += (char)c;
+  }
+  o += '"';
+}
+static esp_err_t sendJson(httpd_req_t *req, const std::string &j) {
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  return httpd_resp_send(req, j.data(), j.size());
+}
+static esp_err_t h_apiinfo(httpd_req_t *req) {
+  std::string j = "{\"version\":";
+  jsonStr(j, bluetti_ota_version());
+  j += ",\"columns\":\"time,unit,model,soc,ac_in,dc_in,ac_out,dc_out,pack_v,pack_a,temp_c,rem_wh\",\"units\":[";
+  bool first = true;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    if (!bluetti_ble_slot_valid(i)) continue;
+    char nm[24] = "";
+    bluetti_ble_slot_name(i, nm, sizeof(nm));
+    bluetti_live_t L;
+    bluetti_ble_get_live(i, &L);
+    char head[16];
+    snprintf(head, sizeof(head), "%s{\"n\":%d,", first ? "" : ",", i + 1);
+    j += head;
+    j += "\"name\":"; jsonStr(j, nm);
+    j += ",\"model\":"; jsonStr(j, L.model);
+    j += L.connected ? ",\"connected\":true}" : ",\"connected\":false}";
+    first = false;
+  }
+  j += "]}";
+  return sendJson(req, j);
+}
+static esp_err_t h_apidays(httpd_req_t *req) {
+  std::vector<std::string> days = sd_day_files();
+  std::sort(days.begin(), days.end());
+  std::string j = "{\"days\":[";
+  for (size_t i = 0; i < days.size(); i++) {
+    char full[64], e[64];
+    sd_path(full, sizeof(full), days[i].c_str());
+    struct stat st;
+    long sz = stat(full, &st) == 0 ? (long)st.st_size : 0;
+    snprintf(e, sizeof(e), "%s{\"d\":\"%.8s\",\"size\":%ld}", i ? "," : "", days[i].c_str(), sz);
+    j += e;
+  }
+  j += "]}";
+  return sendJson(req, j);
+}
+static esp_err_t h_apicsv(httpd_req_t *req) {
+  char d[16] = "", fr[16] = "";
+  if (!qarg(req, "d", d, sizeof(d)) || strlen(d) != 8) return sendText(req, "d=YYYYMMDD required");
+  for (int i = 0; i < 8; i++)
+    if (!isdigit((unsigned char)d[i])) return sendText(req, "bad d");
+  long from = qarg(req, "from", fr, sizeof(fr)) ? atol(fr) : 0;
+  char name[16], full[64];
+  snprintf(name, sizeof(name), "%s.CSV", d);
+  sd_path(full, sizeof(full), name);
+  struct stat st;
+  FILE *f = stat(full, &st) == 0 ? fopen(full, "rb") : nullptr;
+  if (!f) {
+    httpd_resp_set_status(req, "404 Not Found");
+    return httpd_resp_sendstr(req, "not found");
+  }
+  char sz[24];
+  snprintf(sz, sizeof(sz), "%ld", (long)st.st_size);
+  httpd_resp_set_type(req, "text/csv; charset=utf-8");
+  httpd_resp_set_hdr(req, "X-File-Size", sz);
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-File-Size");
+  if (from > 0 && from <= (long)st.st_size) fseek(f, from, SEEK_SET);
+  else if (from > (long)st.st_size) fseek(f, 0, SEEK_END);
+  char buf[2048];
+  size_t r;
+  while ((r = fread(buf, 1, sizeof(buf), f)) > 0)
+    if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) break;
+  fclose(f);
+  httpd_resp_send_chunk(req, nullptr, 0);
+  return ESP_OK;
+}
+
 // /logs.zip — every log a tester would send, in one ZIP, built on the fly.
 static bool zipToHttp(void *ctx, const void *p, size_t n) {
   return httpd_resp_send_chunk((httpd_req_t *)ctx, (const char *)p, n) == ESP_OK;
@@ -901,6 +993,9 @@ void bluetti_web_begin(void) {
   reg("/weather", HTTP_GET, h_weather);
   reg("/api/dump", HTTP_GET, h_dump);
   reg("/api/templog", HTTP_GET, h_templog);
+  reg("/api/info", HTTP_GET, h_apiinfo);
+  reg("/api/days", HTTP_GET, h_apidays);
+  reg("/api/csv", HTTP_GET, h_apicsv);
 
   if (!s_mdns && mdns_init() == ESP_OK) {
     mdns_hostname_set("bluetti");

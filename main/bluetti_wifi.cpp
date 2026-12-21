@@ -24,6 +24,26 @@ static char s_ssid[33] = "";
 static char s_ip[16] = "0.0.0.0";
 static int s_retry = 0;
 
+// Two saved networks: 0 = master ("ssid"/"pass", the original keys), 1 = slave
+// ("ssid2"/"pass2"). Mode ("mode"): 0 master only (default), 1 slave only,
+// 2 master first, 3 slave first. With a "first" mode the other network is used
+// after 3 failed tries, and while on it a scan every 3 minutes moves back to
+// the preferred one as soon as it is in range.
+static char s_cs[2][33] = {"", ""}, s_cp[2][65] = {"", ""};
+static int s_mode = 0;
+static int s_cur = 0;  // the slot being used / tried now
+static int64_t s_lastPrefScan = 0;
+static volatile bool s_prefScan = false;  // a background scan for the preferred network
+static void do_connect(const char *ssid, const char *pass);
+static int pref_slot() { return (s_mode == 1 || s_mode == 3) ? 1 : 0; }
+static bool fixed_mode() { return s_mode == 0 || s_mode == 1; }
+static void connect_slot(int k) {
+  if (!s_cs[k][0]) k = 1 - k;  // the wanted one isn't saved: use the other
+  if (!s_cs[k][0]) return;
+  s_cur = k;
+  do_connect(s_cs[k], s_cp[k]);
+}
+
 static wifi_ap_record_t s_aps[20];
 static volatile int s_ap_n = 0;
 static volatile bool s_scanning = false;
@@ -59,6 +79,21 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         // Escalating backoff, then retry indefinitely (never give up).
         int delay_ms = (s_retry < 5) ? 1000 : (s_retry < 10) ? 5000 : 30000;
         if (s_retry < 1000000) s_retry++;
+        // priority modes: after 3 failed tries, try the other saved network
+        if (!fixed_mode() && s_retry >= 3 && s_cs[1 - s_cur][0]) {
+          int k = 1 - s_cur;
+          ESP_LOGI(TAG, "no luck with %s, trying %s", s_cs[s_cur], s_cs[k]);
+          s_cur = k;
+          wifi_config_t cfg;
+          memset(&cfg, 0, sizeof(cfg));
+          snprintf((char *)cfg.sta.ssid, sizeof(cfg.sta.ssid), "%s", s_cs[k]);
+          snprintf((char *)cfg.sta.password, sizeof(cfg.sta.password), "%s", s_cp[k]);
+          cfg.sta.threshold.authmode = s_cp[k][0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+          snprintf(s_ssid, sizeof(s_ssid), "%s", s_cs[k]);
+          s_retry = 0;
+          esp_wifi_set_config(WIFI_IF_STA, &cfg);
+          delay_ms = 1000;
+        }
         schedule_reconnect(delay_ms);
       }
     } else if (id == WIFI_EVENT_SCAN_DONE) {
@@ -68,6 +103,18 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
       else
         s_ap_n = 0;
       s_scanning = false;
+      // on the other network and the preferred one is in range: move back
+      if (s_prefScan) {
+        s_prefScan = false;
+        int k = pref_slot();
+        if (!fixed_mode() && s_cur != k && s_cs[k][0] && s_state == BW_CONNECTED)
+          for (int i = 0; i < s_ap_n; i++)
+            if (strcmp((char *)s_aps[i].ssid, s_cs[k]) == 0) {
+              ESP_LOGI(TAG, "%s is back in range: switching", s_cs[k]);
+              connect_slot(k);
+              break;
+            }
+      }
     }
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
@@ -85,22 +132,27 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   }
 }
 
-static void load_creds(char *ssid, size_t sn, char *pass, size_t pn) {
-  ssid[0] = 0;
-  pass[0] = 0;
+static const char *const KS[2] = {"ssid", "ssid2"}, *const KP[2] = {"pass", "pass2"};
+static void load_all(void) {
   nvs_handle_t h;
   if (nvs_open("wifi", NVS_READONLY, &h) != ESP_OK) return;
-  size_t s = sn, p = pn;
-  nvs_get_str(h, "ssid", ssid, &s);
-  nvs_get_str(h, "pass", pass, &p);
+  for (int k = 0; k < 2; k++) {
+    size_t a = sizeof(s_cs[k]), b = sizeof(s_cp[k]);
+    if (nvs_get_str(h, KS[k], s_cs[k], &a) != ESP_OK) s_cs[k][0] = 0;
+    if (nvs_get_str(h, KP[k], s_cp[k], &b) != ESP_OK) s_cp[k][0] = 0;
+  }
+  int32_t m = 0;
+  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 3) s_mode = m;
   nvs_close(h);
 }
 
-static void save_creds(const char *ssid, const char *pass) {
+static void save_slot(int k, const char *ssid, const char *pass) {
+  snprintf(s_cs[k], sizeof(s_cs[k]), "%s", ssid);
+  snprintf(s_cp[k], sizeof(s_cp[k]), "%s", pass);
   nvs_handle_t h;
   if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_str(h, "ssid", ssid);
-  nvs_set_str(h, "pass", pass);
+  nvs_set_str(h, KS[k], ssid);
+  nvs_set_str(h, KP[k], pass);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -151,10 +203,36 @@ void bluetti_wifi_begin(void) {
   s_state = BW_IDLE;
   ESP_LOGI(TAG, "wifi stack up");
 
-  char ssid[33], pass[65];
-  load_creds(ssid, sizeof(ssid), pass, sizeof(pass));
-  if (ssid[0]) do_connect(ssid, pass);
+  load_all();
+  connect_slot(pref_slot());
 }
+
+// UI loop, about once a second: while on the other network, look for the
+// preferred one every 3 minutes.
+void bluetti_wifi_tick(void) {
+  if (!s_avail || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
+  int64_t now = esp_timer_get_time();
+  if (now - s_lastPrefScan < 180000000LL || s_scanning) return;
+  s_lastPrefScan = now;
+  s_prefScan = true;
+  bluetti_wifi_scan_start();
+}
+
+int bluetti_wifi_mode(void) { return s_mode; }
+void bluetti_wifi_set_mode(int m) {
+  if (m < 0 || m > 3) return;
+  s_mode = m;
+  nvs_handle_t h;
+  if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_i32(h, "mode", m);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  // follow the new rule now: fixed or "first" -> the preferred network
+  if (s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
+}
+const char *bluetti_wifi_saved(int slot) { return (slot == 0 || slot == 1) ? s_cs[slot] : ""; }
+int bluetti_wifi_slot(void) { return s_cur; }
 
 bool bluetti_wifi_available(void) { return s_avail; }
 bw_state_t bluetti_wifi_state(void) { return s_state; }
@@ -182,23 +260,33 @@ bool bluetti_wifi_scan_get(int idx, char *ssid, int n, int *rssi, bool *locked) 
   return true;
 }
 
-void bluetti_wifi_connect(const char *ssid, const char *pass) {
-  if (!s_avail) return;
-  save_creds(ssid, pass);
+// CONNECT on the Wi-Fi screen: save into a slot and connect to it now (to
+// use and check it); the mode decides again after the next restart / failure.
+void bluetti_wifi_connect_slot(int slot, const char *ssid, const char *pass) {
+  if (!s_avail || slot < 0 || slot > 1) return;
+  save_slot(slot, ssid, pass);
+  s_cur = slot;
   do_connect(ssid, pass);
 }
+void bluetti_wifi_connect(const char *ssid, const char *pass) { bluetti_wifi_connect_slot(0, ssid, pass); }
 
-void bluetti_wifi_forget(void) {
+void bluetti_wifi_forget_slot(int slot) {
+  if (slot < 0 || slot > 1) return;
+  s_cs[slot][0] = 0;
+  s_cp[slot][0] = 0;
   nvs_handle_t h;
   if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
-    nvs_erase_key(h, "ssid");
-    nvs_erase_key(h, "pass");
+    nvs_erase_key(h, KS[slot]);
+    nvs_erase_key(h, KP[slot]);
     nvs_commit(h);
     nvs_close(h);
   }
+  if (s_cur != slot) return;  // the other one is in use: keep it
   s_state = BW_IDLE;  // set before disconnect so the retry driver stays idle
   if (s_reco_timer) esp_timer_stop(s_reco_timer);
   if (s_avail) esp_wifi_disconnect();
   s_ssid[0] = 0;
   snprintf(s_ip, sizeof(s_ip), "0.0.0.0");
+  if (s_avail && s_cs[1 - slot][0]) connect_slot(1 - slot);  // fall over to the other saved one
 }
+void bluetti_wifi_forget(void) { bluetti_wifi_forget_slot(0); }

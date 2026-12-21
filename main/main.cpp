@@ -2984,12 +2984,13 @@ static void refreshPwLabel() {
     setTxt(g_wifiPwLbl, n ? dots : "(password)", &lv_font_montserrat_28);
   }
 }
+static int g_wifiSlot = 0;  // where CONNECT saves: 0 master, 1 slave
 static void onWifiConnect(lv_event_t *) {
   if (!g_wifiSel[0]) return;
-  bluetti_wifi_connect(g_wifiSel, g_wifiPw);
+  bluetti_wifi_connect_slot(g_wifiSlot, g_wifiSel, g_wifiPw);
 }
 static void onWifiForget(lv_event_t *) {
-  bluetti_wifi_forget();
+  bluetti_wifi_forget_slot(g_wifiSlot);
   g_wifiSel[0] = 0;
   g_wifiPw[0] = 0;
   if (g_wifiSelLbl) setTxt(g_wifiSelLbl, "AP: (none)", &lv_font_montserrat_28);
@@ -3083,7 +3084,7 @@ static void showWifi() {
   g_kbBuf = g_wifiPw;
   g_kbMax = (int)sizeof(g_wifiPw) - 1;
   g_kbShow = showWifi;
-  g_kbDone = []() { if (g_wifiSel[0]) bluetti_wifi_connect(g_wifiSel, g_wifiPw); };
+  g_kbDone = []() { if (g_wifiSel[0]) bluetti_wifi_connect_slot(g_wifiSlot, g_wifiSel, g_wifiPw); };
   g_wifiListBox = nullptr;
 
   if (!bluetti_wifi_available()) {
@@ -3132,15 +3133,21 @@ static void showWifi() {
   lv_obj_center(shl);
   clk(sh, onWifiReveal, LV_EVENT_CLICKED, nullptr);
 
-  lv_obj_t *cn = panel(scr, 760, 288, 230, 60, 0x082630, C_CYAN);
+  lv_obj_t *cn = panel(scr, 760, 288, 200, 60, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(cn, 2, 0);
   lv_obj_t *cnl = lbl(cn, "CONNECT", C_CYAN, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(cnl);
   clk(cn, onWifiConnect, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *fg = panel(scr, 1005, 288, 160, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *fg = panel(scr, 970, 288, 130, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_t *fgl = lbl(fg, "FORGET", C_AMBER, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(fgl);
   clk(fg, onWifiForget, LV_EVENT_CLICKED, nullptr);
+  // which saved network CONNECT / FORGET work on (tap to switch)
+  lv_obj_t *sl = panel(scr, 1110, 288, 150, 60, 0x0C141B, g_wifiSlot ? C_AMBER : C_GREEN);
+  lv_obj_set_style_border_width(sl, 2, 0);
+  lv_obj_t *sll = lbl(sl, g_wifiSlot ? "SLAVE" : "MASTER", g_wifiSlot ? C_AMBER : C_GREEN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(sll);
+  clk(sl, [](lv_event_t *) { g_wifiSlot = !g_wifiSlot; showWifi(); }, LV_EVENT_CLICKED, nullptr);
 
   // self-drawn keypad at the bottom
   drawKeypad(scr);
@@ -3804,6 +3811,16 @@ static void showSettings() {
            g_wifiShownCount = -1;
            showWifi();
          });
+  {
+    static const char *const MODES[4] = {"master only", "slave only", "master first", "slave first"};
+    char wm[96];
+    const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
+    snprintf(wm, sizeof(wm), "%s  -  M: %s  S: %s", MODES[bluetti_wifi_mode() & 3], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
+    setRow(list, y, "WI-FI CHOICE", wm, C_LIGHT, false, [](lv_event_t *) {
+      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 4);  // master only -> slave only -> master first -> slave first
+      showSettings();
+    });
+  }
   setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
   {
     char nk[24];
@@ -6853,6 +6870,7 @@ static void uiMain(void *) {
     bluetti_backup_tick();  // mirror settings to SD every few minutes
     eventsFlush();  // operation history -> EVENTS.TXT
     autoDimTick();  // apply time-based night dimming
+    bluetti_wifi_tick();  // master / slave: move back to the preferred network when it's in range
 
     // apply a clock set from the phone browser (/api/time), in the UI thread
     if (g_pendingEpoch > 1700000000L) {

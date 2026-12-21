@@ -30,6 +30,7 @@ static const Entry ENTRIES[] = {
     {"uisettings", "dmen", 'i'}, {"uisettings", "dmbr", 'i'},
     {"uisettings", "dmst", 'i'}, {"uisettings", "dmnd", 'i'},
     {"wifi", "ssid", 's'}, {"wifi", "pass", 's'},
+    {"wifi", "ssid2", 's'}, {"wifi", "pass2", 's'}, {"wifi", "mode", 'i'},
     {"benergy", "u0", 'b'}, {"benergy", "u1", 'b'}, {"benergy", "u2", 'b'}, {"benergy", "u3", 'b'},
     {"benergy", "u4", 'b'}, {"benergy", "u5", 'b'}, {"benergy", "u6", 'b'}, {"benergy", "u7", 'b'},    // units 9-13 (added with 13 slots; records are found by name, so old backups still load)
     {"btslots", "s8", 'b'}, {"btlock", "l8", 'i'}, {"btroute", "r8", 'i'}, {"benergy", "u8", 'b'},

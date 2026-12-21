@@ -23,6 +23,7 @@ static volatile bw_state_t s_state = BW_OFF;
 static char s_ssid[33] = "";
 static char s_ip[16] = "0.0.0.0";
 static int s_retry = 0;
+static volatile bool s_switching = false;  // do_connect is changing networks: ignore its own disconnect
 
 // Two saved networks: 0 = master ("ssid"/"pass", the original keys), 1 = slave
 // ("ssid2"/"pass2"). Mode ("mode"): 0 master only (default), 1 slave only,
@@ -53,7 +54,13 @@ static volatile bool s_scanning = false;
 // Credentials live in NVS and are never dropped — the old code just gave up
 // after 5 immediate retries and never tried again.
 static esp_timer_handle_t s_reco_timer = nullptr;
+static wifi_config_t s_pendCfg;           // a new network the Wi-Fi didn't take yet
+static volatile bool s_pend = false;
 static void reco_cb(void *) {
+  if (s_pend) {
+    esp_wifi_disconnect();
+    if (esp_wifi_set_config(WIFI_IF_STA, &s_pendCfg) == ESP_OK) s_pend = false;
+  }
   if (s_state == BW_CONNECTING || s_state == BW_FAILED) esp_wifi_connect();
 }
 static void schedule_reconnect(int ms) {
@@ -74,6 +81,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT) {
     if (id == WIFI_EVENT_STA_DISCONNECTED) {
       snprintf(s_ip, sizeof(s_ip), "0.0.0.0");
+      if (s_switching) return;  // do_connect connects again itself
       if (s_state == BW_CONNECTING || s_state == BW_CONNECTED) {
         s_state = BW_CONNECTING;
         // Escalating backoff, then retry indefinitely (never give up).
@@ -167,10 +175,28 @@ static void do_connect(const char *ssid, const char *pass) {
   s_retry = 0;
   if (s_reco_timer) esp_timer_stop(s_reco_timer);  // cancel any pending retry
   s_state = BW_CONNECTING;
-  if (esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK) {
-    s_state = BW_FAILED;
+  // A new network / password while connected or still trying the old one: the
+  // Wi-Fi refuses a new setting until it has let go of the old connection
+  // (it only took effect after a restart). Let go first, then set and connect.
+  s_pend = false;
+  s_switching = true;
+  esp_wifi_disconnect();
+  esp_err_t err = ESP_FAIL;
+  for (int i = 0; i < 10; i++) {
+    vTaskDelay(pdMS_TO_TICKS(200));
+    err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    if (err == ESP_OK) break;
+    esp_wifi_disconnect();
+  }
+  s_switching = false;
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "new network not taken: %s - retrying", esp_err_to_name(err));
+    s_pendCfg = cfg;
+    s_pend = true;
+    schedule_reconnect(5000);  // reco_cb sets it and connects
     return;
   }
+  s_retry = 0;
   esp_wifi_connect();
 }
 

@@ -153,6 +153,10 @@ static volatile bool s_connecting = false;  // one connect attempt at a time
 static volatile int64_t s_connect_at = 0;    // when it started
 static volatile int s_connect_slot = -1;
 static volatile bool s_shutdown = false;    // set before an OTA reboot: stop (re)connecting
+// Set while a firmware update downloads: the C6 radio is shared by Wi-Fi and
+// BLE, so scanning stops and the connected units only get keepalives (and a
+// full read every ~10 s), leaving the air to Wi-Fi.
+static volatile bool s_quiet = false;
 static SemaphoreHandle_t s_wake[2] = {nullptr, nullptr};  // wakes the poll loops ([0] Tab5 C6, [1] CoreS3)
 static void wake_polls(void) {
   for (SemaphoreHandle_t w : s_wake)
@@ -787,7 +791,14 @@ static void start_scan(void) {
 }
 static void maybe_scan(void) {
   // keep scanning to refresh the nearby list and reconnect registered slots
-  if (!s_scanning && !s_connecting) start_scan();
+  if (!s_scanning && !s_connecting && !s_quiet) start_scan();
+}
+void bluetti_ble_quiet(bool on) {
+  s_quiet = on;
+  if (on && s_scanning) {
+    ble_gap_disc_cancel();
+    s_scanning = false;
+  }
 }
 
 // ---- a link for something other than a BLUETTI (the OBD-II adapter) ----
@@ -2464,7 +2475,7 @@ static void poll_task(void *arg) {
     int64_t now = esp_timer_get_time();
     bool any = false;
     int full_i = -1;
-    int64_t best = FULL_MIN_US;  // a unit is full-polled only once this overdue (urgent ones override)
+    int64_t best = s_quiet ? 10000000 : FULL_MIN_US;  // a unit is full-polled only once this overdue (urgent ones override)
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
       Link &lk = L[i];
       if (!lk.in_use || lk.conn == BLE_HS_CONN_HANDLE_NONE || side_of(lk) != sd) continue;

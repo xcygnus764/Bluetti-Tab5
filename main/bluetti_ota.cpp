@@ -14,6 +14,8 @@
 #include "esp_https_ota.h"
 #include "esp_crt_bundle.h"
 #include "esp_wifi.h"
+#include "esp_timer.h"
+extern "C" void ui_event(int unit, const char *text, const char *src);
 #include "nvs.h"
 
 #include "bluetti_wifi.h"
@@ -220,6 +222,7 @@ static void apply_task(void *) {
 
   // Wi-Fi power save (min modem) slows a long download down; full power while updating.
   esp_wifi_set_ps(WIFI_PS_NONE);
+  bluetti_ble_quiet(true);  // the C6 radio is shared: give the air to Wi-Fi
 
   // Network trouble (begin / download) is retried from the start; a single
   // dropped packet used to end the update. A verify failure is not retried.
@@ -237,6 +240,7 @@ static void apply_task(void *) {
       continue;
     }
     int total = esp_https_ota_get_image_size(h);  // -1 if unknown
+    int64_t t0 = esp_timer_get_time();
     while (true) {
       err = esp_https_ota_perform(h);
       if (err != ESP_ERR_HTTPS_OTA_IN_PROGRESS) break;
@@ -251,6 +255,8 @@ static void apply_task(void *) {
       snprintf(s_error, sizeof(s_error), "download: %s", err == ESP_OK ? "incomplete" : esp_err_to_name(err));
       continue;
     }
+    int lenRead = esp_https_ota_get_image_len_read(h);
+    int64_t dlUs = esp_timer_get_time() - t0;
     err = esp_https_ota_finish(h);  // verifies and sets the boot partition
     if (err != ESP_OK) {
       snprintf(s_error, sizeof(s_error), "verify: %s", esp_err_to_name(err));
@@ -260,6 +266,14 @@ static void apply_task(void *) {
     if (next) target_save(next->label);  // lets the next boot notice a rollback
     s_progress = 100;
     s_state = OTA_DONE;
+    {
+      // how long the download took, into EVENTS.TXT (to compare versions / networks)
+      int64_t dt = dlUs;
+      int kb = lenRead / 1024;
+      char m[40];
+      snprintf(m, sizeof(m), "update %d KB in %d s (%d KB/s)", kb, (int)(dt / 1000000), dt > 0 ? (int)(kb * 1000000LL / dt) : 0);
+      ui_event(-1, m, "");
+    }
     ESP_LOGI(T, "update written; rebooting");
     // Tear down the BLE links first, so each BLUETTI unit drops its encrypted
     // session instead of holding a stale one across our reboot. Without this,
@@ -272,6 +286,7 @@ static void apply_task(void *) {
   s_state = OTA_ERROR;
   s_busy = false;
   esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // back to the normal power save
+  bluetti_ble_quiet(false);
   bluetti_camera_hold(false);
   vTaskDelete(nullptr);
 }

@@ -226,6 +226,8 @@ void bluetti_ble_framelog_stop(void);
 // returns 1 while logging, 0 off, 2 SD error; *count = frames captured so far.
 int bluetti_ble_framelog_state(int *count);
 
+void bluetti_ble_quiet(bool on);  // firmware download: no scan, keepalives only
+
 #ifdef __cplusplus
 }
 #endif

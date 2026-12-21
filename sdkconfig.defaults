@@ -132,3 +132,13 @@ CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=8
 CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=15
 # 20 MHz SDIO clock (what the working Tab5 builds use; the 40 MHz default is untested here)
 CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=20000
+
+# Light sensor: the SC202CS camera is run for about a second a minute at a
+# FIXED exposure. The image pipeline's auto exposure (IPA AGC) is built out, so
+# the sensor keeps its own shutter / gain and the picture's average brightness
+# follows the room's light.
+CONFIG_CAMERA_SC202CS=y
+# CONFIG_ESP_IPA_AGC_ALGORITHM is not set
+# The tone curve that follows the scene's brightness is built out too, so it
+# doesn't even out the reading.
+# CONFIG_ESP_IPA_ATC_ALGORITHM is not set

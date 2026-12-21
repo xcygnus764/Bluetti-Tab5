@@ -40,6 +40,7 @@ static const Entry ENTRIES[] = {
     {"logsend", "nick", 's'},   // the nickname the logs are sent under
     {"uisettings", "lang", 'i'},  // screen language
     {"uisettings", "hicon", 'i'},  // text contrast
+    {"uisettings", "als", 'i'},    // light sensor (camera)
 };
 static const int N_ENTRIES = sizeof(ENTRIES) / sizeof(ENTRIES[0]);
 

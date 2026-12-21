@@ -73,6 +73,7 @@ using bluetti::Bytes;
 // white background with dark text, made by turning the dark palette over. Screens are
 // rebuilt each time they are shown, so a change shows on the next screen.
 static int g_hiCon = 0;
+static int g_alsEnable = 0;  // SETUP > LIGHT SENSOR (camera as a light meter, saved)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
 #define C_BG 0x0A0E16
@@ -2483,6 +2484,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "qcen", g_qcEnable);
   nvs_set_i32(h, "lang", g_lang);
   nvs_set_i32(h, "hicon", g_hiCon);
+  nvs_set_i32(h, "als", g_alsEnable);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -2500,6 +2502,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "qcen", &v) == ESP_OK) g_qcEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = v;
+  if (nvs_get_i32(h, "als", &v) == ESP_OK) g_alsEnable = v ? 1 : 0;
   if (nvs_get_i32(h, "cg1t", &v) == ESP_OK) bluetti_ble_cg1_type(v);
   nvs_close(h);
 }
@@ -2525,11 +2528,97 @@ static void applyAutoDim(bool force) {
   espp::M5StackTab5::get().brightness((float)b);
 }
 // called from the loop; checks the dim window every few seconds
+static void autoDimTick();
+
+// ---- light sensor: the camera used as a light meter ----
+// Once a minute the camera runs for about a second at a fixed exposure (the
+// image pipeline's auto exposure is built out, so the sensor keeps its own
+// fixed shutter and gain), and the average brightness of the picture (0-255)
+// is the room's light. Pictures are never kept, saved or sent: each frame is
+// only averaged inside the callback.
+static volatile int g_alsLuma = -1;       // last reading 0-255, -1 none yet
+static volatile int g_alsErr = 0;         // the camera didn't start
+static volatile int g_alsNow = 0;         // ask for a reading now
+static volatile uint32_t s_alsSum = 0, s_alsFrames = 0;
+static void alsTask(void *) {
+  int64_t last = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (!g_alsEnable) continue;
+    int64_t now = esp_timer_get_time();
+    if (!g_alsNow && last && now - last < 60000000LL) continue;
+    g_alsNow = 0;
+    last = now;
+    s_alsSum = 0;
+    s_alsFrames = 0;
+    auto &tab5 = espp::M5StackTab5::get();
+    espp::M5StackTab5::CameraControls cc;
+    cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
+    tab5.set_camera_controls(cc);
+    bool ok = tab5.initialize_camera(
+        [](const uint8_t *d, int w, int h, size_t) {
+          // the first frames are still settling: count them, use the later ones
+          uint32_t n = s_alsFrames++;
+          if (n < 6) return;
+          const uint16_t *px = (const uint16_t *)d;
+          uint32_t sum = 0, k = 0;
+          for (int y = 0; y < h; y += 6)
+            for (int x = 0; x < w; x += 6) {
+              uint16_t c = px[y * w + x];
+              uint32_t r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, b = (c & 31) << 3;
+              sum += (r * 77 + g * 150 + b * 29) >> 8;
+              k++;
+            }
+          if (k) s_alsSum += sum / k;
+        },
+        {.name = "als_cam", .stack_size_bytes = 6 * 1024, .priority = 3, .core_id = 0});
+    if (!ok) {
+      g_alsErr = 1;
+      tab5.stop_camera();
+      continue;
+    }
+    for (int i = 0; i < 30 && s_alsFrames < 16; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    tab5.stop_camera();
+    uint32_t used = s_alsFrames > 6 ? s_alsFrames - 6 : 0;
+    if (used) {
+      int v = (int)(s_alsSum / used);
+      g_alsLuma = g_alsLuma < 0 ? v : (g_alsLuma + v * 2) / 3;  // a little smoothing
+      g_alsErr = 0;
+    } else {
+      g_alsErr = 1;
+    }
+  }
+}
+// Apply a reading (UI task): screen level and, unless the white look is chosen,
+// standard / bright text.
+#define ALS_DARK 20     // at or below: the night level (AUTO DIM's brightness)
+#define ALS_BRIGHT 170  // at or above: 100 %
+static int g_alsBri = -1;
+static void alsApply() {
+  if (!g_alsEnable || g_alsLuma < 0) return;
+  int L = g_alsLuma;
+  int lo = g_dimBright < BRI_MIN ? BRI_MIN : g_dimBright;
+  int b = L <= ALS_DARK ? lo : L >= ALS_BRIGHT ? 100 : lo + (100 - lo) * (L - ALS_DARK) / (ALS_BRIGHT - ALS_DARK);
+  if (!g_slept && (g_alsBri < 0 || abs(b - g_alsBri) >= 3)) {
+    g_alsBri = b;
+    espp::M5StackTab5::get().brightness((float)b);
+  }
+  if (g_hiCon != 2) {
+    int want = L >= 150 ? 1 : L <= 110 ? 0 : g_hiCon;  // a gap between, so it doesn't flicker
+    if (want != g_hiCon) {
+      g_hiCon = want;  // not saved: the sensor decides again next time
+      if (g_screen == 0) showDashboard();
+      else if (g_screen == 1) showOverview();
+    }
+  }
+}
+
 static void autoDimTick() {
   static int64_t last = 0;
   int64_t now = esp_timer_get_time();
   if (now - last < 5000000LL) return;  // ~5 s
   last = now;
+  if (g_alsEnable) { alsApply(); return; }  // the light sensor takes over from the clock
   applyAutoDim(false);
 }
 
@@ -3629,6 +3718,20 @@ static void showSettings() {
     ui_settings_save();
     showSettings();
   });
+  {
+    char als[64];
+    if (!g_alsEnable) snprintf(als, sizeof(als), "off  -  tap to turn on");
+    else if (g_alsErr) snprintf(als, sizeof(als), "on  -  camera not available");
+    else if (g_alsLuma < 0) snprintf(als, sizeof(als), "on  -  measuring...");
+    else snprintf(als, sizeof(als), "on  -  light %d / 255  -  tap to turn off", (int)g_alsLuma);
+    setRow(list, y, "LIGHT SENSOR (CAMERA)", als, C_LIGHT, false, [](lv_event_t *) {
+      g_alsEnable = !g_alsEnable;
+      if (g_alsEnable) g_alsNow = 1;
+      else { g_alsBri = -1; applyAutoDim(true); }
+      ui_settings_save();
+      showSettings();
+    });
+  }
   setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
          C_LIGHT, false, onLangToggle);
 
@@ -6533,6 +6636,8 @@ static void uiMain(void *) {
 
   bluetti_stats_begin();  // energy statistics (NVS)
   ui_settings_load();     // brightness + sleep timeout + volume + auto-dim + fast-charge
+  // light sensor task (small, PSRAM stack: it only waits and calls the camera driver)
+  xTaskCreatePinnedToCoreWithCaps(alsTask, "als", 8192, nullptr, 2, nullptr, tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   g_battPresent = tab5.read_battery_status().is_present;  // charger still off: a clean reading
   qc_apply();             // start charging if enabled and a battery is present
   bluetti_sound_set_volume(g_volume);
@@ -6598,7 +6703,7 @@ static void uiMain(void *) {
         tab5.brightness(0.0f);
         g_slept = true;
       } else if (g_slept && idle < 500) {
-        tab5.brightness((float)g_brightness);
+        tab5.brightness((float)(g_alsEnable && g_alsBri > 0 ? g_alsBri : g_brightness));
         g_slept = false;
       }
     }

@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-21.014858（リリース版）"
+FW_VER = "fw 2026-12-21.124622（リリース版）"
 
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -304,10 +304,60 @@ def settings():
     sc.text(1216, y + 12, '80%', 28, LIGHT, 'end'); sc.rect(280, y + 64, 920, 26, TILE, None, r=13)
     sc.rect(280, y + 64, 700, 26, CYAN, None, r=13); y += 122
     sc.row(y, '画面オフ', '5 分  -  タップで変更', more=False); y += 102
-    sc.row(y, '夜間減光', 'オン  22時〜6時'); y += 102
-    sc.row(y, '言語 / Language', '日本語  -  tap: English', more=False); y += 102
-    sc.section(y, '接続')
-    sc.mark(232, 300, 1); sc.mark(232, 560, 2)
+    sc.row(y, '画面の色', 'くっきり文字  -  タップで白背景に', more=False); y += 102
+    sc.row(y, '明るさの切り替え', '30 以下で暗く  -  いま 52'); y += 102
+    sc.mark(232, 300, 1); sc.mark(232, 470, 2); sc.mark(232, 572, 3)
+    return sc
+
+
+# ---- the white look, drawn by turning the palette over like the firmware's TC() ----
+import colorsys
+def _light(h):
+    r, g, b = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    H, L, S = colorsys.rgb_to_hls(r, g, b)
+    L = 1 - L
+    if 0.30 < L < 0.74: L = 0.30 + (L - 0.30) * 0.25
+    if L >= 0.74: S *= 0.6
+    r, g, b = colorsys.hls_to_rgb(H, L, S)
+    return '#%02x%02x%02x' % tuple(int(x * 255 + .5) for x in (r, g, b))
+
+def light_look(fn, raw):
+    """draw fn() with the light palette; raw = colours kept as they are (tabs, buttons)"""
+    orig = colors.HexColor
+    def hc(v, *a, **k):
+        if isinstance(v, str) and v.startswith('#') and len(v) == 7 and v.lower() != MARK.lower():
+            v = raw.get(v.lower()) or _light(v)
+        return orig(v, *a, **k)
+    colors.HexColor = hc
+    try:
+        return fn()
+    finally:
+        colors.HexColor = orig
+
+def dashboard_light():
+    raw = {'#162a8a': '#5E8FE8', '#c9dce6': '#FFFFFF', '#2a62c8': '#D3E0EA',
+           '#1d7a62': '#26A86B', '#173a6e': '#5E8FE8'}
+    def f():
+        sc = dashboard()
+        return sc
+    return light_look(f, raw)
+
+def alsth():
+    sc = Screen()
+    sc.status()
+    sc.sidebar(1, '設定')
+    sc.text(250, 56, '明るさの切り替え', 48, CYAN)
+    sc.text(250, 140, 'いま：52（明るい）', 48, GREEN)
+    sc.text(250, 240, 'この明るさ以下で暗くする', 28, DIM)
+    sc.rect(250, 290, 640, 34, TILE, None, r=17)
+    sc.rect(250, 290, 128, 34, CYAN, None, r=17)
+    sc.text(920, 276, '30', 48, LIGHT)
+    sc.text(250, 380, 'この値以下：暗い背景・夜間減光の明るさ', 28, DIM)
+    sc.text(250, 420, '+10 で元に戻り、+40 以上でいちばん明るく', 28, DIM)
+    sc.text(250, 460, '0 ＝ 暗い背景にしない（明るさは周りに合わせて変わります）', 28, DIM)
+    sc.text(250, 500, 'カメラを指で隠すと、暗いときの値が分かります', 28, DIM)
+    sc.btn(250, 626, 240, 64, '< 戻る', SKY, 28, fill='#0C141B')
+    sc.mark(232, 170, 1); sc.mark(232, 306, 2)
     return sc
 
 
@@ -590,13 +640,30 @@ def body():
     h('9. 設定', 120 * mm)
     raw(lambda: [pic(settings(), '縦にスクロールする一覧です。止めると行の頭がそろいます。'),
                  marks_list([(1, '明るさ・音量はその場でスライド。画面オフはタップで切り替え。'),
-                             (2, '「>」の付いた行は専用の画面が開きます。')])])
+                             (2, '画面の色：タップするたびに 標準 → くっきり文字 → 白背景 と切り替わります（9-2）。'),
+                             (3, '「>」の付いた行は専用の画面が開きます。明るさの切り替えもここから（9-2）。')])])
     t(['見出し', '中の行'], [
-        ['画面と音', '画面の明るさ / 操作音の音量 / 画面オフ / 夜間減光 / 言語 (日本語・English)'],
+        ['画面と音', '画面の明るさ / 操作音の音量 / 画面オフ / 夜間減光 / 画面の色 / 明るさの切り替え / 言語 (日本語・English)'],
         ['接続', 'Wi-Fi（開くと自動で検索）/ Siri / Web / ニックネーム / 外気温（郵便番号で天気から）/ 号機のパスワード'],
         ['時計と保存', '時計 / SD カード（ファイルの一覧・閲覧・削除、16章）/ 今すぐ保存 / 元に戻す（長押し）'],
         ['電源と更新', 'Tab5 の充電（長押しで切替）/ ファームウェア更新 / CoreS3 サブユニット / 診断とログ'],
     ], [30, 144])
+
+    h('9-2. 画面の色と、明るさの自動調整', 150 * mm)
+    t(['画面の色', '見た目', 'おすすめ'], [
+        ['標準', '暗い背景に水色・緑の文字（サイバー調）', '夜・暗い部屋'],
+        ['くっきり文字', '暗い背景のまま、灰色の文字や枠を明るく', '明るい部屋'],
+        ['白背景', '白い背景に暗い文字。左のタブと AC / DC / LED は色つきのボタンに白い文字', '昼間・窓辺'],
+    ], [30, 92, 52])
+    raw(lambda: [pic(dashboard_light(), '白背景のメイン画面')])
+    p('Tab5 の前面カメラを明るさセンサーとして使い、周りの明るさに合わせて画面を自動で調整します。設定はいりません。')
+    b(['周りが暗いとき（値が区切り以下）：暗い背景（標準）になり、明るさは「夜間減光」で決めた明るさになります。',
+       '周りが明るいとき：「画面の色」で選んだ見た目に戻り、明るいほど画面も明るくなります。区切りより40以上明るければ、いちばん明るい状態です。標準を選んでいるときは、くっきり文字になります。',
+       'カメラは1秒に1回、画面全体の平均の明るさを測るだけです。写真を撮ったり、保存・送信したりはしません。',
+       '更新・ログ送信などの通信中は、カメラを自動で止めています。'])
+    raw(lambda: [pic(alsth(), '「設定 → 明るさの切り替え」'),
+                 marks_list([(1, 'いまの明るさの値（0〜255）と、暗い・明るいの判定。0.5秒ごとに変わります。'),
+                             (2, '暗くする区切り（0〜150）。カメラを指で隠したときの値と、ふだんの部屋の値の間にすると使いやすくなります。0 にすると暗い背景には切り替えません。')])])
 
     h('10. Wi-Fi と Siri')
     b(['「設定 → Wi-Fi」を開くと近くのネットワークが自動で出ます。選んでパスワードを入れて「接続」。つながるとステータスバーに IP が出ます。',
@@ -662,6 +729,8 @@ def body():
         ['起動の途中で止まった', '45秒ほどで自動で無線チップを入れ直して再起動します。直らなければ電源の長押しで切って入れ直す。'],
         ['Siri が「接続できません」', 'ステータスバーに IP が出ているか確認し、ショートカットの URL の bluetti.local をその IP に変えて試す。'],
         ['登録した号機を消したい', '号機の設定（6章）で「削除」。'],
+        ['画面が勝手に暗くなる・色が変わる', '明るさセンサーの働きです。「設定 → 明るさの切り替え」で区切りを下げるか 0 にする（9-2）。'],
+        ['明るさの切り替えに「カメラが使えません」', '一度電源を入れ直す。固まって再起動したあとは、その起動の間だけカメラを止めています。'],
     ], [52, 122])
 
     h('16. SD カード')

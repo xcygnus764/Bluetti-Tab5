@@ -1,4 +1,5 @@
 // Outside temperature from Open-Meteo at the saved home spot. See bluetti_weather.h.
+#include "bluetti_camhold.h"
 #include "bluetti_weather.h"
 
 #include <stdio.h>
@@ -109,6 +110,7 @@ bool bluetti_weather_temp(int *t10, int *age_s) {
 
 // GET an https URL into body (NUL-terminated). False unless 200 with a body.
 static bool get(const char *url, char *body, int n) {
+  CamHold camHold;  // free internal RAM for TLS
   esp_http_client_config_t cfg = {};
   cfg.url = url;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;

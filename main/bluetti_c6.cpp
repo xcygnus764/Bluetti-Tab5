@@ -1,4 +1,5 @@
 // See bluetti_c6.h.
+#include "bluetti_camhold.h"
 #include "bluetti_c6.h"
 
 #include <cctype>
@@ -62,6 +63,7 @@ static void probe(void) {
 
 // Read a file into buf. Returns the bytes read, or -1 with s_error set.
 static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
+  CamHold camHold;  // free internal RAM for TLS
   char url[200];
   snprintf(url, sizeof(url), C6_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   esp_http_client_config_t cfg = {};

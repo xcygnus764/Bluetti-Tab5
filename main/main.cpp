@@ -39,6 +39,7 @@
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
 #include "bluetti_logsend.h"
+#include "bluetti_camhold.h"
 #include "qrcode.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -2562,20 +2563,33 @@ static volatile int64_t s_alsLast = 0;
 #define ALS_INFLIGHT 0x414C5331u
 static __NOINIT_ATTR uint32_t s_alsInflight;
 static bool g_alsCrashed = false;
+static volatile int s_camHolds = 0;     // how many https jobs hold the camera off
+static volatile bool s_camRunning = false;
+extern "C" void bluetti_camera_hold(bool on) {
+  if (!on) {
+    if (s_camHolds > 0) s_camHolds = s_camHolds - 1;
+    return;
+  }
+  s_camHolds = s_camHolds + 1;
+  // wait for the light-sensor task to stop the camera (it checks every 100 ms)
+  for (int i = 0; i < 30 && s_camRunning; i++) vTaskDelay(pdMS_TO_TICKS(100));
+}
 static void alsTask(void *) {
   bool running = false;
-  int64_t failAt = 0;
+  int64_t failAt = 0, resumeAt = 0;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(100));
     auto &tab5 = espp::M5StackTab5::get();
     // The camera streams into PSRAM all the time it runs; while a firmware
     // download, a CoreS3 flash or a log send is going on it is paused so they
     // get the memory bandwidth and CPU (the screen keeps its last level).
-    bool busy = bluetti_ota_state() == OTA_UPDATING || bluetti_subfw_busy() || bluetti_logsend_state(nullptr, 0) == 1;
+    bool busy = s_camHolds > 0 || bluetti_ota_state() == OTA_UPDATING || bluetti_subfw_busy() ||
+                bluetti_logsend_state(nullptr, 0) == 1;
     if (!g_alsEnable || busy) {
       if (running) {
         tab5.stop_camera();
         running = false;
+        s_camRunning = false;
         if (!busy) g_alsLuma = -1;  // paused: keep the last reading
         s_alsInflight = 0;
         ui_event(-1, busy ? "light sensor: paused (busy)" : "light sensor: camera off", "");
@@ -2584,9 +2598,14 @@ static void alsTask(void *) {
     }
     if (running) continue;
     if (failAt && esp_timer_get_time() - failAt < 30000000LL) continue;  // retry a failed start after 30 s
+    if (resumeAt == 0) resumeAt = esp_timer_get_time() + 3000000LL;  // after a hold: 3 s grace (back-to-back downloads)
+    if (esp_timer_get_time() < resumeAt) continue;
+    resumeAt = 0;
     s_alsFrames = 0;
     s_alsLast = 0;
     s_alsInflight = ALS_INFLIGHT;
+    s_camRunning = true;  // from here a hold waits for the stop
+    if (s_camHolds > 0) { s_camRunning = false; continue; }  // a hold came in just now
     ui_event(-1, "light sensor: camera starting", "");
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
@@ -2617,6 +2636,7 @@ static void alsTask(void *) {
       failAt = esp_timer_get_time();
       tab5.stop_camera();
       s_alsInflight = 0;
+      s_camRunning = false;
       ui_event(-1, "light sensor: camera start failed", "");
     } else {
       g_alsErr = 0;

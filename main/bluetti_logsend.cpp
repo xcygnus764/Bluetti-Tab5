@@ -4,6 +4,7 @@
 //
 // The webhook address is not in the source: it comes from main/secret_webhook.h
 // (not in git), so builds without that file simply have no Discord sending.
+#include "bluetti_camhold.h"
 #include "bluetti_logsend.h"
 
 #include <cstdio>
@@ -118,6 +119,7 @@ static void jsonEsc(std::string &o, const char *s) {
 }
 
 static bool send_once(const char *why) {
+  CamHold camHold;  // free internal RAM for TLS
   char nick[24];
   bluetti_logsend_nick(nick, sizeof(nick));
   if (!nick[0]) { snprintf(s_msg, sizeof(s_msg), "no nickname"); return false; }

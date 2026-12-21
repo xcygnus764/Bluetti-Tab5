@@ -1,4 +1,5 @@
 // See bluetti_subfw.h.
+#include "bluetti_camhold.h"
 #include "bluetti_subfw.h"
 
 #include <cstdio>
@@ -43,6 +44,7 @@ static void fail(const char *why) {
 
 // Read a file into buf. Returns the bytes read, or -1 with s_error set.
 static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
+  CamHold camHold;  // free internal RAM for TLS
   char url[200];
   snprintf(url, sizeof(url), SUB_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   esp_http_client_config_t cfg = {};

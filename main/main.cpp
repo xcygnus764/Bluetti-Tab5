@@ -5893,7 +5893,7 @@ static void showSdFiles() {
     if (ps == PCAPP_BUSY) snprintf(sub, sizeof(sub), "downloading... %d%%", bluetti_pcapp_pct());
     else if (ps == PCAPP_DONE) snprintf(sub, sizeof(sub), "saved: PC/DPCOLL.EXE  -  tap to download again");
     else if (ps == PCAPP_ERROR) snprintf(sub, sizeof(sub), "failed: %s", bluetti_pcapp_error());
-    else snprintf(sub, sizeof(sub), "tap: download the Windows app to the card (PC/DPCOLL.EXE)");
+    else snprintf(sub, sizeof(sub), "kept on the card automatically (PC/DPCOLL.EXE)  -  tap: now");
     setRow(list, y, "PC APP (WINDOWS)", sub, C_GREEN, false, [](lv_event_t *) {
       if (bluetti_wifi_state() != BW_CONNECTED) { snprintf(g_sdMsg, sizeof(g_sdMsg), "Wi-Fi not connected (SETTINGS -> WI-FI)"); showSdFiles(); return; }
       bluetti_pcapp_start();
@@ -7080,6 +7080,7 @@ static void uiMain(void *) {
     eventsFlush();  // operation history -> EVENTS.TXT
     autoDimTick();  // apply time-based night dimming
     bluetti_wifi_tick();  // master / slave: move back to the preferred network when it's in range
+    bluetti_pcapp_tick(g_sdOk);  // the Windows app on the card, kept up to date
 
     // apply a clock set from the phone browser (/api/time), in the UI thread
     if (g_pendingEpoch > 1700000000L) {

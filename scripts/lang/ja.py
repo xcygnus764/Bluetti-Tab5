@@ -415,3 +415,4 @@ JA.update({"PC APP (WINDOWS)": "PC アプリ（Windows）",
 "no connection": "つながりません", "not enough memory": "メモリが足りません",
 "cannot write to the SD card": "SD カードに書けません", "download incomplete, try again": "ダウンロードが途中で切れました。もう一度試してください",
 "low memory - restart the Tab5": "メモリ不足です。Tab5 を再起動してください"})
+JA.update({"kept on the card automatically (PC/DPCOLL.EXE)  -  tap: now": "自動で SD に保存します（PC フォルダの DPCOLL.EXE）  -  タップで今すぐ"})

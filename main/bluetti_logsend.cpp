@@ -119,7 +119,6 @@ static void jsonEsc(std::string &o, const char *s) {
 }
 
 static bool send_once(const char *why) {
-  CamHold camHold;  // free internal RAM for TLS
   char nick[24];
   bluetti_logsend_nick(nick, sizeof(nick));
   if (!nick[0]) { snprintf(s_msg, sizeof(s_msg), "no nickname"); return false; }

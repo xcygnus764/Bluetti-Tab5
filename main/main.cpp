@@ -2572,14 +2572,14 @@ static __NOINIT_ATTR uint32_t s_alsInflight;
 static bool g_alsCrashed = false;
 static volatile int s_camHolds = 0;     // how many https jobs hold the camera off
 static volatile bool s_camRunning = false;
+// Only jobs that end in a restart hold the camera (the firmware update and the
+// C6 write): stopping it (esp_video_deinit) left the SD card unreadable until a
+// restart, and starting it again could freeze the unit. So after a hold the
+// camera stays off until the next start-up.
 extern "C" void bluetti_camera_hold(bool on) {
-  if (!on) {
-    if (s_camHolds > 0) s_camHolds = s_camHolds - 1;
-    return;
-  }
+  if (!on) return;
   s_camHolds = s_camHolds + 1;
-  // wait for the light-sensor task to stop the camera (it checks every 100 ms)
-  for (int i = 0; i < 30 && s_camRunning; i++) vTaskDelay(pdMS_TO_TICKS(100));
+  for (int i = 0; i < 30 && s_camRunning; i++) vTaskDelay(pdMS_TO_TICKS(100));  // wait for the stop
 }
 // The camera is started once and left running (starting / stopping it again
 // and again froze the unit: INT_WDT). Right after the start the sensor's frame
@@ -2603,11 +2603,12 @@ static bool camWrite(uint16_t reg, uint8_t v) {
   uint8_t b[3] = {(uint8_t)(reg >> 8), (uint8_t)reg, v};
   return i2c_master_transmit(s_camDev, b, 3, 100) == ESP_OK;
 }
-static void camSlow() {
+static bool camSlow() {
   // VTS (frame length in lines): 30 fps uses ~1250; 0x4B00 = 19200 lines ~2 fps.
   // The exposure (in lines) stays as it is, so the readings do not change.
   bool ok = camWrite(0x320e, 0x4B) && camWrite(0x320f, 0x00);
   ESP_LOGI(TAG, "camera frame rate lowered: %s", ok ? "ok" : "failed");
+  return ok;
 }
 static void alsTask(void *) {
   bool running = false;
@@ -2615,20 +2616,19 @@ static void alsTask(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
     auto &tab5 = espp::M5StackTab5::get();
-    bool busy = s_camHolds > 0 || bluetti_ota_state() == OTA_UPDATING || bluetti_subfw_busy() ||
-                bluetti_logsend_state(nullptr, 0) == 1;
-    if (!g_alsEnable || busy) {
+    // Started once; stopped only for an update that ends in a restart.
+    if (s_camHolds > 0) {
       if (running) {
         tab5.stop_camera();
         running = false;
-        s_camRunning = false;
-        s_alsInflight = 0;
-        ui_event(-1, "light sensor: paused (busy)", "");
+        ui_event(-1, "light sensor: off for the update", "");
       }
-      resumeAt = 0;
+      s_alsInflight = 0;
+      s_camRunning = false;
+      g_alsEnable = 0;  // stays off until the restart
       continue;
     }
-    if (running) continue;
+    if (!g_alsEnable || running) continue;
     int64_t now = esp_timer_get_time();
     if (failAt && now - failAt < 60000000LL) continue;  // retry a failed start after a minute
     if (resumeAt == 0) { resumeAt = now + 5000000LL; continue; }  // 5 s after boot / a hold
@@ -2637,7 +2637,6 @@ static void alsTask(void *) {
     s_alsFrames = 0;
     s_alsInflight = ALS_INFLIGHT;
     s_camRunning = true;
-    if (s_camHolds > 0) { s_camRunning = false; s_alsInflight = 0; continue; }
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
     tab5.set_camera_controls(cc);
@@ -2659,19 +2658,20 @@ static void alsTask(void *) {
         },
         {.name = "als_cam", .stack_size_bytes = 6 * 1024, .priority = 3, .core_id = 0});
     if (!running) {
+      // A failed start is not retried: tearing the pipeline down and up again
+      // is what upset the SD card and froze the unit. Restart the Tab5 to try again.
       g_alsErr = 1;
-      failAt = esp_timer_get_time();
-      tab5.stop_camera();
       s_alsInflight = 0;
       s_camRunning = false;
       ui_event(-1, "light sensor: camera start failed", "");
+      g_alsEnable = 0;
       continue;
     }
     vTaskDelay(pdMS_TO_TICKS(300));  // the sensor is streaming: now slow it down
-    camSlow();
+    bool slow = camSlow();
     g_alsErr = 0;
     failAt = 0;
-    ui_event(-1, "light sensor: camera running (2 fps)", "");
+    ui_event(-1, slow ? "light sensor: camera on, 2 fps" : "light sensor: on, 2 fps FAILED", "");
   }
 }
 // Apply a reading (UI task). Two thresholds (SETUP > LIGHT SWITCH):

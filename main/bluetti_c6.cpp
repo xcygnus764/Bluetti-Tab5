@@ -67,7 +67,6 @@ static void probe(void) {
 
 // Read a file into buf. Returns the bytes read, or -1 with s_error set.
 static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
-  CamHold camHold;  // free internal RAM for TLS
   char url[200];
   snprintf(url, sizeof(url), C6_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   esp_http_client_config_t cfg = {};
@@ -130,6 +129,7 @@ static void restart_soon(int ms) {
 }
 
 static void install(void) {
+  bluetti_camera_hold(true);  // ends in a restart: the camera can go off now
   // The version decides nothing for the write itself, but read it now in case the
   // probe at start-up never ran (it waits for Bluetooth, which may be what is broken).
   if (!s_ver[0]) probe();

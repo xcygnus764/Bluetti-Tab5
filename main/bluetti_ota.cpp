@@ -141,7 +141,6 @@ void bluetti_ota_begin(void) {
 
 // ---- version check ----
 static void check_task(void *) {
-  bluetti_camera_hold(true);  // free internal RAM for TLS
   s_state = OTA_CHECKING;
   s_error[0] = 0;
   char url[200];
@@ -192,7 +191,6 @@ static void check_task(void *) {
     s_state = OTA_ERROR;
   }
   s_busy = false;
-  bluetti_camera_hold(false);
   vTaskDelete(nullptr);
 }
 
@@ -343,7 +341,6 @@ void bluetti_ota_apply_version(const char *ver) {
 // Fetches ota/<channel>/versions.txt (newest first, up to 3 lines). Async so the
 // UI never blocks on the network; the screen polls bluetti_ota_list_state().
 static void list_task(void *) {
-  bluetti_camera_hold(true);  // free internal RAM for TLS
   s_verstate = -1;  // loading
   char url[200];
   url_for(url, sizeof(url), "versions.txt");
@@ -380,7 +377,6 @@ static void list_task(void *) {
   if (c) { esp_http_client_close(c); esp_http_client_cleanup(c); }
   s_verstate = cnt;
   s_busy = false;
-  bluetti_camera_hold(false);
   vTaskDelete(nullptr);
 }
 

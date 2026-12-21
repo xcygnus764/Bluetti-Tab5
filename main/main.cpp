@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -67,19 +68,20 @@ static const char *TAG = "bluetti_tab5";
 using bluetti::Bytes;
 
 // ---- colors ----
-// Text contrast (SETUP > TEXT CONTRAST): 0 standard (cyber), 2 middle
-// (the same look, a little brighter), 1 bright (for daylight; 1 is kept from
-// the first two-step version so a saved "bright" stays bright). Screens are
+// Screen colours (SETUP > SCREEN COLOURS): 0 standard (cyber, dark), 1 bright
+// text (for daylight; 1 is kept from the first two-step version), 2 light:
+// white background with dark text, made by turning the dark palette over. Screens are
 // rebuilt each time they are shown, so a change shows on the next screen.
 static int g_hiCon = 0;
-#define HC3(a, b, c) (g_hiCon == 1 ? (c) : g_hiCon == 2 ? (b) : (a))  // normal, middle, bright
+// level 2 (light) uses the standard palette and turns it over in TC() below
+#define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
 #define C_BG 0x0A0E16
 #define C_STATUS 0x17304A
 #define C_SIDE 0x0D1824
 #define C_TILE 0x0C1620
-#define C_TILE_BD (g_hiCon ? 0x2A5266 : 0x1D3A4A)
+#define C_TILE_BD HC3(0x1D3A4A, 0, 0x2A5266)
 #define C_PANEL 0x09131C
-#define C_PANEL_BD (g_hiCon ? 0x33707F : 0x24505F)
+#define C_PANEL_BD HC3(0x24505F, 0, 0x33707F)
 #define C_CYAN 0x2FE6D6
 #define C_GREEN 0x3EF0A8
 #define C_AMBER 0xF5B53A
@@ -89,6 +91,41 @@ static int g_hiCon = 0;
 #define C_LABEL HC3(0x3B5A6B, 0x608090, 0x86A6B6)
 #define C_LIGHT HC3(0xD6F3F0, 0xE6FAF8, 0xF4FFFE)
 #define C_SKY HC3(0x9FD4DF, 0xB3E1EA, 0xC6EEF4)
+// Every colour on the screens goes through TC(). In the light look (2) its
+// lightness is turned over (dark backgrounds become near-white, light text
+// becomes near-black, hue kept) and mid colours (accents, grey text) are
+// pulled darker so they read on white.
+static uint32_t lightOf(uint32_t c) {
+  float r = ((c >> 16) & 255) / 255.f, g = ((c >> 8) & 255) / 255.f, b = (c & 255) / 255.f;
+  float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b)), l = (mx + mn) / 2, h = 0, s = 0, d = mx - mn;
+  if (d > 1e-4f) {
+    s = l > 0.5f ? d / (2 - mx - mn) : d / (mx + mn);
+    if (mx == r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (mx == g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+  }
+  float L = 1 - l;
+  if (L > 0.30f && L < 0.74f) L = 0.30f + (L - 0.30f) * 0.25f;  // accents and grey text: darker
+  if (L >= 0.74f) s *= 0.6f;                                      // backgrounds: calmer tint
+  auto hue = [](float p, float q, float t) {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1.f / 6) return p + (q - p) * 6 * t;
+    if (t < 0.5f) return q;
+    if (t < 2.f / 3) return p + (q - p) * (2.f / 3 - t) * 6;
+    return p;
+  };
+  float R = L, G = L, B = L;
+  if (s > 1e-4f) {
+    float q = L < 0.5f ? L * (1 + s) : L + s - L * s, p = 2 * L - q;
+    R = hue(p, q, h + 1.f / 3);
+    G = hue(p, q, h);
+    B = hue(p, q, h - 1.f / 3);
+  }
+  return ((uint32_t)(R * 255 + 0.5f) << 16) | ((uint32_t)(G * 255 + 0.5f) << 8) | (uint32_t)(B * 255 + 0.5f);
+}
+static inline lv_color_t TC(uint32_t c) { return lv_color_hex(g_hiCon == 2 ? lightOf(c) : c); }
 
 // ---- mock unit state (replaced by live BLE data later) ----
 struct Unit {
@@ -697,9 +734,9 @@ static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg
   lv_obj_t *p = lv_obj_create(parent);
   lv_obj_set_pos(p, x, y);
   lv_obj_set_size(p, w, h);
-  lv_obj_set_style_bg_color(p, lv_color_hex(bg), 0);
+  lv_obj_set_style_bg_color(p, TC(bg), 0);
   lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(p, lv_color_hex(bd), 0);
+  lv_obj_set_style_border_color(p, TC(bd), 0);
   lv_obj_set_style_border_width(p, 1, 0);
   lv_obj_set_style_radius(p, 8, 0);
   lv_obj_set_style_pad_all(p, 0, 0);
@@ -810,7 +847,7 @@ static lv_obj_t *lbl(lv_obj_t *parent, const char *t, uint32_t color, const lv_f
   t = tr(t, b, sizeof(b));
   lv_label_set_text(l, t);
   font = trFont(font, t);
-  lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+  lv_obj_set_style_text_color(l, TC(color), 0);
   lv_obj_set_style_text_font(l, font, 0);
   lv_obj_align(l, LV_ALIGN_TOP_LEFT, x, y);
   return l;
@@ -1056,7 +1093,7 @@ static lv_obj_t *resetScreen() {
     free(g_qrBuf);
     g_qrBuf = nullptr;
   }
-  lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
+  lv_obj_set_style_bg_color(scr, TC(C_BG), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(scr, 0, 0);
   lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
@@ -1077,7 +1114,7 @@ static lv_obj_t *overlayCard(const lv_image_dsc_t *dsc, lv_event_cb_t onTap) {
   lv_obj_t *bg = lv_obj_create(lv_layer_top());
   lv_obj_set_size(bg, 1280, 720);
   lv_obj_set_pos(bg, 0, 0);
-  lv_obj_set_style_bg_color(bg, lv_color_hex(0x0A0F16), 0);
+  lv_obj_set_style_bg_color(bg, lv_color_hex(0x0A0F16), 0);  // RAWCOLOR
   lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(bg, 0, 0);
   lv_obj_set_style_radius(bg, 0, 0);
@@ -1213,7 +1250,7 @@ static void battRefresh() {
   snprintf(bt, sizeof(bt), "BAT %d%% %s%dmA", pct, charging ? "+" : "-", ma);  // measured charge/discharge current
   uint32_t col = charging ? C_GREEN : (pct <= 20 ? C_AMBER : C_LIGHT);
   lv_label_set_text(g_battLbl, bt);
-  lv_obj_set_style_text_color(g_battLbl, lv_color_hex(col), 0);
+  lv_obj_set_style_text_color(g_battLbl, TC(col), 0);
 }
 
 // Bluetooth links in the status bar, as numbers: "B 2/8" = the Tab5's own C6
@@ -1250,7 +1287,7 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
     }
     bool dots = s == 0 && !bluetti_relay_up();  // the dots in the smaller font: clear of the battery text
     if (strcmp(lv_label_get_text(g_bleTag[s]), t) != 0) setTxt(g_bleTag[s], t, dots ? &lv_font_montserrat_20 : &lv_font_montserrat_28);
-    lv_color_t c = lv_color_hex(busy[s] ? C_AMBER : on[s] ? C_GREEN : 0x7FA6BA);
+    lv_color_t c = TC(busy[s] ? C_AMBER : on[s] ? C_GREEN : 0x7FA6BA);
     if (!lv_color_eq(lv_obj_get_style_text_color(g_bleTag[s], LV_PART_MAIN), c)) lv_obj_set_style_text_color(g_bleTag[s], c, 0);
   }
 }
@@ -1284,7 +1321,7 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
   bool car = t[0] != 0;
   if (car) {
     if (strcmp(lv_label_get_text(g_carLbl), t) != 0) setTxt(g_carLbl, t, &lv_font_montserrat_28);
-    lv_color_t col = lv_color_hex(live ? C_LIGHT : 0x7FA6BA);  // dim = car off (weather / last reading)
+    lv_color_t col = TC(live ? C_LIGHT : 0x7FA6BA);  // dim = car off (weather / last reading)
     if (!lv_color_eq(lv_obj_get_style_text_color(g_carLbl, LV_PART_MAIN), col)) lv_obj_set_style_text_color(g_carLbl, col, 0);
   }
   if (lv_obj_has_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN) == car) {
@@ -3495,9 +3532,9 @@ static lv_obj_t *setSlider(lv_obj_t *list, int &y, const char *title, int lo, in
   lv_obj_set_size(sl, 920, 26);
   lv_slider_set_range(sl, lo, 100);
   lv_slider_set_value(sl, val, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(sl, lv_color_hex(C_TILE), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(sl, lv_color_hex(col), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(sl, lv_color_hex(col), LV_PART_KNOB);
+  lv_obj_set_style_bg_color(sl, TC(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(sl, TC(col), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(sl, TC(col), LV_PART_KNOB);
   lv_obj_add_event_cb(sl, onChange, LV_EVENT_VALUE_CHANGED, nullptr);
   lv_obj_add_event_cb(sl, onRelease, LV_EVENT_RELEASED, nullptr);
   lv_obj_remove_flag(sl, LV_OBJ_FLAG_SCROLL_CHAIN);  // dragging the knob does not scroll the list
@@ -3568,10 +3605,10 @@ static void showSettings() {
   if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
   else snprintf(sub, sizeof(sub), "off");
   setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
-  setRow(list, y, "TEXT CONTRAST",
-         g_hiCon == 1 ? "bright  -  tap: normal" : g_hiCon == 2 ? "middle  -  tap: bright" : "normal  -  tap: middle", C_LIGHT,
+  setRow(list, y, "SCREEN COLOURS",
+         g_hiCon == 1 ? "bright text  -  tap: light" : g_hiCon == 2 ? "light  -  tap: standard" : "standard  -  tap: bright text", C_LIGHT,
          false, [](lv_event_t *) {
-    g_hiCon = g_hiCon == 0 ? 2 : g_hiCon == 2 ? 1 : 0;  // normal -> middle -> bright
+    g_hiCon = g_hiCon == 0 ? 1 : g_hiCon == 1 ? 2 : 0;  // standard -> bright text -> light
     ui_settings_save();
     showSettings();
   });
@@ -3805,9 +3842,9 @@ static void showDim() {
   lv_obj_set_size(g_dimSlider, 640, 34);
   lv_slider_set_range(g_dimSlider, BRI_MIN, 100);
   lv_slider_set_value(g_dimSlider, g_dimBright, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(g_dimSlider, lv_color_hex(C_TILE), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(g_dimSlider, lv_color_hex(C_CYAN), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(g_dimSlider, lv_color_hex(C_CYAN), LV_PART_KNOB);
+  lv_obj_set_style_bg_color(g_dimSlider, TC(C_TILE), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(g_dimSlider, TC(C_CYAN), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(g_dimSlider, TC(C_CYAN), LV_PART_KNOB);
   lv_obj_add_event_cb(g_dimSlider, onDimSlider, LV_EVENT_VALUE_CHANGED, nullptr);
   lv_obj_add_event_cb(g_dimSlider, onDimReleased, LV_EVENT_RELEASED, nullptr);
   char dv[8];
@@ -4014,9 +4051,9 @@ static lv_obj_t *makeChart(lv_obj_t *parent, int x, int y, int w, int h, int ymi
   lv_obj_t *c = lv_chart_create(parent);
   lv_obj_set_pos(c, x, y);
   lv_obj_set_size(c, w, h);
-  lv_obj_set_style_bg_color(c, lv_color_hex(C_TILE), 0);
+  lv_obj_set_style_bg_color(c, TC(C_TILE), 0);
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(c, lv_color_hex(C_TILE_BD), 0);
+  lv_obj_set_style_border_color(c, TC(C_TILE_BD), 0);
   lv_obj_set_style_border_width(c, 1, 0);
   lv_obj_set_style_radius(c, 8, 0);
   lv_obj_set_style_pad_all(c, 6, 0);
@@ -4120,7 +4157,7 @@ static void showStats() {
     lv_obj_set_style_height(c1, 6, LV_PART_INDICATOR);
     lv_obj_set_style_radius(c1, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
     lv_chart_set_point_count(c1, nb);
-    lv_chart_series_t *ss = lv_chart_add_series(c1, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_series_t *ss = lv_chart_add_series(c1, TC(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
     for (int i = 0; i < nb; i++)
       lv_chart_set_next_value(c1, ss, binSoc[i] < 0 ? LV_CHART_POINT_NONE : (int)(binSoc[i] + 0.5f));
     if (D) yAxis(gy + 6, gy + gh - 6, 100, "%");
@@ -4146,8 +4183,8 @@ static void showStats() {
     lv_obj_set_style_height(c2, 6, LV_PART_INDICATOR);
     lv_obj_set_style_radius(c2, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
     lv_chart_set_point_count(c2, nb);
-    lv_chart_series_t *sin = lv_chart_add_series(c2, lv_color_hex(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
-    lv_chart_series_t *sout = lv_chart_add_series(c2, lv_color_hex(C_SKY), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_series_t *sin = lv_chart_add_series(c2, TC(C_GREEN), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_series_t *sout = lv_chart_add_series(c2, TC(C_SKY), LV_CHART_AXIS_PRIMARY_Y);
     for (int i = 0; i < nb; i++) {
       bool empty = binSoc[i] < 0;
       lv_chart_set_next_value(c2, sin, empty ? LV_CHART_POINT_NONE : (int)binInW[i]);
@@ -5425,8 +5462,8 @@ static void showSdFiles() {
     setRow(list, y, ".. (up)", "", C_SKY, false, onSdEntry, LV_EVENT_CLICKED, (void *)"..");
     lv_obj_t *rm = setRow(list, y, "DELETE THIS FOLDER", "hold: the folder and everything in it", 0xF08080, false, onSdRmDir,
                           LV_EVENT_LONG_PRESSED);
-    lv_obj_set_style_bg_color(rm, lv_color_hex(0x2A1012), 0);
-    lv_obj_set_style_border_color(rm, lv_color_hex(0x6B2630), 0);
+    lv_obj_set_style_bg_color(rm, TC(0x2A1012), 0);
+    lv_obj_set_style_border_color(rm, TC(0x6B2630), 0);
   }
   if (n == 0) setRow(list, y, "(empty)", "", C_DIM, false, nullptr);
   for (int i = 0; i < n; i++) {
@@ -5445,7 +5482,7 @@ static void showSdFiles() {
     lv_obj_t *nl = lv_label_create(row);
     lv_label_set_text(nl, ents[i].name);
     lv_obj_set_style_text_font(nl, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(nl, lv_color_hex(ents[i].dir ? C_CYAN : C_LIGHT), 0);
+    lv_obj_set_style_text_color(nl, TC(ents[i].dir ? C_CYAN : C_LIGHT), 0);
     lv_obj_set_pos(nl, 24, 12);
   }
   lv_obj_update_layout(list);
@@ -5471,7 +5508,7 @@ static void showSdFile() {
   lv_obj_t *t = lv_label_create(scr);  // the file name as it is
   lv_label_set_text(t, g_sdName);
   lv_obj_set_style_text_font(t, &lv_font_montserrat_28, 0);
-  lv_obj_set_style_text_color(t, lv_color_hex(C_CYAN), 0);
+  lv_obj_set_style_text_color(t, TC(C_CYAN), 0);
   lv_obj_set_pos(t, 250, 64);
   char sz[24] = "";
   if (size >= 0) sdSize(sz, sizeof(sz), size);
@@ -5565,8 +5602,8 @@ static void showSdFile() {
     lv_obj_t *box = lv_obj_create(scr);
     lv_obj_set_pos(box, 250, 146);
     lv_obj_set_size(box, 1000, 566);
-    lv_obj_set_style_bg_color(box, lv_color_hex(C_TILE), 0);
-    lv_obj_set_style_border_color(box, lv_color_hex(C_TILE_BD), 0);
+    lv_obj_set_style_bg_color(box, TC(C_TILE), 0);
+    lv_obj_set_style_border_color(box, TC(C_TILE_BD), 0);
     lv_obj_set_style_pad_all(box, 12, 0);
     lv_obj_set_scroll_dir(box, LV_DIR_ALL);
     int x = 0;
@@ -5585,7 +5622,7 @@ static void showSdFile() {
         lv_obj_t *cl = lv_label_create(box);
         lv_label_set_text(cl, colTxt);
         lv_obj_set_style_text_font(cl, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(cl, lv_color_hex(part ? C_LIGHT : C_CYAN), 0);
+        lv_obj_set_style_text_color(cl, TC(part ? C_LIGHT : C_CYAN), 0);
         lv_obj_set_pos(cl, x, part ? 32 : 0);
         if (part) {
           lv_obj_update_layout(cl);
@@ -5603,15 +5640,15 @@ static void showSdFile() {
   lv_obj_t *box = lv_obj_create(scr);
   lv_obj_set_pos(box, 250, 146);
   lv_obj_set_size(box, 1000, 566);
-  lv_obj_set_style_bg_color(box, lv_color_hex(C_TILE), 0);
-  lv_obj_set_style_border_color(box, lv_color_hex(C_TILE_BD), 0);
+  lv_obj_set_style_bg_color(box, TC(C_TILE), 0);
+  lv_obj_set_style_border_color(box, TC(C_TILE_BD), 0);
   lv_obj_set_style_pad_all(box, 12, 0);
   lv_obj_set_scroll_dir(box, LV_DIR_VER);
   lv_obj_t *tx = lv_label_create(box);
   lv_obj_set_width(tx, 970);
   lv_label_set_long_mode(tx, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_font(tx, &lv_font_montserrat_20, 0);
-  lv_obj_set_style_text_color(tx, lv_color_hex(C_LIGHT), 0);
+  lv_obj_set_style_text_color(tx, TC(C_LIGHT), 0);
   if (!buf) lv_label_set_text(tx, "(no memory)");
   else if (got == 0) lv_label_set_text(tx, "(empty)");
   else if (odd > got / 10) lv_label_set_text(tx, "(not a text file)");

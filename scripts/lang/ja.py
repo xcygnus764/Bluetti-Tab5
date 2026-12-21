@@ -399,7 +399,7 @@ JA.update({
 "as %s  -  all logs as one ZIP": "%s として  -  ログをまとめて ZIP で",
 "AUTO SEND AFTER A CRASH": "異常な再起動のあと自動で送る",
 "on  -  tap to turn off": "オン  -  タップでオフ", "off  -  tap to turn on": "オフ  -  タップでオン",
-"restarted while sending - auto send skipped": "前回は送信中に再起動しました。自動送信は止めています（次は圧縮なしで送ります）", "TEXT CONTRAST": "文字の見やすさ", "bright  -  tap: normal": "くっきり  -  タップで標準に", "normal  -  tap: middle": "標準  -  タップで中間に", "middle  -  tap: bright": "中間  -  タップでくっきりに", "sending...": "送信中...", "waiting for Wi-Fi": "Wi-Fi を待っています", "no Wi-Fi": "Wi-Fi がありません",
+"restarted while sending - auto send skipped": "前回は送信中に再起動しました。自動送信は止めています（次は圧縮なしで送ります）", "SCREEN COLOURS": "画面の色", "standard  -  tap: bright text": "標準  -  タップでくっきり文字に", "bright text  -  tap: light": "くっきり文字  -  タップで白背景に", "light  -  tap: standard": "白背景  -  タップで標準に", "sending...": "送信中...", "waiting for Wi-Fi": "Wi-Fi を待っています", "no Wi-Fi": "Wi-Fi がありません",
 "sent (%u KB)": "送りました（%u KB）", "no nickname": "ニックネームがありません", "no memory": "メモリ不足",
 "logs too large": "ログが大きすぎます", "Discord answered %d": "Discord の返事 %d",
 "sending broke off": "送信が途中で切れました", "no connection to Discord": "Discord につながりません",

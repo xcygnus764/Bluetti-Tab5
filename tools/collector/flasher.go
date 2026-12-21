@@ -134,18 +134,9 @@ func fetchParts(target string, beta bool) ([]part, string, uint32, error) {
 	if hex.EncodeToString(sum[:]) != strings.ToLower(f[2]) || len(app) < 16 || app[0] != 0xE9 || app[12] != 9 {
 		return nil, "", 0, errors.New("ダウンロードした子機ファームが正しくありません")
 	}
-	var ps []part
-	for _, l := range []struct {
-		off  uint32
-		name string
-	}{{0x0, "bootloader.bin"}, {0x8000, "partitions.bin"}, {0xE000, "boot_app0.bin"}} {
-		b, err := download("ota/cores3/" + l.name)
-		if err != nil {
-			return nil, "", 0, err
-		}
-		ps = append(ps, part{l.off, b, l.name})
-	}
-	ps = append(ps, part{0x10000, app, "sub_unit_v" + f[0] + ".bin"})
+	// sub_unit_vN.bin is the whole flash image (bootloader, partition table,
+	// app), written at 0x0 - the same as the Tab5 does
+	ps := []part{{0x0, app, "sub_unit_v" + f[0] + ".bin"}}
 	return ps, "sub unit v" + f[0], 9, nil // ESP32-S3
 }
 

@@ -21,6 +21,7 @@ int bluetti_c6_links(void);           // BLE links the C6 holds: 3 (factory) or 
 
 void bluetti_c6_check(void);          // async: read ota/c6/latest.txt
 void bluetti_c6_install(void);        // async: download, write, restart
+void bluetti_c6_install_std(void);    // the same, with the standard build (factory Bluetooth settings, 3 links)
 c6fw_state_t bluetti_c6_state(void);
 bool bluetti_c6_busy(void);
 int bluetti_c6_progress(void);        // 0-100 in DOWNLOAD and WRITE

@@ -32,6 +32,10 @@ static char s_md5[33], s_error[96], s_latest[16], s_ver[16];
 static volatile int s_links = 3;  // until the version is known: what the factory firmware holds
 static TaskHandle_t s_task;
 enum { JOB_CHECK = 1, JOB_INSTALL = 2, JOB_PROBE = 3, JOB_BTON = 4 };
+// Which version file an install follows: latest.txt (our 8-link build) or
+// std.txt (the same esp-hosted with the factory Bluetooth settings: 3 links),
+// the way back for comparing (e.g. Wi-Fi speed).
+static const char *s_file = "latest.txt";
 
 const char *bluetti_c6_version(void) { return s_ver; }
 int bluetti_c6_links(void) { return s_links; }
@@ -98,7 +102,7 @@ static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
 
 static bool lookup(void) {
   char line[96] = "";
-  int n = fetch("latest.txt", (uint8_t *)line, sizeof(line) - 1, false);
+  int n = fetch(s_file, (uint8_t *)line, sizeof(line) - 1, false);
   if (n < 0) {
     s_state = C6FW_ERROR;
     return false;
@@ -233,5 +237,6 @@ static void start(uint32_t job, c6fw_state_t st) {
   s_state = st;
   xTaskNotify(s_task, job, eSetValueWithOverwrite);
 }
-void bluetti_c6_check(void) { start(JOB_CHECK, C6FW_CHECKING); }
-void bluetti_c6_install(void) { start(JOB_INSTALL, C6FW_DOWNLOAD); }
+void bluetti_c6_check(void) { s_file = "latest.txt"; start(JOB_CHECK, C6FW_CHECKING); }
+void bluetti_c6_install(void) { s_file = "latest.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
+void bluetti_c6_install_std(void) { s_file = "std.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }

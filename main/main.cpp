@@ -75,7 +75,11 @@ using bluetti::Bytes;
 // rebuilt each time they are shown, so a change shows on the next screen.
 static int g_hiCon = 0;      // the look on screen now
 static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sensor may show standard in the dark
-static int g_alsEnable = 1;  // camera light sensor: always on (off for one boot after a freeze)
+// The camera light sensor is switched off for now: starting / stopping the
+// camera froze the unit (INT_WDT) and, while it ran, the SD card and updates
+// suffered. 1 turns it back on (SETUP > LIGHT SWITCH reappears).
+#define ALS_FEATURE 0
+static int g_alsEnable = ALS_FEATURE;  // camera light sensor (off for one boot after a freeze)
 static int g_alsTh = 30;     // SETUP > LIGHT SWITCH: reading at or below = dark (0 = never dark; saved)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
@@ -3428,7 +3432,7 @@ static void showUpdate() {
 }
 
 // ---- C6 RADIO: the Wi-Fi / Bluetooth chip's firmware, written over SDIO ----
-static bool g_c6Ask = false;
+static int g_c6Ask = 0;  // 1: confirm writing the latest, 2: confirm the standard (3-unit) build
 static void showC6Fw();
 static unsigned c6FwSig() {
   return (unsigned)bluetti_c6_state() * 101 + (bluetti_wifi_state() == BW_CONNECTED ? 70001 : 0) +
@@ -3446,20 +3450,23 @@ static void c6FwTick() {
   else c6FwProgress();
 }
 static void onC6FwOpen(lv_event_t *) {
-  g_c6Ask = false;
+  g_c6Ask = 0;
   if (!bluetti_c6_version()[0]) bluetti_c6_probe();  // Bluetooth may not have started
   if (!bluetti_c6_busy() && bluetti_wifi_state() == BW_CONNECTED) bluetti_c6_check();
   showC6Fw();
 }
 static void onC6FwCheck(lv_event_t *) { bluetti_c6_check(); showC6Fw(); }
-static void onC6FwAsk(lv_event_t *) { g_c6Ask = true; showC6Fw(); }
-static void onC6FwNo(lv_event_t *) { g_c6Ask = false; showC6Fw(); }
+static void onC6FwAsk(lv_event_t *) { g_c6Ask = 1; showC6Fw(); }
+static void onC6FwAskStd(lv_event_t *) { g_c6Ask = 2; showC6Fw(); }
+static void onC6FwNo(lv_event_t *) { g_c6Ask = 0; showC6Fw(); }
 static void onC6FwYes(lv_event_t *) {
-  g_c6Ask = false;
-  bluetti_c6_install();
+  int which = g_c6Ask;
+  g_c6Ask = 0;
+  if (which == 2) bluetti_c6_install_std();
+  else bluetti_c6_install();
   showC6Fw();
 }
-static void onC6FwBack(lv_event_t *) { g_c6Ask = false; showUpdate(); }
+static void onC6FwBack(lv_event_t *) { g_c6Ask = 0; showUpdate(); }
 static void showC6Fw() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -3518,15 +3525,19 @@ static void showC6Fw() {
     if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
   };
   if (g_c6Ask) {
-    lbl(scr, "Write the C6 firmware? Keep a USB downloader at hand the first time.", C_AMBER, &lv_font_montserrat_28, 250, 250);
+    lbl(scr, g_c6Ask == 2 ? "Write the standard C6 firmware (3 units)? Units 4-8 on the Tab5 stop connecting."
+                          : "Write the C6 firmware? Keep a USB downloader at hand the first time.",
+        C_AMBER, &lv_font_montserrat_28, 250, 250);
     button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);
     button(640, 300, "CANCEL", C_SKY, onC6FwNo);
   } else if (st != C6FW_CHECKING) {
     button(250, 300, "CHECK", C_CYAN, wconn ? onC6FwCheck : nullptr);
     if (latest[0]) {
       snprintf(t, sizeof(t), same ? "WRITE AGAIN" : "WRITE %s", latest);
-      button(580, 420, t, C_GREEN, wconn ? onC6FwAsk : nullptr);
+      button(580, 380, t, C_GREEN, wconn ? onC6FwAsk : nullptr);
     }
+    // the way back: the same firmware with the factory Bluetooth settings (3 units)
+    button(980, 260, "STANDARD (3)", C_SKY, wconn ? onC6FwAskStd : nullptr);
   }
   static const char *const help[] = {
       "The C6 chip carries Wi-Fi and Bluetooth. Factory firmware: 3 units, this one: 8.",
@@ -3782,7 +3793,7 @@ static void showSettings() {
     ui_settings_save();
     showSettings();
   });
-  {
+  if (ALS_FEATURE) {
     char als[64];
     if (g_alsCrashed) snprintf(als, sizeof(als), "camera stopped this boot (froze)");
     else if (g_alsErr) snprintf(als, sizeof(als), "camera not available");
@@ -6786,7 +6797,7 @@ static void uiMain(void *) {
   }
   // light sensor task. Internal-RAM stack: the camera start (LDO, interrupts,
   // I2C) must not run on a PSRAM stack.
-  xTaskCreatePinnedToCore(alsTask, "als", 6144, nullptr, 2, nullptr, tskNO_AFFINITY);
+  if (ALS_FEATURE) xTaskCreatePinnedToCore(alsTask, "als", 6144, nullptr, 2, nullptr, tskNO_AFFINITY);
   g_battPresent = tab5.read_battery_status().is_present;  // charger still off: a clean reading
   qc_apply();             // start charging if enabled and a battery is present
   bluetti_sound_set_volume(g_volume);

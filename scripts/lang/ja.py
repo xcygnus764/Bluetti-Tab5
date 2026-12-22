@@ -522,3 +522,27 @@ JA.update({"The Tab5 links to it over Bluetooth and copies its Wi-Fi to it once.
 JA.update({"reading from the CoreS3...": "CoreS3 から読んでいます…", "no answer from the CoreS3": "CoreS3 から返事がありません"})
 
 JA.update({"DAY / MONTH: PC app": "日・月は PC アプリで"})
+
+JA.update({
+"CHILD %d SETTINGS": "子機%d の設定",
+"Needs the Bluetooth link to the child (CORES3 UNITS shows it).": "子機と Bluetooth でつながっているときに使えます（CoreS3 の号機の画面で確認）。",
+"DISPLAY": "表示",
+"JAPANESE": "日本語", "ENGLISH": "English",
+"COLOR: STANDARD": "色：標準", "COLOR: BRIGHT": "色：明るい", "COLOR: LIGHT": "色：ライト",
+"TOUCH: NORMAL": "タッチ：標準", "TOUCH: LOWER": "タッチ：低め", "TOUCH: LOWEST": "タッチ：もっと低く",
+"BRIGHT: AUTO": "明るさ：自動", "BRIGHT: HIGH": "明るさ：高", "BRIGHT: LOW": "明るさ：低",
+"COPY FROM THIS TAB5": "この Tab5 から写す",
+"WI-FI": "Wi-Fi", "WEATHER PLACE": "外気温の場所", "LOG NAME / AUTO SEND": "ログの名前・自動送信",
+"now: %s%s%s   log: %s%s": "今：%s%s%s   ログ：%s%s",
+"UNITS  %d / %d": "号機  %d / %d",
+"STANDBY AC %d W": "待機 AC %d W", "DC %d W": "DC %d W",
+"DELETE": "削除", "SURE?": "本当に？",
+"+ ADD A UNIT": "+ 号機を追加",
+"SETTINGS >": "設定 >",
+"CHILD %d: ADD A UNIT": "子機%d：号機を追加",
+"units the child hears (tap to register on it)": "子機が見つけた号機（タップで子機に登録）",
+"The child is full. Delete a unit first.": "子機はいっぱいです。先に1台削除してください。",
+"needs the Bluetooth link": "Bluetooth でつながっていません",
+" (auto)": "（自動）",
+})
+BIG.append("CHILD %d SETTINGS"); BIG.append("CHILD %d: ADD A UNIT")

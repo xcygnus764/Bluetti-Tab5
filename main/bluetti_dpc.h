@@ -91,4 +91,27 @@ typedef struct {
 } dpc_stats_t;
 void bluetti_dpc_stats_request(int code, int period, int y, int m, int d);  // answer comes later (bump)
 bool bluetti_dpc_stats(dpc_stats_t *out);  // the last answer (or the request under way: loading)  // built-in light 0 off, 1 cool, 2 warm, 3 SOS
+// ---- the child's own settings, changed from the Tab5's screen (Bluetooth link only) ----
+typedef struct {
+  int st, cap, sbac, sbdc;
+  char name[24];
+} dpc_cfg_unit_t;
+typedef struct {
+  bool valid, loading;
+  int lang, look, touch, bright, limit, max, autoSend, wx, pref;
+  char nick[24], ssid1[33], ssid2[33];
+  int nu;
+  dpc_cfg_unit_t u[8];
+} dpc_cfg_t;
+void bluetti_dpc_cfg_request(int k);
+bool bluetti_dpc_cfg(int k, dpc_cfg_t *out);
+bool bluetti_dpc_cmd(int k, const char *path);  // a settings request (Bluetooth only); answer in switch_msg
+typedef struct {
+  bool valid, full;
+  int n;
+  char name[8][24], addr[8][20];
+  int rssi[8];
+} dpc_near_t;
+void bluetti_dpc_near_request(int k);  // ask again every few seconds while the list is shown
+bool bluetti_dpc_near_list(int k, dpc_near_t *out);
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

@@ -975,21 +975,127 @@ static void takeStats(const char *b) {
   bump();
 }
 
+// ---------------- the child's settings and its nearby list ----------------
+static dpc_cfg_t s_cfg = {};
+static int s_cfgK = -1;
+static volatile bool s_cfgWant = false;
+void bluetti_dpc_cfg_request(int k) {
+  taskENTER_CRITICAL(&s_mux);
+  if (k != s_cfgK) memset(&s_cfg, 0, sizeof(s_cfg));
+  s_cfgK = k;
+  s_cfg.loading = true;
+  s_cfgWant = true;
+  taskEXIT_CRITICAL(&s_mux);
+}
+bool bluetti_dpc_cfg(int k, dpc_cfg_t *out) {
+  taskENTER_CRITICAL(&s_mux);
+  bool ok = k == s_cfgK;
+  if (ok) *out = s_cfg;
+  taskEXIT_CRITICAL(&s_mux);
+  return ok && out->valid;
+}
+static void takeCfg(const char *b) {
+  dpc_cfg_t c = {};
+  c.valid = strstr(b, "\"units\":[") != nullptr;
+  c.lang = jnum(b, "lang", 0);
+  c.look = jnum(b, "look", 0);
+  c.touch = jnum(b, "touch", 0);
+  c.bright = jnum(b, "bright", 0);
+  c.limit = jnum(b, "limit", 8);
+  c.max = jnum(b, "max", 8);
+  c.autoSend = jnum(b, "auto", 0);
+  c.wx = jnum(b, "wx", 0);
+  c.pref = jnum(b, "pref", 0);
+  jstr(b, "nick", c.nick, sizeof(c.nick));
+  jstr(b, "ssid1", c.ssid1, sizeof(c.ssid1));
+  jstr(b, "ssid2", c.ssid2, sizeof(c.ssid2));
+  const char *p = strstr(b, "\"units\":[");
+  while (p && c.nu < 8 && (p = strstr(p, "{\"st\":"))) {
+    const char *e = strchr(p, '}');
+    if (!e) break;
+    char o[200];
+    int l = (int)(e - p) < (int)sizeof(o) - 1 ? (int)(e - p) : (int)sizeof(o) - 1;
+    memcpy(o, p, l);
+    o[l] = 0;
+    dpc_cfg_unit_t &u = c.u[c.nu++];
+    u.st = jnum(o, "st", 0);
+    u.cap = jnum(o, "cap", 0);
+    u.sbac = jnum(o, "sbac", 0);
+    u.sbdc = jnum(o, "sbdc", 0);
+    jstr(o, "name", u.name, sizeof(u.name));
+    p = e;
+  }
+  taskENTER_CRITICAL(&s_mux);
+  s_cfg = c;
+  taskEXIT_CRITICAL(&s_mux);
+  bump();
+}
+static dpc_near_t s_nl = {};
+static int s_nlK = -1;
+static volatile bool s_nlWant = false;
+void bluetti_dpc_near_request(int k) {
+  if (k != s_nlK) {
+    taskENTER_CRITICAL(&s_mux);
+    memset(&s_nl, 0, sizeof(s_nl));
+    s_nlK = k;
+    taskEXIT_CRITICAL(&s_mux);
+  }
+  s_nlWant = true;
+}
+bool bluetti_dpc_near_list(int k, dpc_near_t *out) {
+  taskENTER_CRITICAL(&s_mux);
+  bool ok = k == s_nlK;
+  if (ok) *out = s_nl;
+  taskEXIT_CRITICAL(&s_mux);
+  return ok && out->valid;
+}
+static void takeNear(const char *b) {
+  dpc_near_t n = {};
+  n.valid = strstr(b, "\"near\":[") != nullptr;
+  n.full = jnum(b, "full", 0);
+  const char *p = strstr(b, "\"near\":[");
+  while (p && n.n < 8 && (p = strstr(p, "{\"name\":"))) {
+    const char *e = strchr(p, '}');
+    if (!e) break;
+    char o[160];
+    int l = (int)(e - p) < (int)sizeof(o) - 1 ? (int)(e - p) : (int)sizeof(o) - 1;
+    memcpy(o, p, l);
+    o[l] = 0;
+    jstr(o, "name", n.name[n.n], sizeof(n.name[0]));
+    jstr(o, "addr", n.addr[n.n], sizeof(n.addr[0]));
+    n.rssi[n.n] = jnum(o, "rssi", 0);
+    n.n++;
+    p = e;
+  }
+  bool ch;
+  taskENTER_CRITICAL(&s_mux);
+  ch = memcmp(&n, &s_nl, sizeof(n)) != 0;
+  s_nl = n;
+  taskEXIT_CRITICAL(&s_mux);
+  if (ch) bump();
+}
+
 // ---------------- requests ----------------
 static volatile bool s_swWant = false;
 static int s_swK;
-static char s_swPath[64];
+static char s_swPath[320];
+static int s_swKind = 1;  // 1 switch / light, 8 a settings request (its answer is shown)
 static char s_swMsg[48] = "";
-static bool queueCmd(int k, const char *path) {
+static bool queueCmd(int k, const char *path, int kind = 1) {
   if (s_swWant || k < 0 || k >= s_nreg) return false;
   dpc_net_t n = s_reg[k].net;
   if (n != DPC_NET_BLE && n != DPC_NET_WIFI) return false;
   s_swK = k;
   snprintf(s_swPath, sizeof(s_swPath), "%s", path);
+  s_swKind = kind;
   snprintf(s_swMsg, sizeof(s_swMsg), "sending...");
   s_swWant = true;
   bump();
   return true;
+}
+bool bluetti_dpc_cmd(int k, const char *path) {
+  if (k < 0 || k >= s_nreg || s_reg[k].net != DPC_NET_BLE) return false;  // settings: over the signed link only
+  return queueCmd(k, path, 8);
 }
 bool bluetti_dpc_switch(int k, int st, bool ac, bool on) {
   char p[64];
@@ -1006,7 +1112,7 @@ const char *bluetti_dpc_switch_msg(void) { return s_swMsg; }
 static bool linkReady(const Reg &g) { return g.conn != BLE_HS_CONN_HANDLE_NONE && g.nonce[0] && hasKey(g); }
 static bool linkSend(int k, const char *path, int kind) {
   Reg &g = s_reg[k];
-  char msg[160], mac[17], q[200];
+  char msg[400], mac[17], q[400];
   g.seq++;
   snprintf(msg, sizeof(msg), "%s %lu %s", g.nonce, (unsigned long)g.seq, path);
   hmac16(g.key, msg, mac);
@@ -1073,8 +1179,14 @@ static void linkRx(int k) {
   else if (g.kind == 2) takeCells(k, s_body);
   else if (g.kind == 3) takeDetail(k, s_body);
   else if (g.kind == 5) takeStats(s_body);
+  else if (g.kind == 6) takeCfg(s_body);
+  else if (g.kind == 7) takeNear(s_body);
   else {
-    snprintf(s_swMsg, sizeof(s_swMsg), "sent");
+    // a settings request answers "ok" or why not; read the settings again
+    if (g.kind == 1 || strncmp(s_body, "ok", 2) == 0) snprintf(s_swMsg, sizeof(s_swMsg), "sent");
+    else snprintf(s_swMsg, sizeof(s_swMsg), "%.40s", s_body);
+    if (s_cfgK == k) s_cfgWant = true;
+    if (s_nlK == k) s_nlWant = true;
     g.polledAt = esp_timer_get_time() - 1500000;  // read the units again soon
     s_detAt = 0;
     bump();
@@ -1118,9 +1230,27 @@ static void task(void *) {
         continue;
       }
       if (s_swWant && s_swK == k) {
-        evlog("CoreS3 %d (%s): %s (Bluetooth)", g.num, g.id, s_swPath);
+        {  // the request without its values for settings (no Wi-Fi password in the log)
+          char what[80];
+          snprintf(what, sizeof(what), "%.79s", s_swPath);
+          if (s_swKind == 8) {
+            char *qm = strchr(what, '?');
+            if (qm) *qm = 0;
+          }
+          evlog("CoreS3 %d (%s): %s (Bluetooth)", g.num, g.id, what);
+        }
         s_swWant = false;
-        linkSend(k, s_swPath, 1);
+        linkSend(k, s_swPath, s_swKind);
+        continue;
+      }
+      if (s_cfgWant && s_cfgK == k) {
+        s_cfgWant = false;
+        linkSend(k, "/api/cfg", 6);
+        continue;
+      }
+      if (s_nlWant && s_nlK == k) {
+        s_nlWant = false;
+        linkSend(k, "/api/near", 7);
         continue;
       }
       if (s_stWant && s_st.code / 100 == k) {
@@ -1164,8 +1294,13 @@ static void task(void *) {
         if (g.net == DPC_NET_WIFI) { g.net = DPC_NET_LOOKING; bump(); }
         continue;
       }
+      if (s_swWant && s_swK == k && s_swKind == 8) {  // settings never go over plain Wi-Fi
+        snprintf(s_swMsg, sizeof(s_swMsg), "needs the Bluetooth link");
+        s_swWant = false;
+        bump();
+      }
       if (s_swWant && s_swK == k && g.ip[0]) {
-        char url[96], b[256];
+        char url[360], b[256];
         snprintf(url, sizeof(url), "http://%s%s", g.ip, s_swPath);
         int r = httpGet(url, b, sizeof(b));
         snprintf(s_swMsg, sizeof(s_swMsg), r >= 0 ? "sent" : "no answer from the CoreS3");

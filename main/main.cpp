@@ -5854,6 +5854,7 @@ static void showPrius() {
 // ---- standalone CoreS3s: pairing and their units over Wi-Fi ----
 static void showDpc();
 static void showDpcPair();
+static void onChildSetOpen(lv_event_t *e);
 static int g_dpcForget = -1;  // CoreS3 whose FORGET was tapped once (tap again to forget)
 static unsigned g_dpcSig = 0;
 static void onDpcPairTap(lv_event_t *e) {
@@ -5978,6 +5979,11 @@ static void showDpc() {
     else if (net == DPC_NET_UNSEEN) snprintf(ns, sizeof(ns), "not in reach");
     else snprintf(ns, sizeof(ns), "looking...");
     lbl(box, ns, on ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 420, y + 12);
+    if (net == DPC_NET_BLE) {  // its own settings, over the link
+      lv_obj_t *sb = panel(box, 640, y, 170, 48, 0x082630, C_CYAN);
+      lv_obj_center(lbl(sb, "SETTINGS >", C_CYAN, &lv_font_montserrat_20, 0, 0));
+      clk(sb, onChildSetOpen, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    }
     lv_obj_t *fg = panel(box, 820, y, 170, 48, 0x0C141B, g_dpcForget == k ? C_AMBER : C_PANEL_BD);
     lv_obj_center(lbl(fg, g_dpcForget == k ? "TAP AGAIN" : "FORGET", g_dpcForget == k ? C_AMBER : C_DIM,
                       &lv_font_montserrat_20, 0, 0));
@@ -6024,6 +6030,229 @@ static void showDpc() {
   lv_obj_t *dv = panel(scr, 510, 650, 300, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(dv, "DEVICE >", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(dv, onDpcDevice, nullptr);
+}
+
+// ---- a CoreS3 child's own settings, from the Tab5's screen ----
+static int g_csK = -1;           // which child
+static unsigned g_csSig = 0;
+static int g_csDel = -1;         // unit whose DELETE was tapped once
+static void showChildSet();
+static void showChildNear();
+static void urlEnc(const char *in, char *out, int n) {
+  int o = 0;
+  for (const unsigned char *p = (const unsigned char *)in; *p && o < n - 4; p++) {
+    if (isalnum(*p) || *p == '-' || *p == '_' || *p == '.' || *p == '~') out[o++] = (char)*p;
+    else o += snprintf(out + o, n - o, "%%%02X", *p);
+  }
+  out[o] = 0;
+}
+static void csSend(const char *path) {
+  if (!bluetti_dpc_cmd(g_csK, path)) bluetti_sound_error();
+  else bluetti_sound_tap();
+  showChildSet();
+}
+static void onCsUi(lv_event_t *e) {  // which * 10 + next value
+  int v = (int)(intptr_t)lv_event_get_user_data(e);
+  static const char *const key[4] = {"lang", "look", "touch", "bright"};
+  char p[48];
+  snprintf(p, sizeof(p), "/api/setui?%s=%d", key[v / 10], v % 10);
+  csSend(p);
+}
+static void onCsCopyWifi(lv_event_t *) {
+  char s1[100], p1[200], s2[100], p2[200];
+  urlEnc(bluetti_wifi_saved(0), s1, sizeof(s1));
+  urlEnc(bluetti_wifi_saved_pass(0), p1, sizeof(p1));
+  urlEnc(bluetti_wifi_saved(1), s2, sizeof(s2));
+  urlEnc(bluetti_wifi_saved_pass(1), p2, sizeof(p2));
+  static char path[320];
+  int n = snprintf(path, sizeof(path), "/api/setwifi?s1=%s&p1=%s&s2=%s&p2=%s&pref=%d", s1, p1, s2, p2, bluetti_wifi_mode());
+  if (n >= (int)sizeof(path) || (!s1[0] && !s2[0])) { bluetti_sound_error(); return; }
+  csSend(path);
+}
+static void onCsCopyWx(lv_event_t *) {
+  int la, lo;
+  char ss[34];
+  char p[64];
+  if (bluetti_weather_home(&la, &lo, ss, sizeof(ss))) snprintf(p, sizeof(p), "/api/setwx?lat=%d&lon=%d", la, lo);
+  else snprintf(p, sizeof(p), "/api/setwx?clear=1");
+  csSend(p);
+}
+static void onCsCopyLog(lv_event_t *) {
+  char nick[32] = "", enc[100];
+  bluetti_logsend_nick(nick, sizeof(nick));
+  urlEnc(nick, enc, sizeof(enc));
+  char p[140];
+  snprintf(p, sizeof(p), "/api/setlog?nick=%s&auto=%d", enc, bluetti_logsend_auto() ? 1 : 0);
+  csSend(p);
+}
+static void onCsSb(lv_event_t *e) {  // st * 1000 + ac(1)/dc(0) * 100 + new watts
+  int v = (int)(intptr_t)lv_event_get_user_data(e);
+  char p[48];
+  snprintf(p, sizeof(p), "/api/setsb?st=%d&%s=%d", v / 1000, (v / 100) % 10 ? "ac" : "dc", v % 100);
+  csSend(p);
+}
+static void onCsDel(lv_event_t *e) {
+  int st = (int)(intptr_t)lv_event_get_user_data(e);
+  if (g_csDel != st) {
+    g_csDel = st;
+    showChildSet();
+    return;
+  }
+  g_csDel = -1;
+  char p[32];
+  snprintf(p, sizeof(p), "/api/del?st=%d", st);
+  csSend(p);
+}
+static void onCsAdd(lv_event_t *) { showChildNear(); }
+static void onCsBack(lv_event_t *) { showDpc(); }
+static void onChildSetOpen(lv_event_t *e) {
+  g_csK = (int)(intptr_t)lv_event_get_user_data(e);
+  g_csDel = -1;
+  bluetti_dpc_cfg_request(g_csK);
+  showChildSet();
+}
+static void childSetTick() {
+  if (bluetti_dpc_sig() != g_csSig && !uiBusy()) showChildSet();
+}
+static lv_obj_t *csBtn(lv_obj_t *p, int x, int y, int w, int h, const char *t, uint32_t col, lv_event_cb_t cb, int v) {
+  lv_obj_t *b = panel(p, x, y, w, h, 0x0C141B, col);
+  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_center(lbl(b, t, col, &lv_font_montserrat_20, 0, 0));
+  clk(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)v);
+  return b;
+}
+static void showChildSet() {
+  g_pendingShow = showChildSet;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = childSetTick;
+  g_csSig = bluetti_dpc_sig();
+  statusBar(scr);
+  sidebar(scr, true);
+  int k = g_csK;
+  char t[160];
+  snprintf(t, sizeof(t), "CHILD %d SETTINGS", bluetti_dpc_num(k));
+  lbl(scr, t, C_CYAN, &lv_font_montserrat_48, 250, 56);
+  const char *m = bluetti_dpc_switch_msg();
+  if (m[0]) lbl(scr, m, C_DIM, &lv_font_montserrat_20, 820, 74);
+  lv_obj_t *back = panel(scr, 1040, 650, 200, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onCsBack, nullptr);
+  dpc_cfg_t c;
+  if (bluetti_dpc_net(k) != DPC_NET_BLE) {
+    lbl(scr, "Needs the Bluetooth link to the child (CORES3 UNITS shows it).", C_AMBER, &lv_font_montserrat_28, 250, 160);
+    return;
+  }
+  if (!bluetti_dpc_cfg(k, &c)) {
+    lbl(scr, "reading from the CoreS3...", C_AMBER, &lv_font_montserrat_28, 250, 160);
+    return;
+  }
+  // display
+  lbl(scr, "DISPLAY", C_DIM, &lv_font_montserrat_20, 250, 124);
+  static const char *const LANG[2] = {"JAPANESE", "ENGLISH"};
+  static const char *const LOOK[3] = {"COLOR: STANDARD", "COLOR: BRIGHT", "COLOR: LIGHT"};
+  static const char *const TOUCH[3] = {"TOUCH: NORMAL", "TOUCH: LOWER", "TOUCH: LOWEST"};
+  static const char *const BRIGHT[3] = {"BRIGHT: AUTO", "BRIGHT: HIGH", "BRIGHT: LOW"};
+  csBtn(scr, 250, 152, 236, 56, LANG[c.lang & 1], C_SKY, onCsUi, 0 * 10 + (c.lang ? 0 : 1));
+  csBtn(scr, 496, 152, 236, 56, LOOK[c.look % 3], C_SKY, onCsUi, 1 * 10 + (c.look + 1) % 3);
+  csBtn(scr, 742, 152, 236, 56, TOUCH[c.touch % 3], C_SKY, onCsUi, 2 * 10 + (c.touch + 1) % 3);
+  csBtn(scr, 988, 152, 236, 56, BRIGHT[c.bright % 3], C_SKY, onCsUi, 3 * 10 + (c.bright + 1) % 3);
+  // copy from this Tab5
+  lbl(scr, "COPY FROM THIS TAB5", C_DIM, &lv_font_montserrat_20, 250, 222);
+  csBtn(scr, 250, 250, 316, 56, "WI-FI", C_GREEN, onCsCopyWifi, 0);
+  csBtn(scr, 578, 250, 316, 56, "WEATHER PLACE", C_GREEN, onCsCopyWx, 0);
+  csBtn(scr, 906, 250, 318, 56, "LOG NAME / AUTO SEND", C_GREEN, onCsCopyLog, 0);
+  snprintf(t, sizeof(t), "now: %s%s%s   log: %s%s", c.ssid1[0] ? c.ssid1 : "-", c.ssid2[0] ? " / " : "", c.ssid2,
+           c.nick[0] ? c.nick : "-", c.autoSend ? " (auto)" : "");
+  lbl(scr, t, C_DIM, &lv_font_montserrat_14, 250, 312);
+  // units
+  snprintf(t, sizeof(t), "UNITS  %d / %d", c.nu, c.limit);
+  lbl(scr, t, C_DIM, &lv_font_montserrat_20, 250, 340);
+  lv_obj_t *box = lv_obj_create(scr);
+  lv_obj_set_pos(box, 250, 368);
+  lv_obj_set_size(box, 990, 274);
+  lv_obj_set_style_bg_opa(box, 0, 0);
+  lv_obj_set_style_border_width(box, 0, 0);
+  lv_obj_set_style_pad_all(box, 0, 0);
+  lv_obj_set_scroll_dir(box, LV_DIR_VER);
+  int y = 0;
+  for (int j = 0; j < c.nu; j++) {
+    const dpc_cfg_unit_t &u = c.u[j];
+    lv_obj_t *r = panel(box, 0, y, 970, 60, C_TILE, C_TILE_BD);
+    snprintf(t, sizeof(t), "%d  %.16s", u.st, u.name);
+    lbl(r, t, C_LIGHT, &lv_font_montserrat_20, 10, 18);
+    snprintf(t, sizeof(t), "%d Wh", u.cap);
+    lbl(r, t, C_DIM, &lv_font_montserrat_20, 250, 18);
+    snprintf(t, sizeof(t), "STANDBY AC %d W", u.sbac);
+    lbl(r, t, C_DIM, &lv_font_montserrat_20, 360, 18);
+    csBtn(r, 560, 8, 44, 44, "-", C_SKY, onCsSb, u.st * 1000 + 100 + (u.sbac > 0 ? u.sbac - 1 : 0));
+    csBtn(r, 608, 8, 44, 44, "+", C_SKY, onCsSb, u.st * 1000 + 100 + (u.sbac < 99 ? u.sbac + 1 : 99));
+    snprintf(t, sizeof(t), "DC %d W", u.sbdc);
+    lbl(r, t, C_DIM, &lv_font_montserrat_20, 670, 18);
+    csBtn(r, 760, 8, 44, 44, "-", C_SKY, onCsSb, u.st * 1000 + (u.sbdc > 0 ? u.sbdc - 1 : 0));
+    csBtn(r, 808, 8, 44, 44, "+", C_SKY, onCsSb, u.st * 1000 + (u.sbdc < 99 ? u.sbdc + 1 : 99));
+    csBtn(r, 862, 8, 100, 44, g_csDel == u.st ? "SURE?" : "DELETE", g_csDel == u.st ? C_AMBER : C_DIM, onCsDel, u.st);
+    y += 68;
+  }
+  if (c.nu < c.limit) csBtn(box, 0, y, 300, 56, "+ ADD A UNIT", C_CYAN, onCsAdd, 0);
+}
+
+// the child's NEARBY list: tap to register on the child
+static void onCnReg(lv_event_t *e) {
+  int i = (int)(intptr_t)lv_event_get_user_data(e);
+  dpc_near_t n;
+  if (!bluetti_dpc_near_list(g_csK, &n) || i >= n.n) return;
+  char enc[64], p[96];
+  urlEnc(n.addr[i], enc, sizeof(enc));
+  snprintf(p, sizeof(p), "/api/reg?addr=%s", enc);
+  if (!bluetti_dpc_cmd(g_csK, p)) bluetti_sound_error();
+  else bluetti_sound_tap();
+  showChildSet();
+}
+static void onCnBack(lv_event_t *) { showChildSet(); }
+static int64_t g_cnAskAt = 0;
+static void cnTick() {
+  if (esp_timer_get_time() - g_cnAskAt > 3000000LL) {
+    g_cnAskAt = esp_timer_get_time();
+    bluetti_dpc_near_request(g_csK);
+  }
+  if (bluetti_dpc_sig() != g_csSig && !uiBusy()) showChildNear();
+}
+static void showChildNear() {
+  g_pendingShow = showChildNear;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = cnTick;
+  g_csSig = bluetti_dpc_sig();
+  statusBar(scr);
+  sidebar(scr, true);
+  char t[64];
+  snprintf(t, sizeof(t), "CHILD %d: ADD A UNIT", bluetti_dpc_num(g_csK));
+  lbl(scr, t, C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "units the child hears (tap to register on it)", C_DIM, &lv_font_montserrat_20, 250, 118);
+  lv_obj_t *back = panel(scr, 1040, 650, 200, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onCnBack, nullptr);
+  dpc_near_t n;
+  if (!bluetti_dpc_near_list(g_csK, &n)) {
+    if (!g_cnAskAt || esp_timer_get_time() - g_cnAskAt > 3000000LL) {
+      g_cnAskAt = esp_timer_get_time();
+      bluetti_dpc_near_request(g_csK);
+    }
+    lbl(scr, "scanning...", C_DIM, &lv_font_montserrat_28, 250, 170);
+    return;
+  }
+  if (n.full) lbl(scr, "The child is full. Delete a unit first.", C_AMBER, &lv_font_montserrat_28, 250, 150);
+  if (n.n == 0) lbl(scr, "scanning...", C_DIM, &lv_font_montserrat_28, 250, 200);
+  for (int i = 0; i < n.n; i++) {
+    lv_obj_t *p = panel(scr, 250, 190 + i * 56, 760, 48, C_TILE, C_CYAN);
+    lv_obj_set_style_border_width(p, 2, 0);
+    snprintf(t, sizeof(t), "%.20s   %d dBm", n.name[i], n.rssi[i]);
+    lbl(p, t, C_LIGHT, &lv_font_montserrat_20, 14, 12);
+    lv_obj_t *a = lbl(p, "+ ADD", C_CYAN, &lv_font_montserrat_20, 0, 0);
+    lv_obj_align(a, LV_ALIGN_RIGHT_MID, -14, 0);
+    if (!n.full) clk(p, onCnReg, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+  }
 }
 
 static void showDevice() {

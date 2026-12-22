@@ -58,7 +58,7 @@
       <tr><td>Handsfree 2</td><td class="ok">○</td><td></td></tr>
       <tr><td>Pioneer Na</td><td class="ok">○</td><td></td></tr>
       </tbody></table>
-    <p>上記以外でも、同じ通信方式（暗号化前の旧世代機を含む）なら動く可能性がありますが未確認です。同時接続は、C6 純正ファームで3台、改良ファームで8台、CoreS3 子機でさらに5台（最大13台）。</p>
+    <p>上記以外でも、同じ通信方式（暗号化前の旧世代機を含む）なら動く可能性がありますが未確認です。同時接続は、C6 純正ファームで3台、改良ファーム（2.13.50）で5台。CoreS3 サブユニット（USB-A）でさらに5台、CoreS3 単体版を子機にすると1台につき8台（子機は4台まで）。</p>
   </div>
 
   <div class="card" id="gate">
@@ -81,6 +81,22 @@
     <p class="warn">※ 設定は残ります。書き込み中はUSBを抜かないでください。</p>
   </div>
 
+  <div class="card" id="tool2" style="display:none">
+    <h2 style="color:#9fd4df;font-size:1.15rem;margin-top:0">CoreS3 単体版（検証版）</h2>
+    <p>M5Stack CoreS3 を単体で動かすプログラムです。CoreS3 だけで号機を最大8台つなげます。Tab5 の「機器 → 近くの号機」から子機として登録すると、Tab5 からも操作できます。</p>
+    <p>パソコンの Chrome / Edge で、CoreS3 を USB 接続して書き込みます。</p>
+    <p class="warn">※ CoreS3 サブユニット（Tab5 の USB-A につなぐ方）とは別のプログラムです。サブユニットを書き込むときは、Tab5 の「設定 → CoreS3 サブユニット」を使ってください。</p>
+    <p class="warn">※ 前に別のプログラムが入っていた CoreS3 は、書き込みのときに「デバイスを消去」を選んでください。</p>
+    <p style="text-align:center; margin-top:16px">
+      <esp-web-install-button manifest="manifest-cores3-beta.json">
+        <button class="act" slot="activate">CoreS3 単体版を書き込む</button>
+        <span slot="unsupported">Chrome か Edge で開いてください。</span>
+        <span slot="not-allowed">安全な接続(HTTPS)が必要です。</span>
+      </esp-web-install-button>
+    </p>
+    <p style="font-size:13px">PC がなくても、Tab5 の USB-A に CoreS3 をつなぎ、「設定 → CoreS3 サブユニット → 単体版にする」でも書き込めます。</p>
+  </div>
+
   <script>
     // Simple client-side gate. Keeps general users out; not strong security.
     // only a SHA-256 of the passphrase is kept in the page
@@ -92,6 +108,7 @@
       if (hx === PW_HASH) {
         document.getElementById('gate').style.display = 'none';
         document.getElementById('tool').style.display = 'block';
+        document.getElementById('tool2').style.display = 'block';
         var sc = document.createElement('script');
         sc.type = 'module';
         sc.src = 'https://cdn.jsdelivr.net/npm/tasmota-esp-web-tools@12/dist/web/install-button.js';

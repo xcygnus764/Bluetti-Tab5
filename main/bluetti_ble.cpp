@@ -6,6 +6,7 @@
 // link: exchange MTU, discover FF00/FF01(notify)/FF02(write), subscribe, run
 // the bluetti_crypto V2 handshake, then a poll task reads Modbus registers
 // (encrypted) and fills that slot's live snapshot.
+#include "esp_attr.h"
 #include "bluetti_bb.h"
 #include "bluetti_ble.h"
 #include "bluetti_sdpath.h"
@@ -61,7 +62,7 @@ static const ble_uuid16_t UUID_NOTIFY3 = BLE_UUID16_INIT(0xFF03);  // ESP32 TX, 
 static const ble_uuid16_t UUID_CCCD = BLE_UUID16_INIT(0x2902);
 
 // ---- in-RAM connection log, served by the web page (no SD writes from the BLE task) ----
-static char s_clog[4096];
+EXT_RAM_BSS_ATTR static char s_clog[4096];
 static size_t s_clen = 0;
 static SemaphoreHandle_t s_clog_mtx = nullptr;
 static void conn_log(const char *fmt, ...) {
@@ -142,7 +143,7 @@ struct Link {
   int64_t pmodel_us;    // last V1 pack-model read (R206)
 };
 
-static Link L[BLUETTI_MAX_UNITS];
+EXT_RAM_BSS_ATTR static Link L[BLUETTI_MAX_UNITS];  // PSRAM: keeps internal RAM for Wi-Fi / TLS / OTA
 static const uint16_t RELAY_CONN = 0x4000;  // above any real NimBLE connection handle
 static volatile int s_req21000[BLUETTI_MAX_UNITS] = {0};   // >0: write R21000=1 on the next polls
 static volatile int s_exp21000_wh[BLUETTI_MAX_UNITS];      // summed battery Wh from 21000; -1 = no answer, 0 = answered/no packs

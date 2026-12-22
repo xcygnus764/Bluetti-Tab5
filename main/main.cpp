@@ -3816,7 +3816,7 @@ static void showWifi() {
 
 // ---- on-device QR (iCloud Siri shortcut) rendered as an LVGL image ----
 static const char *SIRI_SHORTCUT_URL = "https://www.icloud.com/shortcuts/8c1cdf497e0949328f3370f88861e1ef";
-static uint8_t g_qrm[64 * 64];
+EXT_RAM_BSS_ATTR static uint8_t g_qrm[64 * 64];
 static int g_qrn = 0;
 static void qrModuleCb(esp_qrcode_handle_t h) {
   int n = esp_qrcode_get_size(h);

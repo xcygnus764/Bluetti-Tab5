@@ -14,6 +14,7 @@
 //    and to the /obd page, so the block voltages etc. can be located;
 //  - parked (12 V not charging) for 2 minutes: lets go of the adapter and looks
 //    again only every 5 minutes, so neither the adapter nor the car is kept awake.
+#include "esp_attr.h"
 #include "bluetti_obd.h"
 #include "bluetti_weather.h"
 #include "sdkconfig.h"
@@ -103,7 +104,7 @@ static int s_nchr = 0;
 
 // ---- received text (ELM327 answers end with the '>' prompt) ----
 static SemaphoreHandle_t s_rx_lock = nullptr;
-static char s_rx[3072];  // 21D0 (block voltages) comes back in many frames
+EXT_RAM_BSS_ATTR static char s_rx[3072];  // 21D0 (block voltages) comes back in many frames
 static volatile int s_rxn = 0;
 static volatile bool s_prompt = false;
 

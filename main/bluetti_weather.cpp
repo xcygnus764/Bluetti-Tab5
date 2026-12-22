@@ -1,4 +1,5 @@
 // Outside temperature from Open-Meteo at the saved home spot. See bluetti_weather.h.
+#include "esp_attr.h"
 #include "bluetti_camhold.h"
 #include "bluetti_weather.h"
 
@@ -167,7 +168,7 @@ static void jstr(const char *js, const char *key, char *out, int n) {
 static void postal_lookup(void) {
   char url[120];
   snprintf(url, sizeof(url), "https://geoapi.heartrails.com/api/json?method=searchByPostal&postal=%s", s_zip);
-  static char body[2048];
+  EXT_RAM_BSS_ATTR static char body[2048];
   char x[24], y[24], pref[32], city[48], town[64];
   if (get(url, body, sizeof(body)) && strstr(body, "\"location\"")) {
     jstr(body, "x", x, sizeof(x));

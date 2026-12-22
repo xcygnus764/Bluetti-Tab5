@@ -1,3 +1,4 @@
+#include "esp_attr.h"
 #include "bluetti_trend.h"
 
 #include <stdint.h>
@@ -9,7 +10,7 @@ static const int64_t MIN_INTERVAL_US = 15LL * 1000 * 1000;
 struct Pt {
   int16_t soc, inW, outW;
 };
-static Pt s_buf[BT_TREND_UNITS][BT_TREND_CAP];
+EXT_RAM_BSS_ATTR static Pt s_buf[BT_TREND_UNITS][BT_TREND_CAP];
 static int s_head[BT_TREND_UNITS];
 static int s_cnt[BT_TREND_UNITS];
 static int64_t s_last[BT_TREND_UNITS];

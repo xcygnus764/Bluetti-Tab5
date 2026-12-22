@@ -1,3 +1,4 @@
+#include "esp_attr.h"
 #include "bluetti_web.h"
 #include "bluetti_sdpath.h"
 
@@ -348,7 +349,7 @@ static std::string voiceCommand(std::string text, bool confirmed) {
 }
 
 // ---------- QR code (rendered on-device as inline SVG, no external service) ----------
-static uint8_t s_qr[64 * 64];
+EXT_RAM_BSS_ATTR static uint8_t s_qr[64 * 64];
 static int s_qrSize = 0;
 static void qr_cb(esp_qrcode_handle_t h) {
   int n = esp_qrcode_get_size(h);
@@ -918,7 +919,7 @@ static esp_err_t h_logszip(httpd_req_t *req) {
 
 // /connlog — the latest BLE connection attempt, as plain text (SD-free, browser-downloadable)
 static esp_err_t h_connlog(httpd_req_t *req) {
-  static char buf[4096];
+  EXT_RAM_BSS_ATTR static char buf[4096];
   int n = bluetti_ble_conn_log(buf, sizeof buf);
   httpd_resp_set_type(req, "text/plain; charset=utf-8");
   if (n <= 0)
@@ -1005,7 +1006,7 @@ static esp_err_t h_obd(httpd_req_t *req) {
        "<p class=s>読むだけの命令しか送りません。駐車中は電圧だけを見て、車を起こしません。"
        "記録は SD の OBDLOG.TXT にも残ります（<a href='/sd/file?name=OBDLOG.TXT'>ダウンロード</a>）。"
        "512KB になると、それまでの分を OBDLOG1.TXT（<a href='/sd/file?name=OBDLOG1.TXT'>ダウンロード</a>）に移して新しく始めます。</p>";
-  static char logbuf[12001];
+  EXT_RAM_BSS_ATTR static char logbuf[12001];
   int n = bluetti_obd_log(logbuf, sizeof(logbuf) - 1);
   logbuf[n] = 0;
   h += "<pre style='white-space:pre-wrap;font-size:12px'>";

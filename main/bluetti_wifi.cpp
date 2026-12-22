@@ -1,3 +1,4 @@
+#include "esp_attr.h"
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "bluetti_wifi.h"
@@ -47,7 +48,7 @@ static void connect_slot(int k) {
   do_connect(s_cs[k], s_cp[k]);
 }
 
-static wifi_ap_record_t s_aps[20];
+EXT_RAM_BSS_ATTR static wifi_ap_record_t s_aps[20];
 static volatile int s_ap_n = 0;
 static volatile bool s_scanning = false;
 

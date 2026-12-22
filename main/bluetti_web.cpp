@@ -215,7 +215,7 @@ static bool childUnit(int code, dpc_unit_t *out) {
 }
 static std::string childName(int code) {
   dpc_unit_t u;
-  std::string n = "子機" + std::to_string(bluetti_dpc_num(code / 100)) + "-" + std::to_string(code % 100);
+  std::string n = "サブ" + std::to_string(bluetti_dpc_num(code / 100)) + "-" + std::to_string(code % 100);
   if (childUnit(code, &u)) n += std::string(" ") + u.model;
   return n;
 }
@@ -249,8 +249,13 @@ static std::string voiceNormalize(std::string t) {
       {"いちばん", "1番"}, {"にばん", "2番"}, {"さんばん", "3番"}, {"よんばん", "4番"}, {" ", ""}, {"　", ""},
       {"一号機", "1号機"}, {"二号機", "2号機"}, {"三号機", "3号機"}, {"四号機", "4号機"}, {"いちごうき", "1号機"},
       {"にごうき", "2号機"}, {"さんごうき", "3号機"}, {"よんごうき", "4号機"}, {"号器", "号機"},
-      {"転倒", "点灯"}, {"店頭", "点灯"}, {"こき", "子機"}, {"子機一", "子機1"}, {"子機二", "子機2"},
-      {"子機三", "子機3"}, {"子機四", "子機4"}};
+      {"転倒", "点灯"}, {"店頭", "点灯"}, {"こき", "子機"},
+      // Siri hears "サブ" far better than "子機": both name a CoreS3 child
+      {"サブ", "子機"}, {"さぶ", "子機"}, {"ＳＵＢ", "子機"}, {"SUB", "子機"}, {"Sub", "子機"}, {"sub", "子機"},
+      {"子機ワン", "子機1"}, {"子機ツー", "子機2"}, {"子機スリー", "子機3"}, {"子機フォー", "子機4"},
+      {"子機いち", "子機1"}, {"子機に", "子機2"}, {"子機さん", "子機3"}, {"子機よん", "子機4"},
+      {"子機一", "子機1"}, {"子機二", "子機2"}, {"子機三", "子機3"}, {"子機四", "子機4"},
+      {"子機五", "子機5"}, {"子機六", "子機6"}, {"子機七", "子機7"}, {"子機八", "子機8"}};
   for (auto &r : rep) replaceAll(t, r[0], r[1]);
   for (size_t i = 0; i < t.size(); i++)
     if (t[i] >= 'a' && t[i] <= 'z') t[i] = t[i] - 32;
@@ -281,7 +286,7 @@ static std::string voiceCommand(std::string text, bool confirmed) {
   std::string t = voiceNormalize(text);
   ESP_LOGI(TAG, "[voice] '%s'", t.c_str());
   const char *help =
-      "「1号機」から「13号機」、「子機1」「子機1の2号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
+      "「1号機」から「13号機」、「サブ1」「サブ1の2号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
   if (t.empty())
     return "言葉が届いていません。ショートカットの URL の最後に「音声入力されたテキスト」が付いているか確認してください";
 
@@ -312,10 +317,10 @@ static std::string voiceCommand(std::string text, bool confirmed) {
     int k = -1;
     for (int c = 0; c < bluetti_dpc_count(); c++)
       if (bluetti_dpc_num(c) == num) k = c;
-    if (k < 0) return "子機" + std::to_string(num > 0 ? num : 0) + "は登録されていません";
+    if (k < 0) return "サブ" + std::to_string(num > 0 ? num : 0) + "は登録されていません";
     dpc_unit_t u[DPC_UNITS];
     int nu = bluetti_dpc_units(k, u, DPC_UNITS);
-    if (nu == 0) return "子機" + std::to_string(num) + "の号機が見えません";
+    if (nu == 0) return "サブ" + std::to_string(num) + "の号機が見えません";
     int st = u[0].st;
     size_t gp = t.find("号", cp);
     if (gp != std::string::npos) {  // "...の2号機": the digits just before 号

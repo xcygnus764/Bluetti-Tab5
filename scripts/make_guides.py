@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2026-12-19.000942"
+FW_LINE_VER = "fw 2026-12-21.124622"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -232,7 +232,7 @@ EASY = [
  ('h', '1. できること'),
  ('b', [
    'BLUETTI のポータブル電源に Bluetooth で直接つなぎます。スマホ・Wi-Fi・インターネットは不要です。',
-   'AORA300（Elite 300）・AORA10・AORA100・AORA100mini・AC60・AC60P・AC200L・AC240・AC50B・Pioneer Na に対応し、暗号化前の旧世代機にも自動で対応します。',
+   'AORA300（Elite 300）・AORA10・AORA100・AORA100mini・AC2A・AC60・AC60P・AC200L・AC240・AC50B・Pioneer Na と走行充電器 Charger 1・Charger 2 に対応し、暗号化前の旧世代機にも自動で対応します。',
    '残量（%）、AC と DC の入力・出力（W）、残り電力量（Wh）を大きく表示します。',
    'AC 出力と DC 出力をタッチでオン／オフできます（DC のオフは誤操作防止のため5秒長押し）。',
    '最大 3号機 まで登録し、全台に同時接続します。左のサイドバーで待ち時間なしに表示を切り替えられます。',
@@ -254,7 +254,7 @@ EASY = [
    ['電池（別売り）', 'NP-F550（2S リチウムイオン、7.4V / 2000mAh・14.8Wh、着脱式）。本体のみを買った場合は別途購入が必要。NP-F550 は一般的なカメラ用互換電池として入手できます。USB 給電だけでも動きます。'],
    ['USB-C ケーブル', 'データ通信対応のもの。充電専用ケーブルでは書き込めません。'],
    ['PC（Chrome / Edge）', 'Windows / Mac。ブラウザで書き込みます。最初の書き込みのときだけで、以降は Wi-Fi の OTA で PC 不要。'],
-   ['BLUETTI ポータブル電源', '動作確認済み：AORA300（Elite 300）・AORA10・AORA100・AORA100mini・AC60・AC60P・AC200L・AC240・AC50B・Pioneer Na。AC180 はおそらく対応（未確認）。暗号化前の旧世代機にも自動対応（他機種は未確認）。'],
+   ['BLUETTI ポータブル電源', '動作確認済み：AORA300（Elite 300）・AORA10・AORA100・AORA100mini・AC2A・AC60・AC60P・AC200L・AC240・AC50B・Pioneer Na、走行充電器 Charger 1・Charger 2（充電電圧・最大 W・逆充電の設定も可）。AC180 はおそらく対応（未確認）。暗号化前の旧世代機にも自動対応（他機種は未確認）。'],
    ['microSD カード（任意）', '32GB 以下・FAT32。設定のバックアップと記録用。なくても動きます。'],
  ], [42, 132]),
 
@@ -290,7 +290,7 @@ EASY = [
    ['BAT ○% CHG', 'Tab5 本体の電池残量。給電中は緑で CHG、残り少ないと橙。'],
    ['BLE ●●○○', '登録号機の接続状態（点の数＝接続中の台数）。'],
  ], [42, 132]),
- ('c', '明るさの調整', 'ステータスバーを左右にスライドすると画面の明るさが変わります（指を離すと保存）。Tab5 には照度センサーが無いため自動調整はありません。SETUP でも設定できます。'),
+ ('c', '明るさの調整', 'ステータスバーを左右にスライドすると画面の明るさが変わります（指を離すと保存）。周りが暗くなると、Tab5 のカメラで測った明るさに合わせて自動で暗い背景・暗めの明るさに切り替わります（区切りの値は「明るさの切り替え」画面で設定）。SETUP でも設定できます。'),
  ('p', '号機の見出し（2段目）'),
  ('b', [
    '「Unit N - 機種名」：表示中の号機の番号と機種。',
@@ -399,6 +399,9 @@ EASY = [
  ('p', 'ブラウザ（bluetti.local）。同じ Wi-Fi のスマホ・PC で http://bluetti.local/ を開くと、操作ページと次のリンクがあります。'),
  ('t', ['リンク', '内容'], [
    ['/settings', '定格容量・待機電力・表示・明るさ・Wi-Fi をまとめて設定。'],
+   ['/api/info', 'PC 向けのデータ窓口：版・CSV の列・登録号機の一覧（JSON）。'],
+   ['/api/days', 'PC 向け：SD にある日ごとの記録の一覧と大きさ（JSON）。'],
+   ['/api/csv?d=YYYYMMDD&from=N', 'PC 向け：その日の CSV を N バイト目から返す（前回の続きだけ取れる）。X-File-Size に全体の大きさ。Windows アプリ DisplayPlusCollector.exe（tools/collector）で PC のフォルダに自動で集められます。'],
    ['/stats', 'SD の記録から作るグラフと集計（日・月・年）。'],
    ['/sd', 'SD の状態、記録ファイルのダウンロード、バックアップ・復元（12章）。'],
    ['/shortcuts', 'Siri 用ショートカット「電源」をワンタップで追加（QR コードも表示）。'],
@@ -416,9 +419,12 @@ EASY = [
  ('p', 'microSD カードを挿しておくと、設定と電力量を自動で保存し、1分ごとの記録も残します。新しい版にしても設定が自動で戻ります。32GB 以下・FAT32 のカードを使ってください。'),
  ('t', ['ファイル', '中身'], [
    ['SETTINGS.BAK', '登録号機・定格容量・待機電力・Wi-Fi・表示設定。変更の約20秒後と5分ごとに保存。'],
-   ['YYYYMMDD.CSV', '1分ごとの記録：時刻・号機・残量・AC/DC 入出力 W・残り Wh・電池電圧/電流・温度など。Excel で開けます。'],
-   ['BOOT.TXT', '起動時の書き込みテスト。'],
+   ['DATA/年/月/YYYYMMDD.CSV', '1分ごとの記録：時刻・号機・残量・AC/DC 入出力 W・残り Wh・電池電圧/電流・温度など。年と月のフォルダに分かれます（例 DATA/2026/12/20261221.CSV）。Excel で開けます。'],
+   ['LOGS/BOOT.TXT・EVENTS.TXT など', '起動・操作の履歴、通信の記録、レジスタ調査。'],
+   ['SCREEN/SCRnnn.BMP', 'スクリーンショット。'],
+   ['PC/DPCOLL.EXE', 'Windows アプリ DisplayPlusCollector。Wi-Fi につながると Tab5 が自動でダウンロードし、12時間ごとに新しい版を確認します（MD5 で確認）。SD を PC に挿してコピーすれば使えます。'],
  ], [42, 132]),
+ ('p', '以前の版で SD の一番上に置かれていたファイルは、この版で最初に起動したときに自動でそれぞれのフォルダへ移ります。'),
  ('c', 'ファイル名について', 'ESP-IDF の FAT は短い名前（8.3 形式・大文字）で保存されます（例 20261212.CSV）。'),
  ('p', '書き込み後の自動復元。PC で焼き直すと Tab5 の中身（NVS）は消えますが、SD カードは消えません。起動時に、SD にある設定のうち本体に無いものだけを自動で補います。ログに restored wifi/ssid from SD などと出れば復元成功です（OTA 更新では設定は消えません）。'),
  ('p', '手動バックアップ・復元（SETUP）'),
@@ -432,6 +438,7 @@ EASY = [
  ('t', ['症状', '対処'], [
    ['書き込めない', '3章（ブラウザ書き込み）の「対応ブラウザとうまくいかないとき」を見てください。'],
    ['号機が NEARBY に出てこない', 'ポータブル電源の電源を確認し近づけます。公式アプリと Tab5 は同時接続できません。公式アプリの Bluetooth 接続を解除し、アプリを完全に終了してください。'],
+   ['号機は見えるのにつながらない（「BUSY?」と出る）', 'ほかの機器（純正の Display1 や公式アプリなど）が号機の Bluetooth を使っています。号機の画面に BT マークが出ていればこれです。号機の電源ボタンを長押しして入れ直すと、つながるようになります。'],
    ['REMAIN が 0 のまま', '数秒待つと本体の％が読めて表示されます。続くときは号機一覧で機種名と CAP を確認してください。'],
    ['タッチが効かない', '側面の電源ボタンで画面を消して点け直します。直らなければ電源を入れ直してください。'],
    ['画面が固まった', '数十秒で自動的に再起動します。直らなければ電源を入れ直してください。'],
@@ -498,10 +505,10 @@ ADVANCED = [
  ('h', '1. できること'),
  ('b', [
    'BLUETTI のポータブル電源に Bluetooth で直接つなぎます。スマホ・Wi-Fi・インターネットは不要です。',
-   'AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na に対応し（AC180 は未確認、FridgePower は非対応）、暗号化前の旧世代機にも自動で対応します。',
+   'AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na と走行充電器 Charger 1・Charger 2 に対応し（AC180 は未確認、FridgePower は非対応）、暗号化前の旧世代機にも自動で対応します。',
    '残量（%）、AC と DC の入力・出力（W）、残り電力量（Wh）を大きく表示します。',
    'AC 出力と DC 出力をタッチでオン／オフできます（DC のオフは誤操作防止のため5秒長押し）。',
-   '最大 13号機 まで登録し、全台に同時接続します（C6 純正ファームで3台、C6 改良ファームで8台、CoreS3 子機でさらに5台。18章）。',
+   '最大 10号機 まで同時接続します（C6 純正ファームで3台、C6 改良ファーム 2.13.50 で5台、CoreS3 子機でさらに5台。18章）。',
    '充電／放電／待機の状態、本体が計算した「あと何時間」（LEFT／FULL）を表示します。',
    '直近1時間・満充電からの合計・電池側の電圧とWを、中段パネルのタップで切り替えます。',
    'セルごとの電圧をバーで並べる CELL 画面で、電池の状態（ばらつき）を確認できます。',
@@ -520,7 +527,7 @@ ADVANCED = [
    ['電池（別売り）', 'NP-F550（2S リチウムイオン、7.4V / 2000mAh・14.8Wh、着脱式）。本体のみを買った場合は別途購入が必要。NP-F550 は一般的なカメラ用互換電池として入手できます。USB 給電だけでも動きます。'],
    ['USB-C ケーブル', 'データ通信対応のもの。'],
    ['PC（Windows / Linux）', 'ESP-IDF v5.4.5 が動く環境。初回にツール類をダウンロードします。'],
-   ['BLUETTI ポータブル電源', '動作確認済み：AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na。AC180 はおそらく対応（未確認）。FridgePower は非対応。○△× の表は README を参照。'],
+   ['BLUETTI ポータブル電源', '動作確認済み：AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na、走行充電器 Charger 1・Charger 2。AC180 はおそらく対応（未確認）。FridgePower は非対応。○△× の表は README を参照。'],
  ], [42, 132]),
 
  ('h', '3. 開発環境（ESP-IDF）'),
@@ -563,11 +570,12 @@ ADVANCED = [
  ('c', '書き込みと設定', 'idf.py flash は NVS を消しませんが、EasyLoader の .exe は全消去します。SD カードに SETTINGS.BAK があれば起動時に自動復元されます（14章）。OTA 更新では NVS は消えず、設定は残ります。'),
  ('p', '自己テストとダッシュボードが出れば成功です。monitor に crypto init ok / dashboard built などが出ます。'),
 
+ ('c', 'ビルドの種類・画面の言語・ログの送り先', 'main/build_flags.h の BLUETTI_RELEASE が 1 だとリリース版（release チャンネル）、0 だとベータ版です。画面の文字は英語で書き、日本語は scripts/lang/ja.py の対訳表から scripts/make_lang.py が main/ui_lang.h と日本語フォント（M PLUS 1p、使う字だけ）を作ります。Discord へのログ送信の宛先は main/secret_webhook.h（git に入れない）に書き、無ければ送信機能は出ません。'),
  ('h', '6. 初回起動と号機の登録'),
  ('c', '公式アプリとは同時につながりません', '公式アプリの Bluetooth・Wi-Fi 接続を解除し、アプリを完全に終了してから Tab5 を使ってください。'),
  ('b', [
    'ポータブル電源の電源を入れ、Tab5 の近くに置きます。',
-   '未登録だと NEARBY が開くので、登録したい行をタップ（最大13号機）。',
+   '未登録だと NEARBY が開くので、登録したい行をタップ（同時接続は最大10台）。',
    'DONE でメイン画面へ。PAIRING を経て接続されれば完了です。',
  ]),
 
@@ -580,7 +588,7 @@ ADVANCED = [
    ['BAT ○% CHG', 'Tab5 本体の電池残量。給電中は緑で CHG、残り少ないと橙。'],
    ['BLE ●●○○', '登録号機の接続状態（点の数＝接続中の台数）。'],
  ], [42, 132]),
- ('c', '明るさの調整', 'ステータスバーを左右にスライドすると画面の明るさが変わります（指を離すと保存）。Tab5 には照度センサーが無いため自動調整はありません。SETUP でも設定できます。'),
+ ('c', '明るさの調整', 'ステータスバーを左右にスライドすると画面の明るさが変わります（指を離すと保存）。周りが暗くなると、Tab5 のカメラで測った明るさに合わせて自動で暗い背景・暗めの明るさに切り替わります（区切りの値は「明るさの切り替え」画面で設定）。SETUP でも設定できます。'),
  ('p', '号機の見出し（2段目）'),
  ('b', [
    '「Unit N - 機種名」：表示中の号機の番号と機種。',
@@ -622,7 +630,7 @@ ADVANCED = [
  ('h', '10. 号機一覧（DEVICE）画面'),
  ('p', 'サイドバーの DEVICE を押すと開きます。「登録済み（REGISTERED）」と「近くの機器（NEARBY）」があります。'),
  ('b', [
-   'REGISTERED：登録済みの号機（最大13、スクロール）。右に接続中の側（Tab5 / CoreS3）。押すと号機の設定画面（定格容量・拡張容量・待機電力・LINK・RELINK・FORGET・CHARGE SETTINGS、11章）。',
+   'REGISTERED：登録済みの号機（スクロール）。右に接続中の側（Tab5 / CoreS3）。押すと号機の設定画面（定格容量・拡張容量・待機電力・LINK・RELINK・FORGET・CHARGE SETTINGS、11章）。',
    'NEARBY：見つかった BLUETTI。2段目は Bluetooth アドレスと電波強度（dBm）、CoreS3 子機があるときは聞こえている側（T5 / S3）。+ ADD で空き番号に登録。',
    'ADD: AUTO / TAB5 / CORES3（子機接続時のみ）：これから追加する号機の接続側。RESCAN：一覧を消して探し直し。',
    '下段：CORES3（子機の状態・書き込み画面）、AUTO: TAB5 FIRST / CORES3 FIRST（AUTO の号機をどちらに先につなぐか）。',
@@ -650,12 +658,15 @@ ADVANCED = [
  ('p', 'microSD カード（32GB 以下・FAT32）を挿すと、設定と電力量を自動保存し、1分ごとの記録も残します。'),
  ('t', ['ファイル', '中身'], [
    ['SETTINGS.BAK', '登録号機・定格容量・待機電力・Wi-Fi・表示設定。変更の約20秒後と5分ごとに保存。'],
-   ['YYYYMMDD.CSV', '1分ごと：時刻・号機・残量・AC/DC 入出力 W・残り Wh・電池電圧/電流・温度など。'],
-   ['BOOT.TXT', '起動時の書き込みテストと再起動の履歴。'],
+   ['DATA/年/月/YYYYMMDD.CSV', '1分ごと：時刻・号機・残量・AC/DC 入出力 W・残り Wh・電池電圧/電流・温度など。'],
+   ['LOGS/BOOT.TXT ほか', '起動時の書き込みテストと再起動の履歴、操作の履歴、通信の記録、レジスタ調査。'],
+   ['SCREEN/SCRnnn.BMP', 'スクリーンショット（24bit BMP）。'],
+   ['PC/DPCOLL.EXE・DPCOLL.TXT', 'Windows アプリと版・大きさ・MD5。Wi-Fi 接続の2分後と12時間ごとに tools/DisplayPlusCollector.txt を見て、違えばダウンロードして MD5 を確かめます（OTA・C6 の書き込み中は待ちます）。SD 画面の「PC APP (WINDOWS)」で今すぐ取得。'],
  ], [42, 132]),
+ ('p', 'フォルダは起動時に作られ、旧版で SD 直下にあったファイル（*.CSV・BOOT.TXT・SCR*.BMP など）は自動でそれぞれのフォルダへ移します（main/bluetti_sdpath.h）。'),
  ('p', 'EasyLoader の .exe は NVS を全消去しますが SD は消えません。起動時、本体に無い設定だけ SD から補います（restored … のログ）。SETUP の BACKUP NOW / RESTORE で手動保存・復元、http://bluetti.local/sd で記録のダウンロードもできます。'),
 
- ('p', 'スクリーンショット：ステータスバーに指を置いて動かさずに押し続けると、画面を SD の SCRnnn.BMP（16bit RGB565、約1.8MB）に保存します。LVGL の Snapshot（CONFIG_LV_USE_SNAPSHOT=y）が必要で、画面は PSRAM の一時バッファに描き直してから別タスクで書き込みます。http://bluetti.local/sd で表示できます。'),
+ ('p', 'スクリーンショット：ステータスバーに指を置いて動かさずに押し続けると、画面を SD の SCREEN/SCRnnn.BMP（24bit、約2.7MB）に保存します。LVGL の Snapshot（CONFIG_LV_USE_SNAPSHOT=y）が必要で、画面は PSRAM の一時バッファに描き直してから別タスクで書き込みます。http://bluetti.local/sd で表示できます。'),
  ('h', '15. OTA（ファームウェアの配信と更新）'),
  ('p', 'OTA は GitHub 上の版情報を本体が確認し、新しければダウンロードして書き込む仕組みです。本体側の操作は「かんたんガイド」8章と同じ（SETUP をもう一度 → FIRMWARE → CHECK → UPDATE NOW）です。'),
  ('p', '仕組み'),
@@ -671,19 +682,19 @@ ADVANCED = [
    'python scripts/ota_publish.py --channel <channel> --version <版> --bin build/bluetti-tab5.bin で ota/<channel>/ に置き（beta は builds/ と versions.txt も更新、最新3件）、コミット・プッシュする。',
    '本体で CHECK → UPDATE NOW。更新後に up-to-date になれば配信成功です。',
  ]),
- ('c', '検証版（beta）と公開版（release）', 'beta は flash-beta.html が合言葉「BLUETTI」で守られ、一般ユーザーが検証版を焼けないようにしています。安定したら release チャンネルへ反映します。OTA の配信はアプリの .bin だけでよく、ブートローダ等は不要です（16章）。'),
+ ('c', '検証版（beta）と公開版（release）', 'beta は flash-beta.html が合言葉で守られ、一般ユーザーが検証版を焼けないようにしています。安定したら release チャンネルへ反映します。OTA の配信はアプリの .bin だけでよく、ブートローダ等は不要です（16章）。'),
 
  ('h', '16. ブラウザで書き込む（ESP Web Tools）'),
  ('p', 'PC の Chrome / Edge から、USB 接続でまっさらな Tab5 に書き込めます（開発環境・EasyLoader 不要）。配布用に GitHub Pages で書き込みページを公開します。'),
  ('t', ['ファイル', '役割'], [
-   ['flash.html / flash-beta.html', '書き込みページ（公開版 / 検証版）。検証版は合言葉「BLUETTI」。'],
+   ['flash.html / flash-beta.html', '書き込みページ（公開版 / 検証版）。検証版は合言葉が必要（テスターに個別に伝える）。'],
    ['manifest-release.json / manifest-beta.json', '焼く4ファイルとオフセットの定義。'],
    ['ota/<channel>/*.bin', 'bootloader@0x2000 / partition-table@0x8000 / ota_data_initial@0xf000 / アプリ@0x20000。'],
  ], [56, 118]),
  ('b', [
    'GitHub Pages を有効化：リポジトリ Settings → Pages → Deploy from a branch → main / root。.nojekyll を置き .bin をそのまま配信します。',
    '公開版（一般向け・合言葉なし）：https://xcygnus764.github.io/Bluetti-Tab5/flash.html',
-   '検証版（テスター向け・合言葉 BLUETTI）：https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html',
+   '検証版（テスター向け・合言葉あり）：https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html',
    'ページを Chrome / Edge で開き、「書き込む」→ USB の Tab5 のポートを選ぶ → 書き込み。初回はチップ全体（4ファイル）を書きますが nvs は対象外なので設定は残ります。',
  ]),
  ('c', 'チャンネルと公開版ビルド', '公開版ページ（flash.html）は release チャンネルの ota/release/ を書き込みます。公開版には FW_CHANNEL="release" でビルドしたファームを置いてください（検証版と同じ .bin を置くと、一般ユーザーが beta の OTA を受けてしまいます）。bootloader / partition-table / ota_data_initial の3ファイルはチャンネル共通です。'),
@@ -700,11 +711,11 @@ ADVANCED = [
  ], [50, 124]),
  ('p', 'CELL 画面は、中段パネルを CELL 表示にして出る「CELL >」ボタンから開きます。各セルの電圧をバーで並べ、パック電圧（セルの合計）と最も高い／低いセルを表示します。セル情報を返さない機種では値が出ません。拡張バッテリーをつないだ号機では上部に「PACK 1 / 2 / 3」ボタンが出て、タップすると内蔵・拡張それぞれのセルと型番（B300K など）に切り替わります（切替に約10秒）。'),
 
- ('h', '18. 13台つなぐ（C6 改良ファーム・CoreS3 子機）'),
+ ('h', '18. 台数を増やす（C6 改良ファーム・CoreS3 子機）'),
  ('p', 'Tab5 の Bluetooth は内蔵の ESP32-C6 が受け持ちます。純正ファームの同時接続は3台です。'),
  ('t', ['構成', '台数', '方法'], [
    ['C6 純正', '3', 'そのまま。'],
-   ['C6 改良ファーム', '8', 'SETUP → FIRMWARE → C6 RADIO → CHECK → WRITE。esp-hosted 2.13 系の slave、BLE 8リンク（版 2.13.80、ota/c6/）。Tab5 は版の末尾（80 → 8）から台数を決めます。'],
+   ['C6 改良ファーム', '5', 'SETUP → FIRMWARE → C6 RADIO → CHECK → WRITE。esp-hosted 2.13 系の slave、BLE 5リンク・バッファは純正のまま（版 2.13.50、ota/c6/latest.txt）。Tab5 は版の末尾（50 → 5）から台数を決めます。STANDARD (3) で 3リンクの 2.13.31（std.txt）に戻せます。8リンクの 2.13.80 は、ACL / MSYS バッファを増やしたぶん C6 の Wi-Fi 用 RAM が足りなくなり、OTA が約 12 KB/s まで落ちたため配布をやめました。'],
    ['＋ CoreS3 子機', '＋5', 'CoreS3 を Tab5 の USB-A へ。DEVICE → CORES3 → WRITE V3 で子機ファームを書き込み（PC 不要）。号機番号は Tab5 側で 0〜7 の通信路に割り当てます。'],
  ], [36, 14, 124]),
  ('b', [
@@ -718,6 +729,7 @@ ADVANCED = [
    ['書き込めない', '5章「ビルドと書き込み」を見てください。'],
    ['OTA が通らない（証明書エラー等）', '5章の sdkconfig（ソフト AES ＋ External SPIRAM）を確認してください。内部RAM不足が原因です。'],
    ['号機が NEARBY に出てこない', '公式アプリの Bluetooth 接続を解除し、アプリを完全に終了してください。'],
+   ['号機は見えるのにつながらない（「BUSY?」と出る）', 'ほかの機器（純正の Display1 や公式アプリなど）が号機の Bluetooth を使っています。号機の画面に BT マークが出ていればこれです。号機の電源ボタンを長押しして入れ直すと、つながるようになります。'],
    ['REMAIN が 0 のまま', '数秒待つと本体の％が読めます。続くときは機種名と CAP を確認してください。'],
    ['タッチが効かない / 画面が固まった', '側面の電源ボタンで消して点け直す。数十秒で自動再起動することもあります。'],
    ['Siri が「接続できません」', 'テザリングと IP を確認し、bluetti.local をその IP に変えて試します。'],
@@ -769,11 +781,11 @@ LOG = [
 
  ('h', '3. 記録されるファイルの一覧'),
  ('t', ['ファイル', '中身', '書き込まれるとき'], [
-   ['REGDUMP1.TXT', 'レジスタ調査の結果。数字は号機番号（2号機なら REGDUMP2.TXT）。', 'REG DUMP を実行したとき'],
-   ['TEMPLOG1.TXT', '温度の候補レジスタの値（インバーター温度を除外するための調査用）。', '温度サンプリング中、一定間隔'],
-   ['EVENTS.TXT', 'AC / DC / ライトの操作と、号機の接続・切断の履歴。', '操作や変化があるたび'],
-   ['BOOT.TXT', 'Tab5 が起動した時刻と、再起動の理由。', '起動するたび'],
-   ['20261215.CSV など', '1分ごとの残量・入出力 W・電池の電圧と電流・温度・残り Wh。日付ごとに1ファイル。', '接続中、1分ごと'],
+   ['LOGS/REGDUMP1.TXT', 'レジスタ調査の結果。数字は号機番号（2号機なら REGDUMP2.TXT）。', 'REG DUMP を実行したとき'],
+   ['DATA/TEMPLOG1.CSV', '温度の候補レジスタの値（インバーター温度を除外するための調査用）。', '温度サンプリング中、一定間隔'],
+   ['LOGS/EVENTS.TXT', 'AC / DC / ライトの操作、号機の接続・切断、Wi-Fi のつながり方（つながった／切れた理由。ネットワーク名は残しません）、異常な再起動の直前に何をしていたか（blackbox の行）。', '操作や変化があるたび'],
+   ['LOGS/BOOT.TXT', 'Tab5 が起動した時刻と、再起動の理由。', '起動するたび'],
+   ['DATA/2026/12/20261215.CSV など', '1分ごとの残量・入出力 W・電池の電圧と電流・温度・残り Wh。日付ごとに1ファイル、年と月のフォルダに分けて保存。', '接続中、1分ごと'],
  ], [36, 86, 52]),
  ('p', 'ファイル名は SD カード上では大文字になります。'),
  ('c', 'つながらない機種の調査（接続ログ）', '号機が接続できないときは、SD に記録が残りません。そのときは Tab5 と同じ Wi-Fi のスマホで http://bluetti.local/connlog を開くと、接続のどこで止まったか（サービス発見・購読・暗号ハンドシェイクなど）が文字で見られます。画面を保存して送ってください。'),
@@ -848,7 +860,7 @@ LOG = [
  ], [56, 118]),
 
  ('h', '9. 1分ごとの記録（CSV）'),
- ('p', '接続中の号機ごとに、1分に1行が残ります。日付ごとに 20261215.CSV のようなファイルになり、Excel で開けます。'),
+ ('p', '接続中の号機ごとに、1分に1行が残ります。日付ごとに DATA/2026/12/20261215.CSV のようなファイルになり、Excel で開けます。'),
  ('t', ['列', '中身'], [
    ['time / unit / model', '時刻、号機番号、機種名'],
    ['soc', '残量（％）'],
@@ -899,6 +911,7 @@ def main():
     # The easy guide (with screen pictures) is built by make_easy_visual.py.
     import make_easy_visual
     make_easy_visual.main()
+    make_easy_visual.main_log()  # the log guide also has screen pictures now
     if False: build_guide(
         os.path.join(ROOT, 'BLUETTI-Tab5-easy-guide.pdf'),
         'かんたんガイド', 'かんたんガイド',
@@ -913,13 +926,6 @@ def main():
         [('p', '書き込むだけなら「かんたんガイド」（BLUETTI-Tab5-easy-guide.pdf）の方が簡単です。')],
         FW_LINE_VER + ' / ESP-IDF v5.4.5 ／ 動作確認：M5Stack Tab5、Windows 11、対応機種は README の表。非公式ツールです。',
         ADVANCED)
-    build_guide(
-        os.path.join(ROOT, 'BLUETTI-Tab5-log-guide.pdf'),
-        'ログの取り方ガイド', 'ログの取り方ガイド',
-        '不具合の調査や、まだ対応していない機種の調査に協力していただくための手順書です。PC や開発ツールは不要で、microSD カードとスマホのブラウザーだけで記録を取り出せます。',
-        [('p', '対象：BLUETTI コントローラー（Tab5 版）を使っていて、記録を開発者に送る方。書き込みと基本の使い方は「かんたんガイド」（BLUETTI-Tab5-easy-guide.pdf）を見てください。')],
-        FW_LINE_VER + ' 以降 ／ 非公式ツールです。BLUETTI 社・M5Stack 社とは関係ありません。',
-        LOG)
 
 
 if __name__ == '__main__':

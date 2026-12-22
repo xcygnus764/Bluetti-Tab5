@@ -1,6 +1,8 @@
 // Display Plus Collector — a Windows app that collects the Tab5's 1-minute
 // records over Wi-Fi into a folder on the PC (DATA\YYYY\MM\YYYYMMDD.CSV, the
 // same layout as the SD card) and shows a daily summary.
+// CoreS3 children keep their own records; the Tab5 lists those on this Wi-Fi
+// (/api/info "children") and they go to CHILD<n>\DATA\..., shown as 子機<n>-<unit>.
 //
 // One .exe, no install. It runs a small page on this PC only (127.0.0.1) and
 // opens it in the browser; closing that page leaves it running in the
@@ -28,7 +30,7 @@ import (
 	"time"
 )
 
-const appVersion = "2026-12-21j"
+const appVersion = "2026-12-22a"
 
 //go:embed page.html
 var page []byte
@@ -121,8 +123,13 @@ func collect() {
 		return
 	}
 	var info struct {
-		Version string           `json:"version"`
-		Units   []map[string]any `json:"units"`
+		Version  string           `json:"version"`
+		Units    []map[string]any `json:"units"`
+		Children []struct {
+			Num int    `json:"num"`
+			ID  string `json:"id"`
+			IP  string `json:"ip"`
+		} `json:"children"`
 	}
 	err = json.NewDecoder(r.Body).Decode(&info)
 	r.Body.Close()
@@ -134,10 +141,35 @@ func collect() {
 	units, tab5Ver = info.Units, info.Version
 	mu.Unlock()
 
-	r, err = get(c.Host, "/api/days")
-	if err != nil {
-		logf("日付の一覧が取れません: %v", err)
+	got, files, okT := collectDays(c.Host, filepath.Join(c.Folder, "DATA"), "Tab5")
+	if !okT {
 		return
+	}
+	for _, ch := range info.Children {
+		if ch.Num < 1 || ch.Num > 9 || net.ParseIP(ch.IP) == nil {
+			continue
+		}
+		g, f, okC := collectDays(ch.IP, filepath.Join(c.Folder, fmt.Sprintf("CHILD%d", ch.Num), "DATA"), fmt.Sprintf("子機%d", ch.Num))
+		got += g
+		files += f
+		if !okC {
+			logf("子機%d（%s）からは取れませんでした（次回また試します）", ch.Num, ch.IP)
+		}
+	}
+	ok = true
+	if files == 0 {
+		logf("新しい記録はありません")
+	} else {
+		logf("%d 日分を更新しました（%.1f KB）", files, float64(got)/1024)
+	}
+}
+
+// collectDays fetches one device's day files (Tab5 or a CoreS3 child) into root.
+func collectDays(host, root, who string) (int64, int, bool) {
+	r, err := get(host, "/api/days")
+	if err != nil {
+		logf("%s: 日付の一覧が取れません: %v", who, err)
+		return 0, 0, false
 	}
 	var dl struct {
 		Days []struct {
@@ -148,18 +180,18 @@ func collect() {
 	err = json.NewDecoder(r.Body).Decode(&dl)
 	r.Body.Close()
 	if err != nil {
-		logf("日付の一覧が読めません: %v", err)
-		return
+		logf("%s: 日付の一覧が読めません: %v", who, err)
+		return 0, 0, false
 	}
 	got, files := int64(0), 0
 	for _, d := range dl.Days {
 		if !digits8(d.D) { // a name from the Tab5 becomes a path: digits only
 			continue
 		}
-		dir := filepath.Join(c.Folder, "DATA", d.D[:4], d.D[4:6])
+		dir := filepath.Join(root, d.D[:4], d.D[4:6])
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			logf("フォルダを作れません: %v", err)
-			return
+			return got, files, false
 		}
 		path := filepath.Join(dir, d.D+".CSV")
 		var have int64
@@ -172,10 +204,10 @@ func collect() {
 		if have == d.Size {
 			continue
 		}
-		r, err := get(c.Host, fmt.Sprintf("/api/csv?d=%s&from=%d", d.D, have))
+		r, err := get(host, fmt.Sprintf("/api/csv?d=%s&from=%d", d.D, have))
 		if err != nil {
 			logf("%s: %v", d.D, err)
-			return
+			return got, files, false
 		}
 		flag := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		if have == 0 {
@@ -185,30 +217,25 @@ func collect() {
 		if err != nil {
 			r.Body.Close()
 			logf("書き込めません: %v", err)
-			return
+			return got, files, false
 		}
 		n, err := io.Copy(f, r.Body)
 		f.Close()
 		r.Body.Close()
 		if err != nil {
 			logf("%s: 途中で切れました（次回続きから取ります）: %v", d.D, err)
-			return
+			return got, files, false
 		}
 		got += n
 		files++
 	}
-	ok = true
-	if files == 0 {
-		logf("新しい記録はありません（%d 日分）", len(dl.Days))
-	} else {
-		logf("%d 日分を更新しました（%.1f KB）", files, float64(got)/1024)
-	}
+	return got, files, true
 }
 
 // ---- daily summary from the collected CSVs ----
 type DayUnit struct {
 	Day    string  `json:"day"`
-	Unit   int     `json:"unit"`
+	Unit   string  `json:"unit"`
 	Model  string  `json:"model"`
 	InWh   float64 `json:"inWh"`
 	OutWh  float64 `json:"outWh"`
@@ -218,67 +245,71 @@ type DayUnit struct {
 }
 
 func summary(days int) []DayUnit {
-	mu.Lock()
-	root := filepath.Join(cfg.Folder, "DATA")
-	mu.Unlock()
-	var paths []string
-	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if err == nil && !fi.IsDir() && strings.EqualFold(filepath.Ext(p), ".csv") && len(fi.Name()) == 12 {
-			paths = append(paths, p)
+	all := dayPaths()
+	// the newest days (any device), newest first
+	seen := map[string]bool{}
+	var dl []string
+	for i := len(all) - 1; i >= 0; i-- {
+		d := dayOf(all[i])
+		if !seen[d] {
+			seen[d] = true
+			dl = append(dl, d)
 		}
-		return nil
-	})
-	sort.Strings(paths)
-	if days > 0 && len(paths) > days {
-		paths = paths[len(paths)-days:]
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(dl)))
+	if days > 0 && len(dl) > days {
+		dl = dl[:days]
 	}
 	var out []DayUnit
-	for i := len(paths) - 1; i >= 0; i-- {
-		p := paths[i]
-		day := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		per := map[int]*DayUnit{}
-		sc := bufio.NewScanner(f)
-		for sc.Scan() {
-			c := strings.Split(sc.Text(), ",")
-			if len(c) < 8 || c[0] == "time" {
+	for _, day := range dl {
+		per := map[string]*DayUnit{}
+		for _, p := range all {
+			if dayOf(p) != day {
 				continue
 			}
-			u, e1 := strconv.Atoi(c[1])
-			soc, _ := strconv.Atoi(c[3])
-			ai, _ := strconv.ParseFloat(c[4], 64)
-			di, _ := strconv.ParseFloat(c[5], 64)
-			ao, _ := strconv.ParseFloat(c[6], 64)
-			do, _ := strconv.ParseFloat(c[7], 64)
-			if e1 != nil {
+			f, err := os.Open(p)
+			if err != nil {
 				continue
 			}
-			d := per[u]
-			if d == nil {
-				d = &DayUnit{Day: day, Unit: u, Model: c[2], SocMin: 1000, SocMax: -1000}
-				per[u] = d
-			}
-			d.InWh += (ai + di) / 60
-			d.OutWh += (ao + do) / 60
-			if soc >= 0 && soc <= 100 {
-				if soc < d.SocMin {
-					d.SocMin = soc
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				c := strings.Split(sc.Text(), ",")
+				if len(c) < 8 || c[0] == "time" {
+					continue
 				}
-				if soc > d.SocMax {
-					d.SocMax = soc
+				if _, e1 := strconv.Atoi(c[1]); e1 != nil {
+					continue
 				}
+				u := unitKey(p, c[1])
+				soc, _ := strconv.Atoi(c[3])
+				ai, _ := strconv.ParseFloat(c[4], 64)
+				di, _ := strconv.ParseFloat(c[5], 64)
+				ao, _ := strconv.ParseFloat(c[6], 64)
+				do, _ := strconv.ParseFloat(c[7], 64)
+				d := per[u]
+				if d == nil {
+					d = &DayUnit{Day: day, Unit: u, Model: c[2], SocMin: 1000, SocMax: -1000}
+					per[u] = d
+				}
+				d.InWh += (ai + di) / 60
+				d.OutWh += (ao + do) / 60
+				if soc >= 0 && soc <= 100 {
+					if soc < d.SocMin {
+						d.SocMin = soc
+					}
+					if soc > d.SocMax {
+						d.SocMax = soc
+					}
+				}
+				d.Rows++
 			}
-			d.Rows++
+			f.Close()
 		}
-		f.Close()
-		var keys []int
+		var keys []string
 		for k := range per {
 			keys = append(keys, k)
 		}
-		sort.Ints(keys)
+		sort.Slice(keys, func(i, j int) bool { return unitLess(keys[i], keys[j]) })
 		for _, k := range keys {
 			d := per[k]
 			if d.SocMax < 0 {
@@ -288,6 +319,57 @@ func summary(days int) []DayUnit {
 		}
 	}
 	return out
+}
+
+// ---- where the records are: DATA (the Tab5) and CHILD<n>\DATA (CoreS3 children) ----
+// Units are keyed "1", "2" ... for the Tab5's and "C1-1" ... for a child's.
+func dataRoots() []string {
+	mu.Lock()
+	f := cfg.Folder
+	mu.Unlock()
+	roots := []string{filepath.Join(f, "DATA")}
+	m, _ := filepath.Glob(filepath.Join(f, "CHILD*"))
+	sort.Strings(m)
+	for _, d := range m {
+		if n, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "CHILD")); err == nil && n >= 1 && n <= 9 {
+			roots = append(roots, filepath.Join(d, "DATA"))
+		}
+	}
+	return roots
+}
+func childOfPath(p string) int { // 0 = the Tab5's
+	mu.Lock()
+	f := cfg.Folder
+	mu.Unlock()
+	rel, err := filepath.Rel(f, p)
+	if err != nil {
+		return 0
+	}
+	first := strings.Split(filepath.ToSlash(rel), "/")[0]
+	if !strings.HasPrefix(first, "CHILD") {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimPrefix(first, "CHILD"))
+	return n
+}
+func unitKey(p, unit string) string {
+	if n := childOfPath(p); n > 0 {
+		return fmt.Sprintf("C%d-%s", n, unit)
+	}
+	return unit
+}
+func dayOf(p string) string { return strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)) }
+func unitLess(a, b string) bool { // the Tab5's units first (by number), then the children's
+	ca, cb := strings.HasPrefix(a, "C"), strings.HasPrefix(b, "C")
+	if ca != cb {
+		return !ca
+	}
+	if !ca {
+		x, _ := strconv.Atoi(a)
+		y, _ := strconv.Atoi(b)
+		return x < y
+	}
+	return a < b
 }
 
 func digits8(s string) bool {
@@ -324,18 +406,17 @@ func guard(h http.Handler) http.Handler {
 // ---- one day's records for the graphs ----
 // /days -> ["20261221", ...] newest first
 // /day?d=YYYYMMDD -> {"units":{"1":{"model":..,"rows":[[minute,soc,acIn,dcIn,acOut,dcOut,packV,packA,tempC,remWh],...]}}}
-func dayPaths() []string {
-	mu.Lock()
-	root := filepath.Join(cfg.Folder, "DATA")
-	mu.Unlock()
+func dayPaths() []string { // every device's day files, oldest day first
 	var paths []string
-	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if err == nil && !fi.IsDir() && strings.EqualFold(filepath.Ext(p), ".csv") && digits8(strings.TrimSuffix(fi.Name(), filepath.Ext(fi.Name()))) {
-			paths = append(paths, p)
-		}
-		return nil
-	})
-	sort.Strings(paths)
+	for _, root := range dataRoots() {
+		_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+			if err == nil && !fi.IsDir() && strings.EqualFold(filepath.Ext(p), ".csv") && digits8(strings.TrimSuffix(fi.Name(), filepath.Ext(fi.Name()))) {
+				paths = append(paths, p)
+			}
+			return nil
+		})
+	}
+	sort.SliceStable(paths, func(i, j int) bool { return dayOf(paths[i]) < dayOf(paths[j]) })
 	return paths
 }
 
@@ -349,14 +430,6 @@ func dayData(d string) map[string]*dayUnit {
 	if !digits8(d) {
 		return out
 	}
-	mu.Lock()
-	p := filepath.Join(cfg.Folder, "DATA", d[:4], d[4:6], d+".CSV")
-	mu.Unlock()
-	f, err := os.Open(p)
-	if err != nil {
-		return out
-	}
-	defer f.Close()
 	num := func(s string, bad float64) *float64 {
 		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 		if err != nil || v == bad {
@@ -364,26 +437,35 @@ func dayData(d string) map[string]*dayUnit {
 		}
 		return &v
 	}
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		c := strings.Split(sc.Text(), ",")
-		if len(c) < 12 || c[0] == "time" || len(c[0]) < 16 {
+	for _, root := range dataRoots() {
+		p := filepath.Join(root, d[:4], d[4:6], d+".CSV")
+		f, err := os.Open(p)
+		if err != nil {
 			continue
 		}
-		hh, e1 := strconv.Atoi(c[0][11:13])
-		mm, e2 := strconv.Atoi(c[0][14:16])
-		if e1 != nil || e2 != nil {
-			continue
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			c := strings.Split(sc.Text(), ",")
+			if len(c) < 12 || c[0] == "time" || len(c[0]) < 16 {
+				continue
+			}
+			hh, e1 := strconv.Atoi(c[0][11:13])
+			mm, e2 := strconv.Atoi(c[0][14:16])
+			if e1 != nil || e2 != nil {
+				continue
+			}
+			key := unitKey(p, c[1])
+			u := out[key]
+			if u == nil {
+				u = &dayUnit{Model: c[2]}
+				out[key] = u
+			}
+			m := float64(hh*60 + mm)
+			row := []*float64{&m, num(c[3], -1), num(c[4], -99999), num(c[5], -99999), num(c[6], -99999), num(c[7], -99999),
+				num(c[8], -99999), num(c[9], -99999), num(c[10], -100), num(c[11], -99999)}
+			u.Rows = append(u.Rows, row)
 		}
-		u := out[c[1]]
-		if u == nil {
-			u = &dayUnit{Model: c[2]}
-			out[c[1]] = u
-		}
-		m := float64(hh*60 + mm)
-		row := []*float64{&m, num(c[3], -1), num(c[4], -99999), num(c[5], -99999), num(c[6], -99999), num(c[7], -99999),
-			num(c[8], -99999), num(c[9], -99999), num(c[10], -100), num(c[11], -99999)}
-		u.Rows = append(u.Rows, row)
+		f.Close()
 	}
 	return out
 }
@@ -437,7 +519,7 @@ func aggData(period, key string) (map[string]map[string]any, int) {
 			if len(c) < 11 || c[0] == "time" {
 				continue
 			}
-			u := c[1]
+			u := unitKey(p, c[1])
 			if units[u] == nil {
 				units[u] = make([]*aggB, nb)
 				for i := range units[u] {
@@ -582,9 +664,12 @@ func main() {
 	mux.HandleFunc("/days", func(w http.ResponseWriter, r *http.Request) {
 		ps := dayPaths()
 		out := []string{}
+		seen := map[string]bool{}
 		for i := len(ps) - 1; i >= 0; i-- {
-			b := filepath.Base(ps[i])
-			out = append(out, strings.TrimSuffix(b, filepath.Ext(b)))
+			if d := dayOf(ps[i]); !seen[d] {
+				seen[d] = true
+				out = append(out, d)
+			}
 		}
 		jsonOut(w, out)
 	})

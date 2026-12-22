@@ -130,8 +130,11 @@ function gLoad(){const L=document.getElementById('glabel');
     if(!d){GD=null;gDraw();return;}fetch('/day?d='+d).then(r=>r.json()).then(j=>{GD={units:j.units||{}};gUnits(false);gDraw();});}
   else{const k=P=='m'?YM:YY;L.textContent=P=='m'?YM.slice(0,4)+'年'+(+YM.slice(4))+'月':YY+'年';
     fetch('/agg?p='+P+'&k='+k).then(r=>r.json()).then(j=>{GD={units:j.units||{},n:j.n};gUnits(true);gDraw();});}}
-function gUnits(all){const us=document.getElementById('gunit');const cur=us.value;const ks=Object.keys(GD.units).sort((a,b)=>a-b);
-  us.innerHTML=(all&&ks.length>1?'<option value="all">全号機の合計</option>':'')+ks.map(k=>`<option value="${k}">${k}号機 ${esc(GD.units[k].model)}</option>`).join('');
+// "1" = the Tab5's unit 1, "C1-2" = unit 2 on CoreS3 child 1
+function uName(k){k=String(k);return k[0]=='C'?'子機'+k.slice(1):k+'号機';}
+function uSort(a,b){const ca=a[0]=='C',cb=b[0]=='C';if(ca!=cb)return ca?1:-1;return ca?(a<b?-1:a>b?1:0):a-b;}
+function gUnits(all){const us=document.getElementById('gunit');const cur=us.value;const ks=Object.keys(GD.units).sort(uSort);
+  us.innerHTML=(all&&ks.length>1?'<option value="all">全号機の合計</option>':'')+ks.map(k=>`<option value="${k}">${uName(k)} ${esc(GD.units[k].model)}</option>`).join('');
   if([...us.options].some(o=>o.value==cur))us.value=cur;}
 function gSeries(){const u=document.getElementById('gunit').value;if(!GD)return null;
   if(P=='d')return GD.units[u]?GD.units[u].rows:null;
@@ -193,7 +196,7 @@ function refresh(){
   fetch('/summary?days=31').then(r=>r.json()).then(a=>{
     const d=a||[];let h='';
     for(const x of d){const day=x.day.slice(0,4)+'-'+x.day.slice(4,6)+'-'+x.day.slice(6,8);
-      h+=`<tr><td class=l>${day}</td><td class=l>${x.unit}</td><td class=l>${esc(x.model)}</td><td>${x.inWh.toFixed(0)}</td><td>${x.outWh.toFixed(0)}</td><td>${x.socMin<0?'-':x.socMin+'〜'+x.socMax+'%'}</td><td>${x.rows}</td></tr>`;}
+      h+=`<tr><td class=l>${day}</td><td class=l>${esc(uName(x.unit))}</td><td class=l>${esc(x.model)}</td><td>${x.inWh.toFixed(0)}</td><td>${x.outWh.toFixed(0)}</td><td>${x.socMin<0?'-':x.socMin+'〜'+x.socMax+'%'}</td><td>${x.rows}</td></tr>`;}
     document.getElementById('sum').innerHTML=h||'<tr><td class=l colspan=7>まだ記録がありません。「今すぐ収集」を押してください。</td></tr>';
   });
 }

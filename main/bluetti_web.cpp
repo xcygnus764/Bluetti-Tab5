@@ -826,6 +826,18 @@ static esp_err_t h_apiinfo(httpd_req_t *req) {
     j += L.connected ? ",\"connected\":true}" : ",\"connected\":false}";
     first = false;
   }
+  // CoreS3 children on this Wi-Fi: the PC app collects their own records from them
+  j += "],\"children\":[";
+  first = true;
+  for (int c = 0; c < bluetti_dpc_count(); c++) {
+    const char *ip = bluetti_dpc_ip(c);
+    if (!ip[0] || bluetti_dpc_num(c) <= 0) continue;
+    char e[96];
+    snprintf(e, sizeof(e), "%s{\"num\":%d,\"id\":\"%s\",\"ip\":\"%s\"}", first ? "" : ",", bluetti_dpc_num(c),
+             bluetti_dpc_id(c), ip);
+    j += e;
+    first = false;
+  }
   j += "]}";
   return sendJson(req, j);
 }

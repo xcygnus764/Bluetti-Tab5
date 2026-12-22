@@ -8218,7 +8218,8 @@ static void uiMain(void *) {
     bb_mark(BB_MAIN, 5);
     bluetti_wifi_tick();  // master / slave: move back to the preferred network when it's in range
     bb_mark(BB_MAIN, 6);
-    if (!updBoot) bluetti_pcapp_tick(g_sdOk);  // the Windows app on the card, kept up to date
+    if (!updBoot) bluetti_pcapp_tick(g_sdOk);
+    bluetti_dpc_tick();  // the Windows app on the card, kept up to date
     bb_mark(BB_MAIN, 7);
 
     // apply a clock set from the phone browser (/api/time), in the UI thread

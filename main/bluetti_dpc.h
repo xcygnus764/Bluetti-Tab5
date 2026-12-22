@@ -50,6 +50,7 @@ typedef struct {
 } dpc_unit_t;
 typedef enum { DPC_NET_LOOKING = 0, DPC_NET_BLE, DPC_NET_WIFI, DPC_NET_UNSEEN, DPC_NET_REPAIR } dpc_net_t;
 void bluetti_dpc_begin(void);  // loads the list, starts the task
+void bluetti_dpc_tick(void);   // call from the UI loop (writes the list when the task asks)
 int bluetti_dpc_count(void);
 const char *bluetti_dpc_id(int k);
 int bluetti_dpc_num(int k);  // child number (bluetti<N>.local), 0 = from before numbers (pair again)

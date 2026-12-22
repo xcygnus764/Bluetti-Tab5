@@ -270,7 +270,8 @@ static void prefetch_start(void) {
   snprintf(s_preVer, sizeof(s_preVer), "%s", s_latest);
   s_pre = 1;
   s_prePct = 0;
-  if (xTaskCreateWithCaps(prefetch_task, "ota_pre", 8192, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM) != pdPASS) s_pre = 3;
+  // internal-RAM stack: it writes the flash (a PSRAM stack is not allowed then - assert, restart)
+  if (xTaskCreate(prefetch_task, "ota_pre", 6144, nullptr, 2, nullptr) != pdPASS) s_pre = 3;
 }
 
 // ---- download + write ----

@@ -16,6 +16,7 @@
 #include "esp_http_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "nvs.h"
 #include "mdns.h"
 #include "mbedtls/md.h"
@@ -78,6 +79,7 @@ struct Reg {
   char rx[RX_MAX];
 };
 static Reg *s_reg = nullptr;  // in PSRAM
+static volatile bool s_saveWant = false;
 static int s_nreg = 0;
 
 static bool hasKey(const Reg &r) { return strlen(r.key) == 32 && r.num > 0; }
@@ -720,7 +722,7 @@ static int httpGet(const char *url, char *buf, int n) {
   esp_http_client_cleanup(c);
   return got;
 }
-static char s_body[RX_MAX];
+static char *s_body = nullptr;  // RX_MAX bytes in PSRAM (an answer being read)
 static int httpGetLong(const char *url, char *buf, int n) {  // STATS: the CoreS3 may read for a while
   esp_http_client_config_t cfg = {};
   cfg.url = url;
@@ -746,7 +748,7 @@ static int httpGetLong(const char *url, char *buf, int n) {  // STATS: the CoreS
 static bool wifiUnits(int k) {
   char url[64];
   snprintf(url, sizeof(url), "http://%s/api/units", s_reg[k].ip);
-  if (httpGet(url, s_body, sizeof(s_body)) <= 0) return false;
+  if (httpGet(url, s_body, RX_MAX) <= 0) return false;
   return takeUnits(k, s_body, DPC_NET_WIFI);
 }
 // mDNS: every CoreS3 answers _dpcores3._tcp with TXT id=<6 hex>
@@ -1167,12 +1169,12 @@ static void linkRx(int k) {
     taskENTER_CRITICAL(&s_mux);
     g.key[0] = 0;  // stop using it
     taskEXIT_CRITICAL(&s_mux);
-    saveList();
+    s_saveWant = true;  // written by bluetti_dpc_tick (this task's stack is in PSRAM: no flash writes here)
     linkDrop(k, "refused");
     bump();
     return;
   }
-  if (len >= sizeof(s_body)) len = sizeof(s_body) - 1;
+  if (len >= RX_MAX) len = RX_MAX - 1;
   memcpy(s_body, nl + 1, len);
   s_body[len] = 0;
   if (g.kind == 0) takeUnits(k, s_body, DPC_NET_BLE);
@@ -1314,20 +1316,20 @@ static void task(void *) {
         char path[80], url[112];
         statsPath(path, sizeof(path));
         snprintf(url, sizeof(url), "http://%s%s", g.ip, path);
-        if (httpGetLong(url, s_body, sizeof(s_body)) > 0) takeStats(s_body);
+        if (httpGetLong(url, s_body, RX_MAX) > 0) takeStats(s_body);
         else takeStats("{}");
       }
       int dfw = s_detFocus;
       if (ok && dfw >= 0 && dfw / 100 == k) {  // the single-unit screen over Wi-Fi
         char url[64];
         snprintf(url, sizeof(url), "http://%s/api/unit?st=%d", g.ip, dfw % 100);
-        if (httpGet(url, s_body, sizeof(s_body)) > 0) takeDetail(k, s_body);
+        if (httpGet(url, s_body, RX_MAX) > 0) takeDetail(k, s_body);
       }
       int cf = s_cellFocus;
       if (ok && cf >= 0 && cf / 100 == k) {  // the CELL screen over Wi-Fi
         char url[64];
         snprintf(url, sizeof(url), "http://%s/api/cells?st=%d", g.ip, cf % 100);
-        if (httpGet(url, s_body, sizeof(s_body)) > 0) takeCells(k, s_body);
+        if (httpGet(url, s_body, RX_MAX) > 0) takeCells(k, s_body);
       }
       if (!ok) {
         missing = true;
@@ -1367,12 +1369,21 @@ void bluetti_dpc_forget(int k) {
   bump();
 }
 
+void bluetti_dpc_tick(void) {  // UI loop: what the PSRAM-stack task may not do itself
+  if (s_saveWant) {
+    s_saveWant = false;
+    saveList();
+  }
+}
 void bluetti_dpc_begin(void) {
   s_reg = (Reg *)heap_caps_calloc(DPC_MAX, sizeof(Reg), MALLOC_CAP_SPIRAM);
-  if (!s_reg) return;
+  s_body = (char *)heap_caps_malloc(RX_MAX, MALLOC_CAP_SPIRAM);
+  if (!s_reg || !s_body) return;
   for (int k = 0; k < DPC_MAX; k++) resetReg(s_reg[k]);
   loadList();
   int64_t now = esp_timer_get_time();
   for (int k = 0; k < s_nreg; k++) s_reg[k].seenAt = now;
-  xTaskCreatePinnedToCore(task, "dpc", 6144, nullptr, 2, nullptr, 1);
+  // stack in PSRAM: internal RAM is short and gets cut into pieces (it only talks
+  // over the network and Bluetooth; NVS writes go through bluetti_dpc_tick)
+  xTaskCreatePinnedToCoreWithCaps(task, "dpc", 6144, nullptr, 2, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }

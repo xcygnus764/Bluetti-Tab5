@@ -8129,7 +8129,10 @@ static void uiMain(void *) {
   }
   // light sensor task. Internal-RAM stack: the camera start (LDO, interrupts,
   // I2C) must not run on a PSRAM stack.
-  if (ALS_FEATURE) xTaskCreatePinnedToCore(alsTask, "als", 6144, nullptr, 2, nullptr, tskNO_AFFINITY);
+  // a firmware update asked for before this restart: start only what it needs
+  const bool updBoot = bluetti_ota_boot_update();
+  if (updBoot) ui_event(-1, "update: start-up for the update (camera, stations and children stay off)", "");
+  if (ALS_FEATURE && !updBoot) xTaskCreatePinnedToCore(alsTask, "als", 6144, nullptr, 2, nullptr, tskNO_AFFINITY);
   g_battPresent = tab5.read_battery_status().is_present;  // charger still off: a clean reading
   qc_apply();             // start charging if enabled and a battery is present
   bluetti_sound_set_volume(g_volume);
@@ -8137,7 +8140,8 @@ static void uiMain(void *) {
   showDashboard();
   // the opening screen goes up at once, over the dashboard being built, so the
   // empty dashboard is never seen while Bluetooth / Wi-Fi start
-  showDonate();
+  if (updBoot) showUpdate();  // the update's progress instead
+  else showDonate();
   lv_refr_now(nullptr);
   tab5.brightness((float)g_brightness);  // the light comes on with the opening screen already there
   applyAutoDim(true);     // apply dim/normal level for the current time
@@ -8151,15 +8155,18 @@ static void uiMain(void *) {
 
   // Bring up BLE over the C6 (esp-hosted VHCI) and scan. Non-fatal: the UI
   // keeps running even if the radio path isn't ready.
-  bluetti_ble_start();
-  bluetti_dpc_begin();
+  if (!updBoot) {
+    bluetti_ble_start();
+    bluetti_dpc_begin();
+  }
 
   // Wi-Fi on the C6 over the same esp-hosted link. Brought up after BLE so the
   // radio path is already settled; run in its own task so a slow co-processor
   // RPC can never stall the UI loop. If the C6 can't do Wi-Fi this just logs
   // and BLE is unaffected.
   xTaskCreate([](void *) { bluetti_wifi_begin(); vTaskDelete(nullptr); }, "wifi_init", 6144, nullptr, 1, nullptr);
-  bluetti_logsend_begin();  // logs to Discord: by hand, and once after an abnormal restart
+  if (!updBoot) bluetti_logsend_begin();  // logs to Discord: by hand, and once after an abnormal restart
+  bluetti_ota_boot_update_go();
 
   // Run the UI above the BLE poll task (priority 1) so touch and screen
   // transitions stay snappy; the NimBLE host task is higher still, so radio
@@ -8212,7 +8219,7 @@ static void uiMain(void *) {
     bb_mark(BB_MAIN, 5);
     bluetti_wifi_tick();  // master / slave: move back to the preferred network when it's in range
     bb_mark(BB_MAIN, 6);
-    bluetti_pcapp_tick(g_sdOk);  // the Windows app on the card, kept up to date
+    if (!updBoot) bluetti_pcapp_tick(g_sdOk);  // the Windows app on the card, kept up to date
     bb_mark(BB_MAIN, 7);
 
     // apply a clock set from the phone browser (/api/time), in the UI thread
@@ -8224,7 +8231,7 @@ static void uiMain(void *) {
       if (g_rtcReady) espp::M5StackTab5::get().set_rtc_time(tmv);
     }
     // start the web / Siri server once Wi-Fi has an IP (needs netif up)
-    if (!g_webStarted && bluetti_wifi_state() == BW_CONNECTED) {
+    if (!g_webStarted && !updBoot && bluetti_wifi_state() == BW_CONNECTED) {
       bluetti_web_begin();
       g_webStarted = true;
     }

@@ -203,6 +203,7 @@ static void check_task(void *) {
 // written to the other slot (slowly, a piece at a time, while the Tab5 runs on).
 // UPDATE then only switches the boot slot and restarts: a few seconds instead
 // of minutes. Nothing changes until UPDATE is pressed.
+static bool s_bootUpdate = false;  // this start is for an update (see below)
 static volatile int s_pre = 0;  // 0 none, 1 downloading, 2 ready, 3 failed
 static volatile int s_prePct = 0;
 static char s_preVer[32] = "";
@@ -429,7 +430,7 @@ static void apply_task(void *) {
     esp_restart();
   }
   if (img) free(img);
-  if (bluetti_camera_stopped()) {
+  if (bluetti_camera_stopped() || s_bootUpdate) {  // also: the update start-up left the radio off
     // The camera was stopped for the download: it (and maybe the SD card) only
     // comes back with a restart. Show the error for a while, then restart.
     ESP_LOGW(T, "%s - restarting to bring the camera back", s_error);
@@ -483,18 +484,80 @@ static void apply_start(void) {
   if (xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr) != pdPASS) start_failed();
 }
 
+// ---- update after a restart ----
+// Downloads after hours of use crawled (12-20 KB/s) while the same download right
+// after a start ran at 60-170 KB/s: internal RAM gets cut into small pieces
+// (largest free block 22K instead of 31K). So UPDATE saves what to install and
+// restarts; the next start skips the camera, the children and the stations and
+// downloads first, with clean memory. The note is cleared before it is used, so
+// a failed update cannot loop.
+static void pend_and_restart(const char *leaf) {
+  nvs_handle_t h;
+  if (nvs_open("btota", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_str(h, "pend", leaf);
+    nvs_set_str(h, "pver", s_latest);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  s_state = OTA_UPDATING;
+  s_progress = 0;
+  ui_event(-1, "update: restarting to download with clean memory", "");
+  vTaskDelay(pdMS_TO_TICKS(800));  // the event is written and the screen says so
+  bluetti_ble_prepare_reboot();
+  vTaskDelay(pdMS_TO_TICKS(700));
+  esp_restart();
+}
+bool bluetti_ota_boot_update(void) {
+  nvs_handle_t h;
+  if (nvs_open("btota", NVS_READWRITE, &h) != ESP_OK) return false;
+  char leaf[48] = "", ver[32] = "";
+  size_t n = sizeof(leaf), m = sizeof(ver);
+  bool pend = nvs_get_str(h, "pend", leaf, &n) == ESP_OK && leaf[0];
+  if (nvs_get_str(h, "pver", ver, &m) != ESP_OK) ver[0] = 0;
+  nvs_erase_key(h, "pend");
+  nvs_erase_key(h, "pver");
+  nvs_commit(h);
+  nvs_close(h);
+  if (!pend) return false;
+  snprintf(s_apply_leaf, sizeof(s_apply_leaf), "%s", leaf);
+  snprintf(s_latest, sizeof(s_latest), "%s", ver);
+  s_bootUpdate = true;
+  s_state = OTA_UPDATING;  // the FIRMWARE screen shows it from the start
+  s_progress = 0;
+  return true;
+}
+static void boot_update_task(void *) {
+  for (int i = 0; i < 600 && bluetti_wifi_state() != BW_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(100));
+  s_state = OTA_IDLE;
+  apply_start();  // reports "Wi-Fi not connected" itself after a minute without it
+  vTaskDelete(nullptr);
+}
+void bluetti_ota_boot_update_go(void) {
+  if (s_bootUpdate) xTaskCreate(boot_update_task, "ota_boot", 4096, nullptr, 3, nullptr);
+}
+
 void bluetti_ota_apply(void) {  // install the latest published image
   snprintf(s_apply_leaf, sizeof(s_apply_leaf), "bluetti-tab5.bin");
-  apply_start();
+  // downloaded in the background already: switch and restart (seconds)
+  if (s_bootUpdate || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) {
+    apply_start();
+    return;
+  }
+  if (s_busy) return;
+  s_busy = true;
+  xTaskCreate([](void *) { pend_and_restart("bluetti-tab5.bin"); }, "ota_pend", 4096, nullptr, 4, nullptr);
 }
 
 // Install a specific recent version (beta downgrade picker). The user picked it
 // explicitly, so there is no newer-only guard: builds/<ver>.bin may be older
 // than the running version.
 void bluetti_ota_apply_version(const char *ver) {
-  if (!ver || !ver[0]) return;
-  snprintf(s_apply_leaf, sizeof(s_apply_leaf), "builds/%s.bin", ver);
-  apply_start();
+  if (!ver || !ver[0] || s_busy) return;
+  static char leaf[48];
+  snprintf(leaf, sizeof(leaf), "builds/%s.bin", ver);
+  snprintf(s_latest, sizeof(s_latest), "%s", ver);
+  s_busy = true;
+  xTaskCreate([](void *) { pend_and_restart(leaf); }, "ota_pend", 4096, nullptr, 4, nullptr);
 }
 
 // ---- recent version list (beta downgrade picker) ----

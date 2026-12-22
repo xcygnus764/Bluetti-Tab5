@@ -39,6 +39,10 @@ const char *bluetti_ota_slot(void);     // running partition, "ota_0" / "ota_1"
 // app_main after display, SD and settings are up, BEFORE the C6 radio starts: a
 // one-off radio start failure must not revert a good update.
 void bluetti_ota_begin(void);
+// An update asked for before the last restart: true = this start is for it (skip
+// the camera, the children and the stations), then bluetti_ota_boot_update_go().
+bool bluetti_ota_boot_update(void);
+void bluetti_ota_boot_update_go(void);  // waits for Wi-Fi, then downloads and installs
 
 const char *bluetti_ota_version(void);  // this build's version, e.g. "2026-12-15"
 const char *bluetti_ota_channel(void);  // "release" or "beta"

@@ -520,8 +520,10 @@ void bluetti_ble_disconnect(int idx) {
 // cleanly terminates every link, so each BLUETTI unit drops its encrypted
 // session before we restart. The caller then waits ~1.5s for the terminates to
 // go out on-air. Nothing is re-enabled; the reboot follows.
+static volatile bool s_ble_started = false;
 void bluetti_ble_prepare_reboot(void) {
   s_shutdown = true;
+  if (!s_ble_started) return;  // the radio was never started (update start-up)
   ble_gap_disc_cancel();
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
     if (L[i].in_use && L[i].conn != BLE_HS_CONN_HANDLE_NONE)
@@ -815,6 +817,10 @@ static void maybe_scan(void) {
 }
 bool bluetti_ble_is_quiet(void) { return s_quiet; }
 void bluetti_ble_quiet(bool on) {
+  if (!s_ble_started) {  // the radio was never started (update start-up): nothing to stop or resume
+    s_quiet = on;
+    return;
+  }
   s_quiet = on;
   if (on && s_scanning) {
     ble_gap_disc_cancel();
@@ -3045,6 +3051,7 @@ void bluetti_ble_slot_set_standby(int slot, int ac, int dc) {
 }
 
 void bluetti_ble_start(void) {
+  s_ble_started = true;
   if (!s_clog_mtx) s_clog_mtx = xSemaphoreCreateMutex();
   esp_log_level_set("NimBLE", ESP_LOG_WARN);
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {

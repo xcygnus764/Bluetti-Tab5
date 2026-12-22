@@ -229,6 +229,7 @@ static void apply_task(void *) {
   const int cap = part ? (int)part->size : 0;
   uint8_t *img = cap > 0 ? (uint8_t *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM) : nullptr;
   if (!img) {  // not enough memory free: the old way, writing while downloading
+    ui_event(-1, "update: no PSRAM for the image, writing while downloading (slow)", "");
     ESP_LOGW(T, "no PSRAM for the whole image: writing while downloading");
     esp_https_ota_config_t ota = {};
     ota.http_config = &http;
@@ -250,6 +251,9 @@ static void apply_task(void *) {
   for (int attempt = 1; img && attempt <= OTA_TRIES; attempt++) {
     if (attempt > 1) {
       ESP_LOGW(T, "%s - retry %d/%d", s_error, attempt, OTA_TRIES);
+      char m[96];
+      snprintf(m, sizeof(m), "update: %s - starting again (%d/%d)", s_error, attempt, OTA_TRIES);
+      ui_event(-1, m, "");
       vTaskDelay(pdMS_TO_TICKS(3000));
       s_progress = 0;
       url_for(url, sizeof(url), s_apply_leaf);
@@ -288,6 +292,7 @@ static void apply_task(void *) {
     }
     if (lenRead < 0) continue;
     int64_t dlUs = esp_timer_get_time() - t0;
+    int64_t w0 = esp_timer_get_time();
     // ---- write the other slot (80-99 %) and check it ----
     esp_ota_handle_t oh = 0;
     esp_err_t err = esp_ota_begin(part, lenRead, &oh);  // erases what the image needs
@@ -305,6 +310,7 @@ static void apply_task(void *) {
     }
     free(img);
     img = nullptr;
+    int64_t wrUs = esp_timer_get_time() - w0;
     const esp_partition_t *next = esp_ota_get_boot_partition();
     if (next) target_save(next->label);  // lets the next boot notice a rollback
     s_progress = 100;
@@ -313,8 +319,9 @@ static void apply_task(void *) {
       // how long the download took, into EVENTS.TXT (to compare versions / networks)
       int64_t dt = dlUs;
       int kb = lenRead / 1024;
-      char m[40];
-      snprintf(m, sizeof(m), "update %d KB in %d s (%d KB/s)", kb, (int)(dt / 1000000), dt > 0 ? (int)(kb * 1000000LL / dt) : 0);
+      char m[96];
+      snprintf(m, sizeof(m), "update %d KB: download %d s (%d KB/s), write %d s, try %d", kb, (int)(dt / 1000000),
+               dt > 0 ? (int)(kb * 1000000LL / dt) : 0, (int)(wrUs / 1000000), attempt);
       ui_event(-1, m, "");
     }
     ESP_LOGI(T, "update written; rebooting");

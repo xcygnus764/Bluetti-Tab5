@@ -3936,7 +3936,18 @@ static void onOpenVersions(lv_event_t *);
 static char g_verPending[24] = "";       // version awaiting install confirmation
 static ota_state_t g_otaLastState = (ota_state_t)-1;
 static int g_otaLastProg = -1;
+static lv_obj_t *g_cpuLbl = nullptr;  // FIRMWARE screen: "CPU MAX / ECO / SLEEP", kept current
+static void cpuText(char *b, int n) {
+  snprintf(b, n, "CPU %s  (power save %s)", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off");
+}
 static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
+  if (g_cpuLbl) {  // the power mode changes on its own (20 s untouched): just this line
+    char b[64];
+    cpuText(b, sizeof(b));
+    char tb[96];
+    const char *t = tr(b, tb, sizeof(tb));
+    if (strcmp(lv_label_get_text(g_cpuLbl), t) != 0) lv_label_set_text(g_cpuLbl, t);
+  }
   ota_state_t st = bluetti_ota_state();
   int pr = bluetti_ota_progress();
   static int lastPre = -1;
@@ -3988,6 +3999,7 @@ static void showBetaWord() {
   drawKeypad(scr);
 }
 static void showUpdate() {
+  g_cpuLbl = nullptr;
   g_pendingShow = showUpdate;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -4088,8 +4100,8 @@ static void showUpdate() {
              g_perf.wait, g_perf.draw, g_perf.waitMax, g_perf.drawMax, g_perf.otherMax, g_perf.rebuilds / mins, fk, mk,
              bluetti_relay_up() ? "on" : "off", bluetti_ble_relay_links());
     lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 250, 550);
-    snprintf(pf, sizeof(pf), "CPU %s  (power save %s)", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off");
-    lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 900, 570);
+    cpuText(pf, sizeof(pf));
+    g_cpuLbl = lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 900, 570);
     char hp[96], hl[120];  // internal RAM in pieces: what an update can get
     bluetti_heap_text(hp, sizeof(hp));
     snprintf(hl, sizeof(hl), "RAM  %s", hp);

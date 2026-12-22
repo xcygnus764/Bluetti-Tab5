@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-22.140254（リリース版）"
+FW_VER = "fw 2026-12-22.152046（リリース版）"
 
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont

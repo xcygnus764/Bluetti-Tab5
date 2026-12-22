@@ -457,7 +457,20 @@ void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val) {
 }
 // Charger 2 keeps both switches in register 15600 as one word, so the command
 // is queued as a marker and turned into a read-modify-write in cmd_run.
-static const uint16_t CMD_CG_POWER = 0xFFF0, CMD_CG_SILENT = 0xFFF1;
+static const uint16_t CMD_CG_POWER = 0xFFF0, CMD_CG_SILENT = 0xFFF1, CMD_CG_SETV = 0xFFF2, CMD_CG_SETW = 0xFFF3;
+// Charger 2 charge settings, the same ranges the BLUETTI app allows:
+// R15603 charging voltage in 0.1 V, R15620 charging power in W.
+static int64_t s_cgSetAt[BLUETTI_MAX_UNITS];  // the app asks for 10 s between setting changes
+void bluetti_ble_charger_setting(int idx, int which, int val) {
+  if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q || L[idx].charger != 2) return;
+  if (which == 0 && (val < CG2_V_MIN_DV || val > CG2_V_MAX_DV)) return;
+  if (which == 1 && (val < 0 || val > CG2_W_MAX)) return;
+  Cmd c;
+  c.reg = which ? CMD_CG_SETW : CMD_CG_SETV;
+  c.val = (uint16_t)val;
+  xQueueSend(L[idx].cmd_q, &c, 0);
+  wake_polls();
+}
 void bluetti_ble_charger_set(int idx, int which, bool on) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q || !L[idx].charger) return;
   Cmd c;
@@ -1272,6 +1285,28 @@ static void cmd_run(Link &lk) {
     uint16_t reg = c.reg;
     uint16_t val = c.val;
     if (lk.charger) {
+      if (c.reg == CMD_CG_SETV || c.reg == CMD_CG_SETW) {
+        int ui = &lk - L;
+        uint16_t r = c.reg == CMD_CG_SETV ? 15603 : 15620;
+        bool okV = c.reg == CMD_CG_SETV ? (c.val >= CG2_V_MIN_DV && c.val <= CG2_V_MAX_DV) : c.val <= CG2_W_MAX;
+        if (lk.charger != 2 || !okV) { conn_log("Charger 2: setting %u out of range - not sent", c.val); continue; }
+        if (s_cgSetAt[ui] && esp_timer_get_time() - s_cgSetAt[ui] < 10000000) {
+          conn_log("Charger 2: setting sent less than 10 s after the last one - not sent");
+          continue;
+        }
+        Bytes w;
+        if (!read_regs(lk, r, 1, w)) { conn_log("Charger 2: R%u unreadable - setting not sent", r); continue; }
+        uint16_t old = bluetti::u16(w, r, r);
+        bool sane = r == 15603 ? (old >= 100 && old <= 700) : old <= 3000;  // never overwrite a word we do not understand
+        if (!sane) { conn_log("Charger 2: R%u reads %u (unexpected) - setting not sent", r, old); continue; }
+        write_reg(lk, r, c.val);
+        s_cgSetAt[ui] = esp_timer_get_time();
+        Bytes b;
+        uint16_t now = read_regs(lk, r, 1, b) ? bluetti::u16(b, r, r) : 0xFFFF;
+        conn_log("Charger 2: R%u %u -> %u, reads back %u", r, old, c.val, now);
+        s_recheck[ui] = true;
+        continue;
+      }
       if (c.reg != CMD_CG_POWER && c.reg != CMD_CG_SILENT) continue;  // nothing else is writable
       Bytes w;
       bool on, silent;

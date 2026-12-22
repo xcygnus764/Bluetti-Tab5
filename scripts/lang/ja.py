@@ -418,3 +418,14 @@ JA.update({"PC APP (WINDOWS)": "PC アプリ（Windows）",
 JA.update({"kept on the card automatically (PC/DPCOLL.EXE)  -  tap: now": "自動で SD に保存します（PC フォルダの DPCOLL.EXE）  -  タップで今すぐ"})
 
 JA.update({"SYSTEM": "システム"})
+
+JA.update({
+"Unit %d  Charger 2  settings": "%d号機  Charger 2  充電の設定",
+"CHARGING VOLTAGE": "充電電圧", "CHARGING POWER (max W)": "最大 W（蓄電システム入力パワー）",
+"now %.1f V  (%.1f - %.1f V)": "今 %.1f V（%.1f〜%.1f V）", "now %d W  (0 - %d W)": "今 %d W（0〜%d W）",
+"SEND": "送る", "WAIT %d s": "あと %d 秒",
+"voltage sent; power %d W follows after 10 s": "電圧を送りました。最大 %d W は10秒後に送ります",
+"only the changed item is sent; 10 s between changes (BLUETTI app rule)": "変えた項目だけ送ります。次の変更まで10秒あけます（BLUETTIアプリと同じ）",
+"sent - reading back": "送りました（読み返し中）", "not connected": "つながっていません",
+"wait 10 s": "10秒待ってください", "nothing changed": "変更がありません",
+})

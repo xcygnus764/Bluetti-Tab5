@@ -1523,6 +1523,7 @@ static void onCgSwitch(lv_event_t *e) {
   which ? bluetti_sound_dc() : bluetti_sound_ac();
   showDashboard();
 }
+static void onCsOpen(lv_event_t *);
 static void cgBox(lv_obj_t *scr, int x, int y, int w, int h, uint32_t col, const char *title, const char *big,
                   const char *sub) {
   lv_obj_t *b = panel(scr, x, y, w, h, C_TILE, col);
@@ -1555,8 +1556,8 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(big, sizeof(big), "%d W", L.cgSolarW);
   snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgSolarDV / 10.0f, L.cgSolarCA / 100.0f);
   cgBox(scr, mx, 134, 320, 150, C_AMBER, "SOLAR", big, sub);
-  snprintf(big, sizeof(big), "%+d W", L.cgAltW);
-  snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgAltDV / 10.0f, L.cgAltCA / 100.0f);
+  snprintf(big, sizeof(big), "%d W", abs(L.cgAltW));  // the arrow shows the direction, as in the app
+  snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgAltDV / 10.0f, fabsf(L.cgAltCA / 100.0f));
   cgBox(scr, mx, 300, 320, 150, C_AMBER, "CAR BATTERY", big, sub);
   // middle: the charger and its settings (set in the BLUETTI app)
   lv_obj_t *c = panel(scr, 618, 200, 250, 184, 0x082630, C_CYAN);
@@ -1569,6 +1570,7 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(sub, sizeof(sub), "max %d W", L.cgSetW);
   lv_obj_t *c2 = lbl(c, sub, C_DIM, CG_SMALL, 0, 0);
   lv_obj_align(c2, LV_ALIGN_TOP_MID, 0, 126);
+  clk(c, onCsOpen, LV_EVENT_CLICKED, nullptr);  // tap: the charge settings screen
   // right: outputs
   snprintf(big, sizeof(big), "%d W", L.cgOutW);
   snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgOutDV / 10.0f, L.cgOutCA / 100.0f);
@@ -1612,6 +1614,123 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   lv_obj_align(rm, LV_ALIGN_TOP_MID, 0, 96);
   lv_obj_t *rh = lbl(rb, "view only (BLUETTI app)", C_GRAYTX, CG_SMALL, 0, 0);
   lv_obj_align(rh, LV_ALIGN_TOP_MID, 0, 146);
+}
+
+
+// ---- Charger 2: charge settings (R15603 voltage, R15620 power) ----
+// Same ranges and steps as the BLUETTI app. One change is sent at a time and
+// the next waits 10 s, as the app asks; each is read back by the BLE task.
+static int g_csV = -1, g_csW = -1;     // being edited (0.1 V, W)
+static int g_csPendW = -1;             // power waiting for the 10 s gap
+static int64_t g_csSentAt = 0;
+static int g_csShownSig = 0;
+static const char *g_csMsg = "";
+static void showCgSet();
+static int csSig() {
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  int left = g_csSentAt ? (int)((g_csSentAt + 10000000 - esp_timer_get_time()) / 1000000) : 0;
+  return L.cgSetDV * 7 + L.cgSetW * 13 + (int)L.connected * 3 + (left > 0 ? left : 0) * 31 + g_csPendW;
+}
+static void csTick() {
+  if (g_csPendW >= 0 && esp_timer_get_time() - g_csSentAt > 10500000 && liveUnit(cur)) {
+    bluetti_ble_charger_setting(cur, 1, g_csPendW);
+    g_csSentAt = esp_timer_get_time();
+    g_csPendW = -1;
+    g_csMsg = "sent - reading back";
+  }
+  if (csSig() != g_csShownSig && !uiBusy()) showCgSet();
+}
+static void onCsStep(lv_event_t *e) {
+  int k = (int)(intptr_t)lv_event_get_user_data(e);
+  static const int dv[4] = {-10, -1, 1, 10};
+  static const int dw[6] = {-100, -10, -1, 1, 10, 100};
+  if (k < 4) g_csV = LV_CLAMP(CG2_V_MIN_DV, g_csV + dv[k], CG2_V_MAX_DV);
+  else g_csW = LV_CLAMP(0, g_csW + dw[k - 4], CG2_W_MAX);
+  g_csMsg = "";
+  showCgSet();
+}
+static void onCsSend(lv_event_t *) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (!liveUnit(cur) || L.cgSetDV <= 0) { bluetti_sound_error(); g_csMsg = "not connected"; showCgSet(); return; }
+  if (g_csSentAt && esp_timer_get_time() - g_csSentAt < 10000000) { bluetti_sound_error(); g_csMsg = "wait 10 s"; showCgSet(); return; }
+  bool chV = g_csV != L.cgSetDV, chW = g_csW != L.cgSetW;
+  if (!chV && !chW) { g_csMsg = "nothing changed"; showCgSet(); return; }
+  if (chV) {
+    bluetti_ble_charger_setting(cur, 0, g_csV);
+    g_csSentAt = esp_timer_get_time();
+    g_csPendW = chW ? g_csW : -1;  // power follows after 10 s
+  } else {
+    bluetti_ble_charger_setting(cur, 1, g_csW);
+    g_csSentAt = esp_timer_get_time();
+  }
+  g_csMsg = "sent - reading back";
+  bluetti_sound_dc();
+  showCgSet();
+}
+static void onCsOpen(lv_event_t *) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (!liveUnit(cur) || L.cgSetDV <= 0) { bluetti_sound_error(); return; }
+  g_csV = LV_CLAMP(CG2_V_MIN_DV, L.cgSetDV, CG2_V_MAX_DV);
+  g_csW = LV_CLAMP(0, L.cgSetW, CG2_W_MAX);
+  g_csMsg = "";
+  showCgSet();
+}
+static void showCgSet() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, false);
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  g_csShownSig = csSig();
+  const int mx = 228;
+  char t[112];
+  snprintf(t, sizeof(t), "Unit %d  Charger 2  settings", cur + 1);
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 66);
+  for (int row = 0; row < 2; row++) {
+    int y = 140 + row * 200;
+    lv_obj_t *p = panel(scr, mx, y, 1049, 184, C_TILE, C_CYAN);
+    lbl(p, row ? "CHARGING POWER (max W)" : "CHARGING VOLTAGE", C_CYAN, &lv_font_montserrat_28, 16, 8);
+    if (row == 0) snprintf(t, sizeof(t), "now %.1f V  (%.1f - %.1f V)", L.cgSetDV / 10.0f, CG2_V_MIN_DV / 10.0f, CG2_V_MAX_DV / 10.0f);
+    else snprintf(t, sizeof(t), "now %d W  (0 - %d W)", L.cgSetW, CG2_W_MAX);
+    lv_obj_t *nw = lbl(p, t, C_DIM, CG_SMALL, 0, 14);
+    lv_obj_align(nw, LV_ALIGN_TOP_RIGHT, -16, 14);
+    if (row == 0) snprintf(t, sizeof(t), "%.1f V", g_csV / 10.0f);
+    else snprintf(t, sizeof(t), "%d W", g_csW);
+    lv_obj_t *v = lbl(p, t, C_LIGHT, &lv_font_montserrat_48, 0, 0);
+    lv_obj_align(v, LV_ALIGN_TOP_MID, 0, 80);
+    static const char *sv[4] = {"-1", "-0.1", "+0.1", "+1"};
+    static const char *sw[6] = {"-100", "-10", "-1", "+1", "+10", "+100"};
+    int n = row ? 6 : 4, half = n / 2;
+    for (int i = 0; i < n; i++) {
+      int bx = i < half ? 16 + i * 128 : 1049 - 16 - (n - i) * 128;
+      lv_obj_t *b = panel(p, bx, 64, 116, 96, 0x0C141B, C_GRAY);
+      lv_obj_t *bl = lbl(b, row ? sw[i] : sv[i], C_LIGHT, &lv_font_montserrat_28, 0, 0);
+      lv_obj_center(bl);
+      clk(b, onCsStep, LV_EVENT_CLICKED, (void *)(intptr_t)(row ? 4 + i : i));
+    }
+  }
+  int left = g_csSentAt ? (int)((g_csSentAt + 10000000 - esp_timer_get_time() + 999999) / 1000000) : 0;
+  if (left < 0) left = 0;
+  lv_obj_t *bk = panel(scr, mx, 556, 300, 120, 0x0C141B, C_SKY);
+  lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(bk, onBack, LV_EVENT_CLICKED, nullptr);
+  bool wait = left > 0;
+  lv_obj_t *sd = panel(scr, mx + 320, 556, 729, 120, wait ? 0x0C141B : 0x06261B, wait ? C_GRAY : C_GREEN);
+  lv_obj_set_style_border_width(sd, 2, 0);
+  if (wait) snprintf(t, sizeof(t), "WAIT %d s", left);
+  else snprintf(t, sizeof(t), "SEND");
+  lv_obj_t *sl = lbl(sd, t, wait ? C_GRAYTX : C_GREEN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(sl);
+  clkq(sd, onCsSend, LV_EVENT_CLICKED, nullptr);
+  if (g_csPendW >= 0) snprintf(t, sizeof(t), "voltage sent; power %d W follows after 10 s", g_csPendW);
+  else snprintf(t, sizeof(t), "%s", *g_csMsg ? g_csMsg : "only the changed item is sent; 10 s between changes (BLUETTI app rule)");
+  lbl(scr, t, C_AMBER, CG_SMALL, mx, 524);
+  g_screenTick = csTick;
 }
 
 // ---- BLUETTI Charger 1 ----

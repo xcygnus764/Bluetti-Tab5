@@ -6,6 +6,7 @@
 // link: exchange MTU, discover FF00/FF01(notify)/FF02(write), subscribe, run
 // the bluetti_crypto V2 handshake, then a poll task reads Modbus registers
 // (encrypted) and fills that slot's live snapshot.
+#include "bluetti_bb.h"
 #include "bluetti_ble.h"
 #include "bluetti_sdpath.h"
 #include "build_flags.h"
@@ -457,7 +458,8 @@ void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val) {
 }
 // Charger 2 keeps both switches in register 15600 as one word, so the command
 // is queued as a marker and turned into a read-modify-write in cmd_run.
-static const uint16_t CMD_CG_POWER = 0xFFF0, CMD_CG_SILENT = 0xFFF1, CMD_CG_SETV = 0xFFF2, CMD_CG_SETW = 0xFFF3;
+static const uint16_t CMD_CG_POWER = 0xFFF0, CMD_CG_SILENT = 0xFFF1, CMD_CG_SETV = 0xFFF2, CMD_CG_SETW = 0xFFF3,
+                      CMD_CG_REV = 0xFFF4, CMD_CG_RMODE = 0xFFF5, CMD_CG_TOPW = 0xFFF6;
 // Charger 2 charge settings, the same ranges the BLUETTI app allows:
 // R15603 charging voltage in 0.1 V, R15620 charging power in W.
 static int64_t s_cgSetAt[BLUETTI_MAX_UNITS];  // the app asks for 10 s between setting changes
@@ -465,8 +467,13 @@ void bluetti_ble_charger_setting(int idx, int which, int val) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q || L[idx].charger != 2) return;
   if (which == 0 && (val < CG2_V_MIN_DV || val > CG2_V_MAX_DV)) return;
   if (which == 1 && (val < CG2_W_MIN || val > CG2_W_MAX)) return;
+  if (which == 2 && val != 0 && val != 1) return;
+  if (which == 3 && val != 1 && val != 2 && val != 4) return;
+  if (which == 4 && (val < CG2_TOP_MIN || val > CG2_TOP_MAX)) return;
   Cmd c;
-  c.reg = which ? CMD_CG_SETW : CMD_CG_SETV;
+  static const uint16_t cmds[5] = {CMD_CG_SETV, CMD_CG_SETW, CMD_CG_REV, CMD_CG_RMODE, CMD_CG_TOPW};
+  if (which < 0 || which > 4) return;
+  c.reg = cmds[which];
   c.val = (uint16_t)val;
   xQueueSend(L[idx].cmd_q, &c, 0);
   wake_polls();
@@ -1234,19 +1241,23 @@ static bool transact(Link &lk, const Bytes &req, Bytes &frame) {
     xSemaphoreGive(lk.crypto_lock);
     tx = req;
   }
-  if (write_chr(lk, tx.data(), tx.size()) != 0) return false;
+  const uint16_t bbreg = req.size() >= 4 ? (uint16_t)((req[2] << 8) | req[3]) : 0;
+  const uint16_t bbu = (uint16_t)((&lk - L) + 1) * 10;  // code = unit*10 + step
+  bb_mark(BB_BLE0 + sd, bbu + 1, bbreg);
+  if (write_chr(lk, tx.data(), tx.size()) != 0) { bb_mark(BB_BLE0 + sd, bbu + 4, bbreg); return false; }
+  bb_mark(BB_BLE0 + sd, bbu + 2, bbreg);
 
   TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(s_resp_ms);
   for (;;) {
     if (xQueueReceive(lk.resp_q, &f, pdMS_TO_TICKS(20)) != pdTRUE) {
       TickType_t now = xTaskGetTickCount();
-      if (now >= deadline) return false;
+      if (now >= deadline) { bb_mark(BB_BLE0 + sd, bbu + 4, bbreg); return false; }
       cmd_service(sd, &lk);
       deadline += xTaskGetTickCount() - now;  // that time was not this unit's
       continue;
     }
     frame.assign(f.data, f.data + f.len);
-    if (frame.size() >= 5 && frame[0] == req[0] && (frame[1] & 0x7f) == req[1]) return true;
+    if (frame.size() >= 5 && frame[0] == req[0] && (frame[1] & 0x7f) == req[1]) { bb_mark(BB_BLE0 + sd, bbu + 3, bbreg); return true; }
   }
 }
 static bool read_regs(Link &lk, uint16_t addr, uint16_t count, Bytes &payload) {
@@ -1285,10 +1296,41 @@ static void cmd_run(Link &lk) {
     uint16_t reg = c.reg;
     uint16_t val = c.val;
     if (lk.charger) {
-      if (c.reg == CMD_CG_SETV || c.reg == CMD_CG_SETW) {
+      if (c.reg == CMD_CG_REV || c.reg == CMD_CG_RMODE) {
+        // R15626: high byte the mode (1 trickle, 2 pulse, 4 top-up), bits 1-0 the
+        // switch (1 on, 2 off). Read-modify-write; other bits kept as they are.
         int ui = &lk - L;
-        uint16_t r = c.reg == CMD_CG_SETV ? 15603 : 15620;
-        bool okV = c.reg == CMD_CG_SETV ? (c.val >= CG2_V_MIN_DV && c.val <= CG2_V_MAX_DV) : (c.val >= CG2_W_MIN && c.val <= CG2_W_MAX);
+        if (lk.charger != 2) continue;
+        if (s_cgSetAt[ui] && esp_timer_get_time() - s_cgSetAt[ui] < 10000000) {
+          conn_log("Charger 2: reverse change less than 10 s after the last one - not sent");
+          continue;
+        }
+        Bytes w;
+        if (!read_regs(lk, 15626, 1, w)) { conn_log("Charger 2: R15626 unreadable - not sent"); continue; }
+        uint16_t old = bluetti::u16(w, 15626, 15626);
+        int mode = old >> 8, sw = old & 3;
+        if (!((mode == 1 || mode == 2 || mode == 4) && (sw == 1 || sw == 2))) {
+          conn_log("Charger 2: R15626 reads 0x%04X (unknown) - not sent", old);
+          continue;
+        }
+        if (c.reg == CMD_CG_REV) sw = c.val ? 1 : 2;
+        else if (c.val == 1 || c.val == 2 || c.val == 4) mode = c.val;
+        else continue;
+        uint16_t nw = (uint16_t)((mode << 8) | (old & 0x00FC) | sw);
+        write_reg(lk, 15626, nw);
+        s_cgSetAt[ui] = esp_timer_get_time();
+        Bytes b;
+        uint16_t now = read_regs(lk, 15626, 1, b) ? bluetti::u16(b, 15626, 15626) : 0xFFFF;
+        conn_log("Charger 2: R15626 0x%04X -> 0x%04X, reads back 0x%04X", old, nw, now);
+        s_recheck[ui] = true;
+        continue;
+      }
+      if (c.reg == CMD_CG_SETV || c.reg == CMD_CG_SETW || c.reg == CMD_CG_TOPW) {
+        int ui = &lk - L;
+        uint16_t r = c.reg == CMD_CG_SETV ? 15603 : c.reg == CMD_CG_SETW ? 15620 : 15631;
+        bool okV = c.reg == CMD_CG_SETV ? (c.val >= CG2_V_MIN_DV && c.val <= CG2_V_MAX_DV)
+                 : c.reg == CMD_CG_SETW ? (c.val >= CG2_W_MIN && c.val <= CG2_W_MAX)
+                                        : (c.val >= CG2_TOP_MIN && c.val <= CG2_TOP_MAX);
         if (lk.charger != 2 || !okV) { conn_log("Charger 2: setting %u out of range - not sent", c.val); continue; }
         if (s_cgSetAt[ui] && esp_timer_get_time() - s_cgSetAt[ui] < 10000000) {
           conn_log("Charger 2: setting sent less than 10 s after the last one - not sent");

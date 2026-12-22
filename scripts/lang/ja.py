@@ -435,3 +435,13 @@ JA.update({"BATTERY %d%%": "BLUETTI電池 %d%%", "NO BATTERY": "電池なし", "
 JA.update({"now %d W  (%d - %d W)": "今 %d W（%d〜%d W）"})
 
 JA.update({"set - read back OK": "設定しました（読み返しOK）"})
+
+JA.update({
+"Unit %d  Charger 2  reverse charging": "%d号機  Charger 2  逆充電",
+"station -> car battery. Stops by itself when the car battery reaches 12.6 V.": "号機 → 車のバッテリー。車のバッテリーが 12.6V になると自動で止まります。",
+"MODE": "モード", "TRICKLE": "トリクル", "PULSE": "パルス", "TOP-UP": "充電補填",
+"TOP-UP POWER": "充電補填の電力",
+"ON / OFF and MODE are sent at the tap; 10 s between changes": "オン/オフとモードはタップですぐ送ります。次の変更まで10秒あけます",
+"SEND TOP-UP POWER": "電力を送る", "tap to change": "タップで変更",
+"ON": "オン", "OFF": "オフ",
+})

@@ -106,11 +106,14 @@ void bluetti_ble_set_led_mode(int idx, int mode);
 void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val);
 // Charger 2: which 0 = system power, 1 = silent charging (both live in register 15600).
 void bluetti_ble_charger_set(int idx, int which, bool on);
-// Charger 2 charge settings: which 0 = charging voltage (0.1 V), 1 = charging power (W)
+// Charger 2 settings: which 0 = charging voltage (0.1 V), 1 = charging power (W),
+// 2 = reverse charging on/off, 3 = reverse mode (1 trickle, 2 pulse, 4 top-up), 4 = top-up power (W)
 #define CG2_V_MIN_DV 120
 #define CG2_V_MAX_DV 560  // the BLUETTI app allows 12.0 - 56.0 V
 #define CG2_W_MIN 1
 #define CG2_W_MAX 1200  // the app allows 1 - 1200 W
+#define CG2_TOP_MIN 100  // reverse charging, top-up power: the app allows 100 - 800 W
+#define CG2_TOP_MAX 800
 void bluetti_ble_charger_setting(int idx, int which, int val);
 // Charger 1 readings the sources disagree on: bit0 15513 is the station power (A) or a voltage (B),
 // bit1 32-bit values low word first (A) or high word first (B), bit2 car on DC1 / station on DC3 (A)

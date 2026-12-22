@@ -1524,6 +1524,7 @@ static void onCgSwitch(lv_event_t *e) {
   showDashboard();
 }
 static void onCsOpen(lv_event_t *);
+static void onCrOpen(lv_event_t *);
 static void cgBox(lv_obj_t *scr, int x, int y, int w, int h, uint32_t col, const char *title, const char *big,
                   const char *sub) {
   lv_obj_t *b = panel(scr, x, y, w, h, C_TILE, col);
@@ -1612,8 +1613,9 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   else snprintf(sub, sizeof(sub), "%s", mode);
   lv_obj_t *rm = lbl(rb, sub, C_AMBER, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(rm, LV_ALIGN_TOP_MID, 0, 96);
-  lv_obj_t *rh = lbl(rb, "view only (BLUETTI app)", C_GRAYTX, CG_SMALL, 0, 0);
+  lv_obj_t *rh = lbl(rb, "tap to change", C_GRAYTX, CG_SMALL, 0, 0);
   lv_obj_align(rh, LV_ALIGN_TOP_MID, 0, 146);
+  clk(rb, onCrOpen, LV_EVENT_CLICKED, nullptr);
 }
 
 
@@ -1741,6 +1743,142 @@ static void showCgSet() {
   else snprintf(t, sizeof(t), "%s", *g_csMsg ? g_csMsg : "only the changed item is sent; 10 s between changes (BLUETTI app rule)");
   lbl(scr, t, C_AMBER, CG_SMALL, mx, 524);
   g_screenTick = csTick;
+}
+
+
+// ---- Charger 2: reverse charging (station -> car battery) ----
+// On/off and the mode go at the tap, like the app; top-up power needs SEND.
+// Shares the 10 s gap with the charge settings.
+static int g_crTop = -1;
+static int g_crShownSig = 0;
+static void showCgRev();
+static int crSig() {
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  return L.cgRev * 7 + L.cgRevMode * 13 + L.cgTopUpW * 17 + (int)L.connected * 3 + csLeft() * 31 + (int)(intptr_t)g_csMsg;
+}
+static void crTick() {
+  if (crSig() != g_crShownSig && !uiBusy()) showCgRev();
+}
+static bool crCanSend(const bluetti_live_t &L) {
+  if (!liveUnit(cur) || L.cgRev < 0) { bluetti_sound_error(); g_csMsg = "not connected"; return false; }
+  if (csLeft() > 0) { bluetti_sound_error(); g_csMsg = "wait 10 s"; return false; }
+  return true;
+}
+static void onCrSwitch(lv_event_t *e) {
+  int on = (int)(intptr_t)lv_event_get_user_data(e);
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (crCanSend(L) && L.cgRev != on) {
+    bluetti_ble_charger_setting(cur, 2, on);
+    g_csSentAt = esp_timer_get_time();
+    g_csMsg = "sent - reading back";
+    bluetti_sound_dc();
+  }
+  showCgRev();
+}
+static void onCrMode(lv_event_t *e) {
+  int m = (int)(intptr_t)lv_event_get_user_data(e);
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (crCanSend(L) && L.cgRevMode != m) {
+    bluetti_ble_charger_setting(cur, 3, m);
+    g_csSentAt = esp_timer_get_time();
+    g_csMsg = "sent - reading back";
+    bluetti_sound_dc();
+  }
+  showCgRev();
+}
+static void onCrStep(lv_event_t *e) {
+  static const int d[4] = {-100, -10, 10, 100};
+  g_crTop = LV_CLAMP(CG2_TOP_MIN, g_crTop + d[(int)(intptr_t)lv_event_get_user_data(e)], CG2_TOP_MAX);
+  g_csMsg = "";
+  showCgRev();
+}
+static void onCrSend(lv_event_t *) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (crCanSend(L)) {
+    if (g_crTop == L.cgTopUpW) g_csMsg = "nothing changed";
+    else {
+      bluetti_ble_charger_setting(cur, 4, g_crTop);
+      g_csSentAt = esp_timer_get_time();
+      g_csMsg = "sent - reading back";
+      bluetti_sound_dc();
+    }
+  }
+  showCgRev();
+}
+static void onCrOpen(lv_event_t *) {
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (!liveUnit(cur) || L.cgRev < 0) { bluetti_sound_error(); return; }
+  g_crTop = LV_CLAMP(CG2_TOP_MIN, L.cgTopUpW, CG2_TOP_MAX);
+  g_csMsg = "";
+  showCgRev();
+}
+static void showCgRev() {
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, false);
+  bluetti_live_t L;
+  bluetti_ble_get_live(cur, &L);
+  if (!strcmp(g_csMsg, "sent - reading back") && csLeft() == 0) g_csMsg = "";
+  g_crShownSig = crSig();
+  const int mx = 228;
+  char t[112];
+  snprintf(t, sizeof(t), "Unit %d  Charger 2  reverse charging", cur + 1);
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 66);
+  lbl(scr, "station -> car battery. Stops by itself when the car battery reaches 12.6 V.", C_DIM, CG_SMALL, mx, 124);
+  auto btn = [&](int x, int y, int w, int h, const char *txt, bool sel, lv_event_cb_t cb, int arg) {
+    lv_obj_t *b = panel(scr, x, y, w, h, sel ? 0x06261B : 0x0C141B, sel ? C_GREEN : C_GRAY);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_t *l = lbl(b, txt, sel ? C_GREEN : C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(l);
+    clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)arg);
+  };
+  // on / off
+  btn(mx, 162, 516, 96, "ON", L.cgRev == 1, onCrSwitch, 1);
+  btn(mx + 533, 162, 516, 96, "OFF", L.cgRev == 0, onCrSwitch, 0);
+  // mode
+  lbl(scr, "MODE", C_CYAN, &lv_font_montserrat_28, mx, 272);
+  btn(mx, 310, 338, 96, "TRICKLE", L.cgRevMode == 1, onCrMode, 1);
+  btn(mx + 355, 310, 338, 96, "PULSE", L.cgRevMode == 2, onCrMode, 2);
+  btn(mx + 710, 310, 339, 96, "TOP-UP", L.cgRevMode == 4, onCrMode, 4);
+  // top-up power
+  lv_obj_t *p = panel(scr, mx, 420, 1049, 110, C_TILE, C_CYAN);
+  lbl(p, "TOP-UP POWER", C_CYAN, CG_SMALL, 16, 6);
+  snprintf(t, sizeof(t), "now %d W  (%d - %d W)", L.cgTopUpW, CG2_TOP_MIN, CG2_TOP_MAX);
+  lv_obj_t *nw = lbl(p, t, C_DIM, CG_SMALL, 0, 6);
+  lv_obj_align(nw, LV_ALIGN_TOP_RIGHT, -16, 6);
+  snprintf(t, sizeof(t), "%d W", g_crTop);
+  lv_obj_t *v = lbl(p, t, C_LIGHT, &lv_font_montserrat_48, 0, 0);
+  lv_obj_align(v, LV_ALIGN_TOP_MID, 0, 44);
+  static const char *st[4] = {"-100", "-10", "+10", "+100"};
+  for (int i = 0; i < 4; i++) {
+    int bx = i < 2 ? 16 + i * 128 : 1049 - 16 - (4 - i) * 128;
+    lv_obj_t *b = panel(p, bx, 36, 116, 64, 0x0C141B, C_GRAY);
+    lv_obj_t *bl = lbl(b, st[i], C_LIGHT, &lv_font_montserrat_28, 0, 0);
+    lv_obj_center(bl);
+    clk(b, onCrStep, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+  }
+  int left = csLeft();
+  snprintf(t, sizeof(t), "%s", *g_csMsg ? g_csMsg : "ON / OFF and MODE are sent at the tap; 10 s between changes");
+  lbl(scr, t, C_AMBER, CG_SMALL, mx, 538);
+  lv_obj_t *bk = panel(scr, mx, 572, 300, 104, 0x0C141B, C_SKY);
+  lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(bl);
+  clk(bk, onBack, LV_EVENT_CLICKED, nullptr);
+  bool wait = left > 0;
+  lv_obj_t *sd = panel(scr, mx + 320, 572, 729, 104, wait ? 0x0C141B : 0x06261B, wait ? C_GRAY : C_GREEN);
+  lv_obj_set_style_border_width(sd, 2, 0);
+  if (wait) snprintf(t, sizeof(t), "WAIT %d s", left);
+  else snprintf(t, sizeof(t), "SEND TOP-UP POWER");
+  lv_obj_t *sl = lbl(sd, t, wait ? C_GRAYTX : C_GREEN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_center(sl);
+  clkq(sd, onCrSend, LV_EVENT_CLICKED, nullptr);
+  g_screenTick = crTick;
 }
 
 // ---- BLUETTI Charger 1 ----
@@ -2713,6 +2851,22 @@ static volatile uint32_t s_alsFrames = 0;
 // so it can't loop, and SETUP says why.
 #define ALS_INFLIGHT 0x414C5331u
 static __NOINIT_ATTR uint32_t s_alsInflight;
+#include "bluetti_bb.h"
+__NOINIT_ATTR bb_t g_bb;
+static const char *bbName(int slot, int code) {
+  static const char *m[] = {"?", "ui draw", "sd log", "backup", "events", "wifi", "pc app", "loop", "idle"};
+  static const char *b[] = {"?", "send", "wait reply", "reply ok", "no reply", "connect", "between polls"};
+  static const char *c[] = {"?", "starting", "frame", "stopping", "idle"};
+  static const char *n[] = {"?", "http", "ota", "c6 update", "pc app dl", "done"};
+  static const char *d[] = {"?", "write", "done"};
+  switch (slot) {
+    case BB_MAIN: return code < 9 ? m[code] : "?";
+    case BB_BLE0: case BB_BLE1: return code % 10 < 7 ? b[code % 10] : "?";
+    case BB_CAM: return code < 5 ? c[code] : "?";
+    case BB_NET: return code < 6 ? n[code] : "?";
+    default: return code < 3 ? d[code] : "?";
+  }
+}
 static bool g_alsCrashed = false;
 static volatile bool s_camStoppedHold = false;  // stopped for an update: off until the restart
 extern "C" bool bluetti_camera_stopped(void) { return s_camStoppedHold; }
@@ -2761,10 +2915,12 @@ static void alsTask(void *) {
   int64_t failAt = 0, resumeAt = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
+    if (!running) bb_mark(BB_CAM, 4);
     auto &tab5 = espp::M5StackTab5::get();
     // Started once; stopped only for an update that ends in a restart.
     if (s_camHolds > 0) {
       if (running) {
+        bb_mark(BB_CAM, 3);
         tab5.stop_camera();
         running = false;
         s_camStoppedHold = true;
@@ -2787,8 +2943,10 @@ static void alsTask(void *) {
     espp::M5StackTab5::CameraControls cc;
     cc.scale = espp::M5StackTab5::CameraScale::QUARTER;  // 320x180 is plenty for an average
     tab5.set_camera_controls(cc);
+    bb_mark(BB_CAM, 1);
     running = tab5.initialize_camera(
         [](const uint8_t *d, int w, int h, size_t) {
+          bb_mark(BB_CAM, 2);
           if (s_alsFrames++ < 3) return;  // the first frames are still settling
           const uint16_t *px = (const uint16_t *)d;
           uint32_t sum = 0, k = 0;
@@ -7131,6 +7289,24 @@ static void uiMain(void *) {
       ui_event(-1, "light sensor off (froze with camera)", "");
     }
     s_alsInflight = 0;
+    if (abnormal && g_bb.magic == 0xB1ACB0C5) {
+      static const char *sn[BB_SLOTS] = {"main", "ble0", "ble1", "cam", "net", "sd"};
+      char line[200];
+      int n = snprintf(line, sizeof(line), "blackbox:");
+      for (int i = 0; i < BB_SLOTS && n < (int)sizeof(line) - 40; i++) {
+        if (!g_bb.s[i].ms) continue;
+        uint32_t age = g_bb.now - g_bb.s[i].ms;
+        if ((i == BB_BLE0 || i == BB_BLE1) && g_bb.s[i].code >= 10)
+          n += snprintf(line + n, sizeof(line) - n, " %s=No.%d %s", sn[i], g_bb.s[i].code / 10, bbName(i, g_bb.s[i].code));
+        else
+          n += snprintf(line + n, sizeof(line) - n, " %s=%s", sn[i], bbName(i, g_bb.s[i].code));
+        if (g_bb.s[i].arg) n += snprintf(line + n, sizeof(line) - n, "(%u)", g_bb.s[i].arg);
+        n += snprintf(line + n, sizeof(line) - n, " %lu.%lus", (unsigned long)(age / 1000), (unsigned long)(age % 1000 / 100));
+      }
+      ui_event(-1, line, "");
+    }
+    memset(&g_bb, 0, sizeof(g_bb));
+    g_bb.magic = 0xB1ACB0C5;
   }
   // light sensor task. Internal-RAM stack: the camera start (LDO, interrupts,
   // I2C) must not run on a PSRAM stack.
@@ -7174,7 +7350,9 @@ static void uiMain(void *) {
   uint32_t beat = 0;
   bootWdDone();
   while (true) {
+    bb_mark(BB_MAIN, 1);
     lv_timer_handler();
+    bb_mark(BB_MAIN, 7);
     static bool perfDone = false;
     if (!perfDone && g_screen == 0 && !uiBusy() && esp_timer_get_time() > 30000000) {
       perfDone = true;
@@ -7204,12 +7382,18 @@ static void uiMain(void *) {
         g_slept = false;
       }
     }
+    bb_mark(BB_MAIN, 2);
     sdLogTick();  // CSV logging to SD, once a minute
+    bb_mark(BB_MAIN, 3);
     bluetti_backup_tick();  // mirror settings to SD every few minutes
+    bb_mark(BB_MAIN, 4);
     eventsFlush();  // operation history -> EVENTS.TXT
     autoDimTick();  // apply time-based night dimming
+    bb_mark(BB_MAIN, 5);
     bluetti_wifi_tick();  // master / slave: move back to the preferred network when it's in range
+    bb_mark(BB_MAIN, 6);
     bluetti_pcapp_tick(g_sdOk);  // the Windows app on the card, kept up to date
+    bb_mark(BB_MAIN, 7);
 
     // apply a clock set from the phone browser (/api/time), in the UI thread
     if (g_pendingEpoch > 1700000000L) {
@@ -7311,6 +7495,7 @@ static void uiMain(void *) {
     }
     int other = (int)((esp_timer_get_time() - loopAt) / 1000);
     if (other > g_perf.otherMax && beat > 500) g_perf.otherMax = other;
+    bb_mark(BB_MAIN, 8);
     vTaskDelay(pdMS_TO_TICKS(10));
     if (++beat % 1000 == 0) ESP_LOGI(TAG, "alive %lu", (unsigned long)(beat / 1000));
   }

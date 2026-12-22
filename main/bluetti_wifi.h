@@ -41,9 +41,6 @@ int bluetti_wifi_slot(void);               // slot in use / being tried
 int bluetti_wifi_mode(void);               // 0 master only, 1 slave only, 2 master first, 3 slave first
 void bluetti_wifi_set_mode(int m);
 void bluetti_wifi_tick(void);              // call about once a second (UI loop)
-// Power test (DIAGNOSTICS): radio's Wi-Fi off until resumed or the next start
-void bluetti_wifi_pause(bool off);
-bool bluetti_wifi_paused(void);
 
 #ifdef __cplusplus
 }

@@ -310,25 +310,6 @@ void bluetti_wifi_tick(void) {
   if (esp_wifi_scan_start(&sc, false) != ESP_OK) { s_scanning = false; s_prefScan = false; }
 }
 
-static bool s_paused = false;
-bool bluetti_wifi_paused(void) { return s_paused; }
-void bluetti_wifi_pause(bool off) {
-  if (!s_avail || off == s_paused) return;
-  s_paused = off;
-  if (off) {
-    s_state = BW_IDLE;  // no reconnects while it is off
-    if (s_reco_timer) esp_timer_stop(s_reco_timer);
-    esp_wifi_disconnect();
-    esp_wifi_stop();
-    snprintf(s_ip, sizeof(s_ip), "0.0.0.0");
-    wev("wifi: off for a power test");
-  } else {
-    esp_wifi_start();
-    wev("wifi: on again after a power test");
-    connect_slot(s_cur);
-  }
-}
-
 int bluetti_wifi_mode(void) { return s_mode; }
 void bluetti_wifi_set_mode(int m) {
   if (m < 0 || m > 3) return;

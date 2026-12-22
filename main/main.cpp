@@ -6862,46 +6862,6 @@ static void showLogQr() {
 // it keeps its scroll position, so SEND LOGS NOW stays in view with its result.
 static lv_obj_t *g_diagList = nullptr;
 static int g_diagScroll = 0;
-// ---- power test (DIAGNOSTICS): switch parts off one by one and read the current ----
-static bool g_pwrLog = false;   // battery current to EVENTS every minute
-static bool g_usbA = true;      // the USB-A jack's 5 V
-static bool g_ext5v = true;     // EXT 5V (IO expander 0x43 P2): the 5 V out to the expansion connectors
-static bool camSaved() {        // camera (light sensor) on at start-up? (saved)
-  nvs_handle_t h;
-  uint8_t v = 1;
-  if (nvs_open("power", NVS_READONLY, &h) == ESP_OK) {
-    nvs_get_u8(h, "cam", &v);
-    nvs_close(h);
-  }
-  return v != 0;
-}
-static void camSave(bool on) {
-  nvs_handle_t h;
-  if (nvs_open("power", NVS_READWRITE, &h) == ESP_OK) {
-    nvs_set_u8(h, "cam", on ? 1 : 0);
-    nvs_commit(h);
-    nvs_close(h);
-  }
-}
-static void pwrLogTick() {
-  static int64_t at = 0;
-  if (!g_pwrLog) return;
-  int64_t now = esp_timer_get_time();
-  if (now - at < 60000000LL) return;
-  at = now;
-  auto bs = espp::M5StackTab5::get().read_battery_status();
-  if (!bs.is_present) {
-    ui_event(-1, "power: no battery in the Tab5 (the current is read on the battery)", "");
-    return;
-  }
-  float ma = bs.current_ma < 0 ? -bs.current_ma : bs.current_ma;
-  char m[200];
-  snprintf(m, sizeof(m), "power: battery %.2f V %s%d mA (%.2f W) | screen %s | CPU %s | BT scan %s | Wi-Fi %s | camera %s | USB-A %s | EXT 5V %s",
-           bs.voltage_v, bs.is_charging ? "+" : "-", (int)(ma + 0.5f), bs.voltage_v * ma / 1000.0f, g_slept ? "off" : "on",
-           bluetti_power_mode(), bluetti_ble_scan_light() ? "light" : "full", bluetti_wifi_paused() ? "off" : "on",
-           g_alsEnable ? "on" : "off", g_usbA ? "on" : "off", g_ext5v ? "on" : "off");
-  ui_event(-1, m, "");
-}
 static void showDiag() {
   const bool again = g_screen == 2 && g_pendingShow == showDiag && g_diagList;
   g_diagScroll = again ? (int)lv_obj_get_scroll_y(g_diagList) : 0;
@@ -6974,43 +6934,6 @@ static void showDiag() {
     setRow(list, y, "AUTO SEND AFTER A CRASH", bluetti_logsend_auto() ? "on  -  tap to turn off" : "off  -  tap to turn on",
            C_LIGHT, false, [](lv_event_t *) { bluetti_logsend_set_auto(!bluetti_logsend_auto()); showDiag(); });
   }
-  setSection(list, y, "POWER TEST  (switch parts off, read the current)");
-  setRow(list, y, "LOG CURRENT EVERY MINUTE", g_pwrLog ? "on  -  to EVENTS, also with the screen off  -  tap: off" : "off  -  tap: on",
-         g_pwrLog ? C_GREEN : C_LIGHT, false, [](lv_event_t *) {
-           g_pwrLog = !g_pwrLog;
-           ui_event(-1, g_pwrLog ? "power: logging the current every minute" : "power: current log off", "");
-           showDiag();
-         });
-  {
-    bool cs = camSaved();
-    setRow(list, y, "CAMERA (LIGHT SENSOR)",
-           cs ? (g_alsEnable ? "on  -  tap: off from the next start" : "off now, on from the next start  -  tap: stay off")
-              : (g_alsEnable ? "on now, off from the next start  -  tap: keep on" : "off  -  tap: on from the next start"),
-           cs ? C_LIGHT : C_AMBER, false, [](lv_event_t *) {
-             camSave(!camSaved());
-             ui_event(-1, camSaved() ? "power test: camera on from the next start" : "power test: camera off from the next start", "");
-             showDiag();
-           });
-  }
-  setRow(list, y, "USB-A 5V", g_usbA ? "on  -  tap: off until the next start (a CoreS3 there goes off)" : "off  -  tap: on",
-         g_usbA ? C_LIGHT : C_AMBER, false, [](lv_event_t *) {
-           g_usbA = !g_usbA;
-           espp::M5StackTab5::get().set_usb_a_power(g_usbA);
-           ui_event(-1, g_usbA ? "power test: USB-A 5V on" : "power test: USB-A 5V off", "");
-           showDiag();
-         });
-  setRow(list, y, "EXT 5V (GROVE / HEADER)", g_ext5v ? "on  -  tap: off until the next start (a Grove light goes off)" : "off  -  tap: on",
-         g_ext5v ? C_LIGHT : C_AMBER, false, [](lv_event_t *) {
-           g_ext5v = !g_ext5v;
-           espp::M5StackTab5::get().set_io_expander_output(0x43, 2, g_ext5v);
-           ui_event(-1, g_ext5v ? "power test: EXT 5V on" : "power test: EXT 5V off", "");
-           showDiag();
-         });
-  setRow(list, y, "WI-FI", bluetti_wifi_paused() ? "off  -  tap: on" : "on  -  tap: off until the next start (Siri, web, update stop)",
-         bluetti_wifi_paused() ? C_AMBER : C_LIGHT, false, [](lv_event_t *) {
-           bluetti_wifi_pause(!bluetti_wifi_paused());
-           showDiag();
-         });
   setSection(list, y, "SEND TO A PHONE");
   setRow(list, y, "ALL LOGS AS A ZIP", "show a QR: the phone saves one ZIP, then send it by LINE", C_LIGHT, true,
          [](lv_event_t *) { showLogQr(); });
@@ -8381,10 +8304,6 @@ static void uiMain(void *) {
   // a firmware update asked for before this restart: start only what it needs
   const bool updBoot = bluetti_ota_boot_update();
   if (updBoot) ui_event(-1, "update: start-up for the update (camera, stations and children stay off)", "");
-  if (ALS_FEATURE && !camSaved()) {  // power test: the camera stays off
-    g_alsEnable = 0;
-    ui_event(-1, "power test: camera off (DIAGNOSTICS)", "");
-  }
   if (ALS_FEATURE && !updBoot && g_alsEnable) xTaskCreatePinnedToCore(alsTask, "als", 6144, nullptr, 2, nullptr, tskNO_AFFINITY);
   g_battPresent = tab5.read_battery_status().is_present;  // charger still off: a clean reading
   qc_apply();             // start charging if enabled and a battery is present
@@ -8468,7 +8387,6 @@ static void uiMain(void *) {
       }
     }
     bluetti_power_tick(lv_display_get_inactive_time(NULL), g_slept);
-    pwrLogTick();  // power test: the current every minute
     // listen hard for nearby devices only while a screen that lists them is open
     bluetti_ble_scan_full(g_lastShow == showDevice || g_lastShow == showDpcPair || g_lastShow == showChildNear);
     bb_mark(BB_MAIN, 2);

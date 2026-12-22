@@ -557,3 +557,20 @@ JA.update({"USB cable": "USB ケーブル"})
 JA.update({"POWER SAVE": "省電力",
            "on  -  full speed while in use  -  tap: off": "オン - 使っている間はフルパワー - タップでオフ",
            "off  -  always full speed  -  tap: on": "オフ - いつもフルパワー - タップでオン"})
+JA.update({
+ "POWER TEST  (switch parts off, read the current)": "電流の測定（部品を1つずつ止めて電流を見る）",
+ "LOG CURRENT EVERY MINUTE": "電流を1分ごとに記録",
+ "on  -  to EVENTS, also with the screen off  -  tap: off": "オン - EVENTS に記録（画面が消えていても） - タップでオフ",
+ "off  -  tap: on": "オフ - タップでオン",
+ "CAMERA (LIGHT SENSOR)": "カメラ（明るさセンサー）",
+ "on  -  tap: off from the next start": "オン - タップで次の起動からオフ",
+ "off now, on from the next start  -  tap: stay off": "今はオフ、次の起動からオン - タップでオフのまま",
+ "on now, off from the next start  -  tap: keep on": "今はオン、次の起動からオフ - タップでオンのまま",
+ "off  -  tap: on from the next start": "オフ - タップで次の起動からオン",
+ "USB-A 5V": "USB-A の 5V",
+ "on  -  tap: off until the next start (a CoreS3 there goes off)": "オン - タップで次の起動までオフ（つないだ CoreS3 も止まります）",
+ "WI-FI": "Wi-Fi",
+ "on  -  tap: off until the next start (Siri, web, update stop)": "オン - タップで次の起動までオフ（Siri・ブラウザ・更新も止まります）",
+})
+JA.update({"EXT 5V (GROVE / HEADER)": "外部 5V（Grove・拡張端子）",
+           "on  -  tap: off until the next start (a Grove light goes off)": "オン - タップで次の起動までオフ（Grove のライトも消えます）"})

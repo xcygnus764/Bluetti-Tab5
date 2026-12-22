@@ -8146,7 +8146,7 @@ static void uiMain(void *) {
   tab5.brightness((float)g_brightness);  // the light comes on with the opening screen already there
   applyAutoDim(true);     // apply dim/normal level for the current time
   ESP_LOGI(TAG, "dashboard built — running LVGL");
-  perfTest("quiet");
+  if (!updBoot) perfTest("quiet");  // it builds the dashboard twice: never over the update screen
 
   // Display, SD and settings work: keep this image. Done before the radio starts,
   // so a one-off C6 start failure after an update restarts the new version

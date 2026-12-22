@@ -3349,7 +3349,13 @@ static void alsApply() {
   // second, so a passing shadow or a lamp switched on never makes it jump.
   int lo = g_dimBright < BRI_MIN ? BRI_MIN : g_dimBright;
   int hi = g_brightness < lo ? lo : g_brightness;
-  int F = g_alsBriTh;
+  // The sensor never reads 0: covered or in a dark room it still gives about 12
+  // (its black level). That reading counts as darkness: the line starts there.
+  static int zero = 12;
+  if (L < zero) zero = L;
+  int Lr = L;  // the raw reading (the colour threshold and "now" use it)
+  int F = g_alsBriTh > 0 ? (g_alsBriTh - zero > 1 ? g_alsBriTh - zero : 1) : 0;
+  L = Lr - zero < 0 ? 0 : Lr - zero;
   int target = F <= 0 ? hi : L >= F ? hi : lo + (hi - lo) * L / F;
   g_alsDim = target <= lo + 2;
   if (g_alsBri < 0) g_alsBri = target;  // first reading: straight there

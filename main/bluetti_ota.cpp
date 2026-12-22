@@ -482,6 +482,7 @@ static void start_failed(void) {
   snprintf(s_error, sizeof(s_error), "low memory - restart the Tab5");
   s_state = OTA_ERROR;
   s_busy = false;
+  ui_event(-1, "update: could not start (low memory)", "");
 }
 
 void bluetti_ota_check(void) {
@@ -498,10 +499,14 @@ void bluetti_ota_check(void) {
 }
 
 static void apply_start(void) {
-  if (s_busy) return;
+  if (s_busy) {
+    ui_event(-1, "update: not started, a check is still running", "");
+    return;
+  }
   if (bluetti_wifi_state() != BW_CONNECTED) {
     snprintf(s_error, sizeof(s_error), "Wi-Fi not connected");
     s_state = OTA_ERROR;
+    ui_event(-1, "update: not started, Wi-Fi not connected", "");
     return;
   }
   s_busy = true;
@@ -562,16 +567,58 @@ void bluetti_ota_boot_update_go(void) {
   if (s_bootUpdate) xTaskCreate(boot_update_task, "ota_boot", 4096, nullptr, 3, nullptr);
 }
 
+// UPDATE pressed. Never silently does nothing: a background download still
+// coming is waited for, one that is ready is switched to (no Wi-Fi or TLS
+// needed), a check still running is waited for, and anything else restarts
+// and downloads with clean memory. Every step goes to EVENTS.
+static volatile bool s_going = false;
+static void go_task(void *) {
+  s_state = OTA_UPDATING;
+  s_progress = 0;
+  if (s_pre == 1) ui_event(-1, "update: waiting for the background download", "");
+  while (s_pre == 1) {
+    s_progress = s_prePct * 99 / 100;
+    vTaskDelay(pdMS_TO_TICKS(300));
+  }
+  if (s_pre == 2 && strcmp(s_preVer, s_latest) == 0) {
+    esp_err_t e = s_prePart ? esp_ota_set_boot_partition(s_prePart) : ESP_ERR_NOT_FOUND;
+    if (e == ESP_OK) {
+      target_save(s_prePart->label);
+      s_progress = 100;
+      s_state = OTA_DONE;
+      ui_event(-1, "update: switched to the background download, restarting", "");
+      vTaskDelay(pdMS_TO_TICKS(800));
+      bluetti_ble_prepare_reboot();
+      vTaskDelay(pdMS_TO_TICKS(1200));
+      esp_restart();
+    }
+    char m[112];
+    snprintf(m, sizeof(m), "update: background download not usable (%s) - downloading again", esp_err_to_name(e));
+    ui_event(-1, m, "");
+    s_pre = 0;
+  }
+  for (int i = 0; i < 300 && s_busy; i++) vTaskDelay(pdMS_TO_TICKS(100));  // a check or list still running
+  s_busy = true;
+  pend_and_restart(s_apply_leaf);
+  vTaskDelete(nullptr);
+}
 void bluetti_ota_apply(void) {  // install the latest published image
   latest_leaf(s_apply_leaf, sizeof(s_apply_leaf));
-  // downloaded in the background already: switch and restart (seconds)
-  if (s_bootUpdate || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) {
+  char m[128];
+  snprintf(m, sizeof(m), "update: UPDATE pressed for %s (background %s%s)", s_latest,
+           s_pre == 2 ? (strcmp(s_preVer, s_latest) == 0 ? "ready" : "older") : s_pre == 1 ? "downloading" : s_pre == 3 ? "failed" : "none",
+           s_busy ? ", check running" : "");
+  ui_event(-1, m, "");
+  if (s_bootUpdate) {  // the start-up for the update: download now
     apply_start();
     return;
   }
-  if (s_busy) return;
-  s_busy = true;
-  xTaskCreate([](void *) { pend_and_restart(s_apply_leaf); }, "ota_pend", 4096, nullptr, 4, nullptr);
+  if (s_going) return;
+  s_going = true;
+  if (xTaskCreate(go_task, "ota_go", 4096, nullptr, 4, nullptr) != pdPASS) {
+    s_going = false;
+    start_failed();
+  }
 }
 
 // Install a specific recent version (beta downgrade picker). The user picked it

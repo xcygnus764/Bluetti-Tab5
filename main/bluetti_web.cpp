@@ -202,6 +202,42 @@ static int webSlot(httpd_req_t *req) {
   return ui_active_unit();
 }
 
+// ---------- a CoreS3 child's unit (code = k * 100 + st) ----------
+static bool childUnit(int code, dpc_unit_t *out) {
+  dpc_unit_t u[DPC_UNITS];
+  int nu = bluetti_dpc_units(code / 100, u, DPC_UNITS);
+  for (int j = 0; j < nu; j++)
+    if (u[j].st == code % 100) {
+      *out = u[j];
+      return true;
+    }
+  return false;
+}
+static std::string childName(int code) {
+  dpc_unit_t u;
+  std::string n = "子機" + std::to_string(bluetti_dpc_num(code / 100)) + "-" + std::to_string(code % 100);
+  if (childUnit(code, &u)) n += std::string(" ") + u.model;
+  return n;
+}
+static std::string childSay(int code) {
+  dpc_unit_t u;
+  if (!childUnit(code, &u) || !u.connected) return childName(code) + " はつながっていません";
+  std::string t = childName(code) + "、残量 " + std::to_string(u.soc) + " パーセント。";
+  t += std::string("AC は") + (u.ac > 0 ? "オン" : "オフ");
+  if (u.ac > 0) t += "、出力 " + std::to_string(u.acOut) + " ワット";
+  t += std::string("。DC は") + (u.dc > 0 ? "オン" : "オフ");
+  if (u.dc > 0) t += "、出力 " + std::to_string(u.dcOut) + " ワット";
+  t += "。";
+  int in = u.acIn + u.dcIn;
+  if (in > 0) t += "入力 " + std::to_string(in) + " ワットで充電中です。";
+  return t;
+}
+static std::string childSwitch(int code, bool ac, bool on) {
+  if (!bluetti_dpc_switch(code / 100, code % 100, ac, on))
+    return childName(code) + " に送れません（つながっていないか、送信中です）";
+  return childName(code) + " の " + (ac ? "AC" : "DC") + " を" + (on ? "オン" : "オフ") + "にしました";
+}
+
 // ---------- voice (Siri "電源" shortcut) ----------
 static std::string voiceNormalize(std::string t) {
   static const char *rep[][2] = {
@@ -213,7 +249,8 @@ static std::string voiceNormalize(std::string t) {
       {"いちばん", "1番"}, {"にばん", "2番"}, {"さんばん", "3番"}, {"よんばん", "4番"}, {" ", ""}, {"　", ""},
       {"一号機", "1号機"}, {"二号機", "2号機"}, {"三号機", "3号機"}, {"四号機", "4号機"}, {"いちごうき", "1号機"},
       {"にごうき", "2号機"}, {"さんごうき", "3号機"}, {"よんごうき", "4号機"}, {"号器", "号機"},
-      {"転倒", "点灯"}, {"店頭", "点灯"}};
+      {"転倒", "点灯"}, {"店頭", "点灯"}, {"こき", "子機"}, {"子機一", "子機1"}, {"子機二", "子機2"},
+      {"子機三", "子機3"}, {"子機四", "子機4"}};
   for (auto &r : rep) replaceAll(t, r[0], r[1]);
   for (size_t i = 0; i < t.size(); i++)
     if (t[i] >= 'a' && t[i] <= 'z') t[i] = t[i] - 32;
@@ -244,7 +281,7 @@ static std::string voiceCommand(std::string text, bool confirmed) {
   std::string t = voiceNormalize(text);
   ESP_LOGI(TAG, "[voice] '%s'", t.c_str());
   const char *help =
-      "「1号機」から「13号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
+      "「1号機」から「13号機」、「子機1」「子機1の2号機」、「次の号機」、「残量」、「AC オン」「AC オフ」「DC オン」「DC オフ」、照明の「明るさ0〜10」のどれかを話してください";
   if (t.empty())
     return "言葉が届いていません。ショートカットの URL の最後に「音声入力されたテキスト」が付いているか確認してください";
 
@@ -261,12 +298,36 @@ static std::string voiceCommand(std::string text, bool confirmed) {
   if (ac || dc) {
     if (ac && dc) return help;
     if (on == off) return std::string(ac ? "AC" : "DC") + " オンか " + (ac ? "AC" : "DC") + " オフで話してください";
+    if (ui_active_remote() >= 0) return childSwitch(ui_active_remote(), ac, on);
     return setOutput(ui_active_unit(), ac, on ? 1 : 0, true);
   }
   if (hasWord(t, {"次", "つぎ"})) {
     int to = ui_next_unit();
     if (to < 0) return "機器が登録されていません";
-    return stationName(to) + " を表示しました";
+    return (to >= 1000 ? childName(to - 1000) : stationName(to)) + " を表示しました";
+  }
+  // "子機1" / "子機1の2号機": a unit on a CoreS3 child
+  if (size_t cp = t.find("子機"); cp != std::string::npos) {
+    int num = atoi(t.c_str() + cp + strlen("子機"));
+    int k = -1;
+    for (int c = 0; c < bluetti_dpc_count(); c++)
+      if (bluetti_dpc_num(c) == num) k = c;
+    if (k < 0) return "子機" + std::to_string(num > 0 ? num : 0) + "は登録されていません";
+    dpc_unit_t u[DPC_UNITS];
+    int nu = bluetti_dpc_units(k, u, DPC_UNITS);
+    if (nu == 0) return "子機" + std::to_string(num) + "の号機が見えません";
+    int st = u[0].st;
+    size_t gp = t.find("号", cp);
+    if (gp != std::string::npos) {  // "...の2号機": the digits just before 号
+      size_t b = gp;
+      while (b > cp && t[b - 1] >= '0' && t[b - 1] <= '9') b--;
+      if (b < gp) st = atoi(t.c_str() + b);
+    }
+    int code = k * 100 + st;
+    dpc_unit_t one;
+    if (!childUnit(code, &one)) return childName(code) + " は登録されていません";
+    ui_set_active_remote(code);
+    return childName(code) + " を表示しました";
   }
   // highest number first: "11号機" also contains "1号"
   for (int i = BLUETTI_MAX_UNITS - 1; i >= 0; i--) {
@@ -276,7 +337,8 @@ static std::string voiceCommand(std::string text, bool confirmed) {
     ui_set_active_unit(i);
     return stationName(i) + " を表示しました";
   }
-  if (hasWord(t, {"残量", "残り", "ざんりょう"})) return sayStatus(ui_active_unit());
+  if (hasWord(t, {"残量", "残り", "ざんりょう"}))
+    return ui_active_remote() >= 0 ? childSay(ui_active_remote()) : sayStatus(ui_active_unit());
   return std::string("分かりませんでした。") + help;
 }
 
@@ -487,7 +549,7 @@ static esp_err_t h_status(httpd_req_t *req) {
 static esp_err_t h_next(httpd_req_t *req) {
   int to = ui_next_unit();
   if (to < 0) return sendText(req, "機器が登録されていません");
-  return sendText(req, stationName(to) + " を表示しました");
+  return sendText(req, (to >= 1000 ? childName(to - 1000) : stationName(to)) + " を表示しました");
 }
 static esp_err_t h_show(httpd_req_t *req) {
   int i = webSlot(req);

@@ -15,7 +15,9 @@ const char *bluetti_web_host(void);  // the mDNS name it answers to ("bluetti", 
 // implemented in main.cpp — UI state the web handlers need
 int ui_active_unit(void);
 void ui_set_active_unit(int i);
-int ui_next_unit(void);
+int ui_next_unit(void);          // Tab5 unit index, or 1000 + (k * 100 + st) for a CoreS3 child's unit
+int ui_active_remote(void);      // the child's unit on screen (k * 100 + st), -1 = a Tab5 unit
+void ui_set_active_remote(int code);
 float ui_remwh(int i);             // integrated remaining Wh, -1 if unknown
 void ui_set_clock_epoch(long epoch);  // set RTC from the phone's clock
 // operation history (EVENTS.TXT on the SD card); safe to call from any task

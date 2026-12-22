@@ -171,6 +171,10 @@ struct Unit {
 static Unit units[BLUETTI_MAX_UNITS] = {{"..."}};
 static int numUnits = 1;  // highest registered slot + 1 (slots in between may be empty)
 static int cur = 0;
+// g_remote: -1 = a Tab5 unit (cur) is on screen, else CoreS3 k and its unit st as k * 100 + st.
+static int g_remote = -1;
+static unsigned g_remoteSig = 0;
+static int remoteList(int *codes, int max);
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT 3=CELL
 
 // snapshot of what the dashboard last drew, so live updates only trigger a
@@ -638,19 +642,36 @@ extern "C" int ui_active_unit(void) { return cur; }
 extern "C" void ui_set_active_unit(int i) {
   if (i >= 0 && i < BLUETTI_MAX_UNITS && bluetti_ble_slot_valid(i)) {
     cur = i;
+    g_remote = -1;
+    g_dashShownCur = -1;  // redraw, even when cur stays (a child's unit was on screen)
     g_uiDirty = true;
   }
 }
+// a CoreS3 child's unit on screen (code = k * 100 + st), -1 = a Tab5 unit
+extern "C" int ui_active_remote(void) { return g_remote; }
+extern "C" void ui_set_active_remote(int code) {
+  g_remote = code;
+  g_remoteSig = 0;  // redraw the single-unit screen with it
+  g_uiDirty = true;
+}
+// the next unit, as the station button: the Tab5's units, then the children's.
+// Returns the Tab5 unit index, or 1000 + code for a child's unit, -1 if none.
 extern "C" int ui_next_unit(void) {
-  for (int k = 1; k <= BLUETTI_MAX_UNITS; k++) {
-    int j = (cur + k) % BLUETTI_MAX_UNITS;
-    if (bluetti_ble_slot_valid(j)) {
-      cur = j;
-      g_uiDirty = true;
-      return j;
-    }
-  }
-  return -1;
+  int order[BLUETTI_MAX_UNITS + DPC_MAX * DPC_UNITS];
+  int n = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+    if (bluetti_ble_slot_valid(i)) order[n++] = i;
+  int rc[DPC_MAX * DPC_UNITS];
+  int nr = remoteList(rc, DPC_MAX * DPC_UNITS);
+  for (int j = 0; j < nr; j++) order[n++] = 1000 + rc[j];
+  if (n == 0) return -1;
+  int here = g_remote >= 0 ? 1000 + g_remote : cur, pos = -1;
+  for (int j = 0; j < n; j++)
+    if (order[j] == here) pos = j;
+  int nx = order[(pos + 1) % n];
+  if (nx >= 1000) ui_set_active_remote(nx - 1000);
+  else ui_set_active_unit(nx);
+  return nx;
 }
 extern "C" float ui_remwh(int i) {
   if (i < 0 || i >= BLUETTI_MAX_UNITS || !en[i].init) return -1.0f;
@@ -982,9 +1003,6 @@ static void showSiri();
 static void showZip();
 
 // event handlers
-// g_remote: -1 = a Tab5 unit (cur) is on screen, else CoreS3 k and its unit st as k * 100 + st.
-static int g_remote = -1;
-static int remoteList(int *codes, int max);
 static void remoteSwitch(int code, bool ac);
 static void remoteLed(int code);
 static void onStationTap(lv_event_t *) {
@@ -2114,7 +2132,6 @@ static void showCg1Type() {
 
 
 // ---- units on registered standalone CoreS3s, shown after the Tab5's own ----
-static unsigned g_remoteSig = 0;
 static bool remoteUnit(int code, dpc_unit_t *out) {  // the unit's last values, false if not reachable now
   int k = code / 100, st = code % 100;
   dpc_net_t n = bluetti_dpc_net(k);

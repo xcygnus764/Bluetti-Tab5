@@ -6370,6 +6370,15 @@ static void showDevice() {
     int rssi = 0;
     bool reg = false;
     if (!bluetti_dpc_near_get(i, id, sizeof(id), &rssi, &reg)) continue;
+    if (reg) {  // registered and working (Bluetooth or Wi-Fi): it lives in CORES3 >, not here
+      bool working = false;
+      for (int k = 0; k < bluetti_dpc_count(); k++)
+        if (strcmp(bluetti_dpc_id(k), id) == 0) {
+          dpc_net_t nt = bluetti_dpc_net(k);
+          working = nt == DPC_NET_BLE || nt == DPC_NET_WIFI;
+        }
+      if (working) continue;
+    }
     lv_obj_t *p = panel(near, 0, shown * 100, 470, 88, C_TILE, C_SKY);
     lv_obj_set_style_border_width(p, 2, 0);
     char t[32];

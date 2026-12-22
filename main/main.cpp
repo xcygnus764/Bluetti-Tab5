@@ -8189,7 +8189,7 @@ static void uiMain(void *) {
     donateTick();
     {  // no nickname yet: ask for it as soon as the opening screen has gone
       static bool nickChecked = false;
-      if (!nickChecked && !g_donate) {
+      if (!nickChecked && !g_donate && !updBoot) {  // an update start-up: the update screen stays
         nickChecked = true;
         char nk[24];
         bluetti_logsend_nick(nk, sizeof(nk));

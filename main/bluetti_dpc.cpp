@@ -2,6 +2,7 @@
 #include "bluetti_dpc.h"
 #include "bluetti_ble.h"
 #include "bluetti_wifi.h"
+#include "bluetti_web.h"
 
 #include <cstring>
 #include <cstdio>
@@ -68,6 +69,7 @@ struct Reg {
   uint16_t mtu, hReq, hRsp, s0, s1;
   char nonce[20];
   uint32_t seq;
+  bool toldUrl;  // told it where this Tab5's page is (for its own page's link)
   bool waiting;
   int kind;  // 0 units, 1 switch
   int64_t sentAt, polledAt;
@@ -556,6 +558,7 @@ static int link_gap(struct ble_gap_event *event, void *arg) {
           g.hReq = g.hRsp = g.s0 = g.s1 = 0;
           g.nonce[0] = 0;
           g.seq = 0;
+          g.toldUrl = false;
           g.waiting = false;
           g.rxn = 0;
           if (ble_gattc_exchange_mtu(g.conn, l_mtu, nullptr) != 0) l_mtu(g.conn, nullptr, 23, nullptr);
@@ -972,6 +975,13 @@ static void task(void *) {
         }
         continue;
       }
+      if (!g.toldUrl && bluetti_web_host()[0]) {  // its own page sends people to this Tab5's page
+        g.toldUrl = true;
+        char path[64];
+        snprintf(path, sizeof(path), "/api/tab5?url=http://%s.local/", bluetti_web_host());
+        linkSend(k, path, 4);
+        continue;
+      }
       if (s_swWant && s_swK == k) {
         evlog("CoreS3 %d (%s): %s (Bluetooth)", g.num, g.id, s_swPath);
         s_swWant = false;
@@ -1049,7 +1059,10 @@ static void task(void *) {
       s_swWant = false;
       bump();
     }
-    if (missing && wifiOk && now - lookAt > 15000000LL) {  // look again every 15 s while one is missing
+    bool noIp = false;  // linked over Bluetooth but its address on this Wi-Fi not known (for its pages)
+    for (int k = 0; k < s_nreg; k++)
+      if (!s_reg[k].ip[0]) noIp = true;
+    if (wifiOk && ((missing && now - lookAt > 15000000LL) || (noIp && now - lookAt > 60000000LL))) {  // look again
       lookAt = now;
       lookUp();
     }

@@ -3859,7 +3859,9 @@ static void showSiri() {
     snprintf(url, sizeof(url), "http://%s/", bluetti_wifi_ip());
     lbl(scr, "Open in a browser:", C_DIM, &lv_font_montserrat_28, 250, 130);
     lbl(scr, url, C_GREEN, &lv_font_montserrat_28, 250, 170);
-    lbl(scr, "or  http://bluetti.local/", C_SKY, &lv_font_montserrat_28, 250, 214);
+    char host[48];
+    snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : "bluetti");
+    lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
   } else {
     lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 150);
   }

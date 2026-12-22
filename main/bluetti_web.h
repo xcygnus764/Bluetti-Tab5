@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 void bluetti_web_begin(void);  // start httpd + mDNS (idempotent)
+const char *bluetti_web_host(void);  // the mDNS name it answers to ("bluetti", or "bluetti-2" when taken), "" before Wi-Fi
 
 // implemented in main.cpp — UI state the web handlers need
 int ui_active_unit(void);

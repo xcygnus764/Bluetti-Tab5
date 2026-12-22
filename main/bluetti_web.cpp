@@ -19,6 +19,7 @@
 #include <time.h>
 #include "esp_log.h"
 #include "mdns.h"
+#include "bluetti_dpc.h"
 #include "qrcode.h"
 
 #include "bluetti_ble.h"
@@ -31,6 +32,8 @@
 static const char *TAG = "bluetti_web";
 static httpd_handle_t s_httpd = nullptr;
 static bool s_mdns = false;
+static char s_host[24] = "";
+const char *bluetti_web_host(void) { return s_host; }
 static int s_extLast = 10;  // level restored by "点灯" / on
 
 static const char *SC_DEFAULT_NAME = "電源（音声操作）";
@@ -331,6 +334,55 @@ static esp_err_t h_root(httpd_req_t *req) {
          "' onclick=\"return confirm('DC をオフにしますか？')\">DC オフ</a>";
     h += "<a class=b href='/api/next'>次の号機</a>";
   }
+  // every unit: the Tab5's own and the CoreS3 children's
+  h += "<h3>全号機</h3>";
+  for (int k = 0; k < BLUETTI_MAX_UNITS; k++) {
+    if (!bluetti_ble_slot_valid(k)) continue;
+    bluetti_live_t L;
+    bluetti_ble_get_live(k, &L);
+    std::string q = "&st=" + std::to_string(k + 1);
+    h += "<p><b>" + std::to_string(k + 1) + "号機 " + modelOf(k) + "</b> " +
+         (L.connected ? std::to_string(L.soc) + "% ・入力 " + std::to_string(L.acIn + L.dcIn) + "W ・出力 " +
+                            std::to_string(L.acOut + L.dcOut) + "W"
+                      : std::string("（つながっていません）")) +
+         "<br><a href='/api/ac?on=" + (L.acOn ? "0" : "1") + q + "'>AC " + (L.acOn ? "オン → オフ" : "オフ → オン") +
+         "</a> ・ <a href='/api/dc?on=" + (L.dcOn ? "0&confirm=1" : "1") + q + "'>DC " +
+         (L.dcOn ? "オン → オフ" : "オフ → オン") + "</a> ・ <a href='/api/show?st=" + std::to_string(k + 1) +
+         "'>Tab5 に表示</a></p>";
+  }
+  bool wifiOk = bluetti_wifi_state() == BW_CONNECTED;
+  for (int c = 0; c < bluetti_dpc_count(); c++) {
+    int num = bluetti_dpc_num(c);
+    dpc_net_t net = bluetti_dpc_net(c);
+    const char *ip = bluetti_dpc_ip(c);
+    h += "<h3>子機" + std::to_string(num) + "（bluetti" + std::to_string(num) + "）</h3>";
+    if (net != DPC_NET_BLE && net != DPC_NET_WIFI) {
+      h += std::string("<p class=s>") + (net == DPC_NET_REPAIR ? "登録し直してください（Tab5 の 機器 > 近くの号機）" : "届いていません") +
+           "</p>";
+    } else {
+      dpc_unit_t u[DPC_UNITS];
+      int nu = bluetti_dpc_units(c, u, DPC_UNITS);
+      for (int j = 0; j < nu; j++) {
+        std::string q = "&c=" + std::to_string(num) + "&st=" + std::to_string(u[j].st);
+        h += "<p><b>子機" + std::to_string(num) + "-" + std::to_string(u[j].st) + " " + u[j].model + "</b> " +
+             (u[j].connected ? std::to_string(u[j].soc) + "% ・入力 " + std::to_string(u[j].acIn + u[j].dcIn) +
+                                   "W ・出力 " + std::to_string(u[j].acOut + u[j].dcOut) + "W"
+                             : std::string("（つながっていません）")) +
+             "<br><a href='/api/ac?on=" + (u[j].ac > 0 ? "0" : "1") + q + "'>AC " +
+             (u[j].ac > 0 ? "オン → オフ" : "オフ → オン") + "</a> ・ <a href='/api/dc?on=" + (u[j].dc > 0 ? "0" : "1") + q +
+             "'>DC " + (u[j].dc > 0 ? "オン → オフ" : "オフ → オン") + "</a></p>";
+      }
+      if (nu == 0) h += "<p class=s>号機の登録はありません</p>";
+    }
+    // its own pages (settings, Charger, logs, SD) open on the CoreS3 itself, on the same Wi-Fi
+    if (wifiOk && ip[0]) {
+      std::string base = std::string("http://") + ip;
+      h += "<p><a href='" + base + "/settings'>設定</a> ・ <a href='" + base + "/charger'>Charger</a> ・ <a href='" +
+           base + "/logs'>ログ</a> ・ <a href='" + base + "/sd'>SD</a> ・ <a href='" + base + "/stats'>統計</a></p>";
+    } else {
+      h += "<p class=s>この子機の設定・ログのページは、Tab5 と同じ Wi-Fi にいるときに開けます。</p>";
+    }
+  }
   h += "<p>外部照明（現在: " + (bluetti_light_get() ? "明るさ" + std::to_string(bluetti_light_get()) : std::string("消灯")) + "）</p>";
   h += "<a class='b off' href='/api/extlight?level=0'>消灯</a>";
   const int lv[] = {2, 5, 8, 10};
@@ -378,17 +430,39 @@ static esp_err_t h_shortcuts(httpd_req_t *req) {
 }
 
 // ---------- API handlers ----------
+// ?c=<child number>&st=<its unit>: a unit on a CoreS3 child, sent over the link (or its Wi-Fi)
+static int childOf(httpd_req_t *req) {
+  int c = argInt(req, "c", 0);
+  for (int k = 0; c > 0 && k < bluetti_dpc_count(); k++)
+    if (bluetti_dpc_num(k) == c) return k;
+  return c > 0 ? -2 : -1;
+}
+static esp_err_t childCmd(httpd_req_t *req, int k, int which) {  // 0 AC, 1 DC, 2 LED
+  if (k < 0) return sendText(req, "その子機は登録されていません");
+  int st = argInt(req, "st", 1);
+  bool ok = which == 2 ? bluetti_dpc_led(k, st, argInt(req, "m", 0))
+                       : bluetti_dpc_switch(k, st, which == 0, argInt(req, "on", 0) != 0);
+  char t[96];
+  snprintf(t, sizeof t, ok ? "子機%d-%d に送りました" : "子機%d-%d に送れません（つながっていないか、送信中です）",
+           bluetti_dpc_num(k), st);
+  return sendText(req, t);
+}
 static esp_err_t h_ac(httpd_req_t *req) {
   if (!hasArg(req, "on")) return sendText(req, "on=1 か on=0 を付けてください");
+  if (int k = childOf(req); k != -1) return childCmd(req, k, 0);
   return sendText(req, setOutput(webSlot(req), true, argInt(req, "on", 0) ? 1 : 0, true));
 }
 static esp_err_t h_dc(httpd_req_t *req) {
   if (!hasArg(req, "on")) return sendText(req, "on=1 か on=0 を付けてください");
+  if (int k = childOf(req); k != -1) return childCmd(req, k, 1);
   char c[4];
   bool conf = qarg(req, "confirm", c, sizeof c) && c[0] == '1';
   return sendText(req, setOutput(webSlot(req), false, argInt(req, "on", 0) ? 1 : 0, conf));
 }
-static esp_err_t h_led(httpd_req_t *req) { return sendText(req, setLedMode(webSlot(req), argInt(req, "m", 0))); }
+static esp_err_t h_led(httpd_req_t *req) {
+  if (int k = childOf(req); k != -1) return childCmd(req, k, 2);
+  return sendText(req, setLedMode(webSlot(req), argInt(req, "m", 0)));
+}
 static esp_err_t h_extlight(httpd_req_t *req) {
   int lvl;
   if (hasArg(req, "on"))
@@ -998,10 +1072,22 @@ void bluetti_web_begin(void) {
   reg("/api/csv", HTTP_GET, h_apicsv);
 
   if (!s_mdns && mdns_init() == ESP_OK) {
-    mdns_hostname_set("bluetti");
+    // another Tab5 on this Wi-Fi may already be bluetti.local: then bluetti-2, -3 ...
+    // (the name in use is shown on SIRI / WEB and given to the CoreS3 children)
+    snprintf(s_host, sizeof(s_host), "bluetti");
+    for (int n = 2; n <= 9; n++) {
+      esp_ip4_addr_t a = {};
+      if (mdns_query_a(s_host, 1000, &a) != ESP_OK || a.addr == 0) break;
+      char me[20];
+      snprintf(me, sizeof(me), IPSTR, IP2STR(&a));
+      if (!strcmp(me, bluetti_wifi_ip())) break;
+      snprintf(s_host, sizeof(s_host), "bluetti-%d", n);
+    }
+    if (strcmp(s_host, "bluetti")) ESP_LOGW(TAG, "bluetti.local is taken: using %s.local", s_host);
+    mdns_hostname_set(s_host);
     mdns_instance_name_set("BLUETTI Tab5");
     mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
     s_mdns = true;
   }
-  ESP_LOGI(TAG, "web up: http://bluetti.local/  (%s)", bluetti_wifi_ip());
+  ESP_LOGI(TAG, "web up: http://%s.local/  (%s)", s_host, bluetti_wifi_ip());
 }

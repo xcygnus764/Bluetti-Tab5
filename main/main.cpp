@@ -2276,6 +2276,8 @@ static void showDashboard() {
   lv_obj_update_layout(socl);
   hx += lv_obj_get_width(socl) + 24;
   lv_obj_t *dstl = lbl(scr, dstate, dcol, &lv_font_montserrat_48, hx, hy);
+  if (remote && !rd.valid && bluetti_dpc_detail_old())  // REMAIN, HOUR / TOTAL, temperature need the newer CoreS3 program
+    lbl(scr, "Update the CoreS3 to 2026-12-22g or later for all values", C_AMBER, &lv_font_montserrat_20, mx, 118);
 
   // time to full / empty — CoreS3 style: one figure, station estimate or our own
   TimeEst te;

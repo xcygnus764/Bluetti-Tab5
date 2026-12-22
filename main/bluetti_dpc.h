@@ -80,5 +80,6 @@ typedef struct {
 } dpc_detail_t;
 void bluetti_dpc_detail_focus(int code);  // -1 = none
 bool bluetti_dpc_detail(int code, dpc_detail_t *out);
+bool bluetti_dpc_detail_old(void);  // the CoreS3 answered that it does not know the request (update it)
 bool bluetti_dpc_led(int k, int st, int mode);  // built-in light 0 off, 1 cool, 2 warm, 3 SOS
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

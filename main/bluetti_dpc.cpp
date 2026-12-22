@@ -802,7 +802,14 @@ bool bluetti_dpc_detail(int code, dpc_detail_t *out) {
   taskEXIT_CRITICAL(&s_mux);
   return ok;
 }
+static volatile bool s_detOld = false;  // the CoreS3 does not know /api/unit (older program)
+bool bluetti_dpc_detail_old(void) { return s_detOld; }
 static void takeDetail(int k, const char *b) {
+  bool old = strstr(b, "unknown request") != nullptr;
+  if (old != s_detOld) {
+    s_detOld = old;
+    bump();
+  }
   if (!jnum(b, "ok", 0)) return;
   dpc_detail_t d = {};
   d.valid = true;

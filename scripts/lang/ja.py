@@ -514,3 +514,5 @@ JA.update({
 "via CoreS3 %d (%s)": "子機 %d 経由（%s）",
 "TOTAL IN": "入力合計", "TOTAL OUT": "出力合計",
 })
+
+JA.update({"Update the CoreS3 to 2026-12-22g or later for all values": "すべての値を出すには CoreS3 を 2026-12-22g 以降に更新してください"})

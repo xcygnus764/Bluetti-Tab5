@@ -578,3 +578,4 @@ JA.update({"LEVEL: NORMAL LEVEL FROM": "明るさ：この値から通常の明�
            "The level follows the room: the dark level at 0, the normal level at the value above and brighter.": "明るさは周りに合わせて少しずつ変わります。0 で暗いときの明るさ、上の値以上で通常の明るさ。",
            "colour %d / normal from %d  -  now %d": "色 %d ／ 通常 %d から  -  いま %d"})
 JA.update({"EXTRA DIM WHEN DARK": "暗いときにさらに暗く（画面に黒を重ねる）"})
+JA.update({"DEFAULTS  (30 / 60 / 1 / 70)": "初期値に戻す（30／60／1／70）"})

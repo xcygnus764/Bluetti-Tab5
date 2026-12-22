@@ -86,7 +86,7 @@ static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sens
 #define ALS_FEATURE 1
 static int g_alsEnable = ALS_FEATURE;  // camera light sensor (off for one boot after a freeze)
 static int g_alsTh = 30;     // colour: reading at or below = dark look (0 = never; saved as alsth)
-static int g_alsBriTh = 70;  // level: the reading at which the screen is at its normal level; below it the level
+static int g_alsBriTh = 60;  // level: the reading at which the screen is at its normal level; below it the level
                              // goes down in a straight line to the dark level at 0 (0 = off: fixed level; alsfull)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
@@ -3068,7 +3068,7 @@ static int g_volume = 80;      // beep volume %
 // auto night-dim (time-based, 1-hour granularity)
 static int g_dimEnable = 0;    // 0 = off, 1 = on
 static int g_qcEnable = 1;     // Tab5 charge switch: 1 = on (1000mA), 0 = off (CHG_EN low). Default on.
-static int g_dimBright = 25;   // brightness % during the dim window
+static int g_dimBright = 1;    // brightness % when dark (sensor) / in the dim window (clock)
 static int g_dimStart = 22;    // dim from this hour (0-23)
 static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
 static bool g_dimActive = false;  // currently inside the dim window (last applied)
@@ -3081,7 +3081,7 @@ static lv_obj_t *g_dimVal = nullptr;
 // Extra dim: the backlight cannot go dark enough on its own (it has a floor), so at
 // the dark end a black layer is laid over the whole screen, like a phone's "extra
 // dim". It takes no touches (they go to the screen below).
-static int g_extraDim = 0;  // % of black over the screen at the dark end (0 = off, saved "xdim")
+static int g_extraDim = 70;  // % of black over the screen at the dark end (0 = off, saved "xdim")
 static lv_obj_t *g_dimOv = nullptr;
 static int g_dimOvNow = 0;
 static uint32_t g_xdimHold = 0;  // lv_tick: show the slider's value until then (preview)
@@ -4884,6 +4884,19 @@ static void showAlsTh() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clkFast(back, [](lv_event_t *) { g_alsNowLbl = nullptr; showSettings(); }, nullptr);
+  // the recommended values: colour 30, normal from 60, dark level 1 %, extra dim 70 %
+  lv_obj_t *def = panel(scr, 510, 626, 380, 64, 0x0C141B, C_AMBER);
+  lv_obj_center(lbl(def, "DEFAULTS  (30 / 60 / 1 / 70)", C_AMBER, &lv_font_montserrat_28, 0, 0));
+  clk(def, [](lv_event_t *) {
+    g_alsTh = 30;
+    g_alsBriTh = 60;
+    g_dimBright = 1;
+    g_extraDim = 70;
+    g_alsBri = -1;  // the next reading goes straight to the new line
+    ui_settings_save();
+    bluetti_sound_tap();
+    showAlsTh();
+  }, LV_EVENT_CLICKED, nullptr);
   g_screenTick = alsThTick;
   alsThTick();
 }

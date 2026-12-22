@@ -572,6 +572,14 @@ void bluetti_ota_boot_update_go(void) {
 // needed), a check still running is waited for, and anything else restarts
 // and downloads with clean memory. Every step goes to EVENTS.
 static volatile bool s_going = false;
+// With the static buffers in PSRAM the largest internal block stays at ~44K, and
+// downloads then run at 300-600 KB/s without a restart. Below 40K (hours of
+// use cut it up) the restart first is still the faster way.
+static bool roomy(int *kb) {
+  size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (kb) *kb = (int)(lb / 1024);
+  return lb >= 40 * 1024 && bluetti_wifi_state() == BW_CONNECTED;
+}
 static void go_task(void *) {
   s_state = OTA_UPDATING;
   s_progress = 0;
@@ -598,6 +606,18 @@ static void go_task(void *) {
     s_pre = 0;
   }
   for (int i = 0; i < 300 && s_busy; i++) vTaskDelay(pdMS_TO_TICKS(100));  // a check or list still running
+  int kb = 0;
+  if (roomy(&kb)) {
+    char m[96];
+    snprintf(m, sizeof(m), "update: memory is fine (largest block %dK) - downloading now, no restart", kb);
+    ui_event(-1, m, "");
+    s_going = false;
+    apply_start();
+    vTaskDelete(nullptr);
+  }
+  char m[96];
+  snprintf(m, sizeof(m), "update: memory cut up (largest block %dK) - restart first", kb);
+  ui_event(-1, m, "");
   s_busy = true;
   pend_and_restart(s_apply_leaf);
   vTaskDelete(nullptr);
@@ -629,6 +649,17 @@ void bluetti_ota_apply_version(const char *ver) {
   static char leaf[48];
   snprintf(leaf, sizeof(leaf), "builds/%s.bin", ver);
   snprintf(s_latest, sizeof(s_latest), "%s", ver);
+  int kb = 0;
+  char m[112];
+  if (roomy(&kb)) {
+    snprintf(m, sizeof(m), "update: version %s picked, memory is fine (largest block %dK) - downloading now", ver, kb);
+    ui_event(-1, m, "");
+    snprintf(s_apply_leaf, sizeof(s_apply_leaf), "%s", leaf);
+    apply_start();
+    return;
+  }
+  snprintf(m, sizeof(m), "update: version %s picked, memory cut up (largest block %dK) - restart first", ver, kb);
+  ui_event(-1, m, "");
   s_busy = true;
   xTaskCreate([](void *) { pend_and_restart(leaf); }, "ota_pend", 4096, nullptr, 4, nullptr);
 }

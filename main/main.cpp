@@ -5210,6 +5210,12 @@ static void onSubFwYes(lv_event_t *) {
   showSubFw();
 }
 static void onSubFwBack(lv_event_t *) { g_subAsk = false; showSettings(); }
+static void onSubFwKind(lv_event_t *) {  // sub unit <-> standalone CoreS3 program
+  g_subAsk = false;
+  bluetti_subfw_set_kind(!bluetti_subfw_kind());
+  bluetti_subfw_check();
+  showSubFw();
+}
 static void showSubFw() {
   g_pendingShow = showSubFw;
   g_screen = 2;
@@ -5220,16 +5226,24 @@ static void showSubFw() {
   const subfw_state_t st = bluetti_subfw_state();
   const bool busy = bluetti_subfw_busy(), up = bluetti_relay_up(), wconn = bluetti_wifi_state() == BW_CONNECTED;
   const int latest = bluetti_subfw_latest();
+  const bool solo = bluetti_subfw_kind() == 1;  // the standalone CoreS3 program
   statusBar(scr);
   if (!busy) sidebar(scr, true);  // stay here while writing
-  lbl(scr, "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   char t[96];
-  snprintf(t, sizeof(t), "Sub unit: %s", busy ? "-" : up ? "running" : "no answer");
-  lbl(scr, t, up && !busy ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 140);
+  if (solo) snprintf(t, sizeof(t), "Program: standalone CoreS3 (%s)", bluetti_ota_channel());
+  else snprintf(t, sizeof(t), "Sub unit: %s", busy ? "-" : up ? "running" : "no answer");
+  lbl(scr, t, up && !busy && !solo ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 140);
   if (latest) {
-    snprintf(t, sizeof(t), "Program: v%d", latest);
-    lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 720, 140);
+    if (solo) snprintf(t, sizeof(t), "%s", bluetti_subfw_version_text());
+    else snprintf(t, sizeof(t), "Program: v%d", latest);
+    lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, solo ? 900 : 720, 140);
+  }
+  if (!busy) {  // which program to write
+    lv_obj_t *kb = panel(scr, 900, 50, 380, 64, 0x0C141B, C_PANEL_BD);
+    lv_obj_center(lbl(kb, solo ? "SWITCH TO SUB UNIT" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
+    clk(kb, onSubFwKind, LV_EVENT_CLICKED, nullptr);
   }
 
   uint32_t lc = C_SKY;
@@ -5241,14 +5255,16 @@ static void showSubFw() {
     case SUBFW_WRITE: snprintf(t, sizeof(t), "3/4  Writing...  (do not unplug)"); break;
     case SUBFW_VERIFY: snprintf(t, sizeof(t), "4/4  Checking what was written..."); break;
     case SUBFW_DONE:
-      if (up) snprintf(t, sizeof(t), "Done. The sub unit is running.");
+      if (solo) snprintf(t, sizeof(t), "Done. Press the CoreS3 reset button once if it does not start.");
+      else if (up) snprintf(t, sizeof(t), "Done. The sub unit is running.");
       else snprintf(t, sizeof(t), "Written. Waiting for the CoreS3 to start...");
       lc = C_GREEN;
       break;
     case SUBFW_ERROR: snprintf(t, sizeof(t), "Error: %s", bluetti_subfw_error()); lc = C_AMBER; break;
     default:
       if (!wconn) { snprintf(t, sizeof(t), "Wi-Fi not connected (SETTINGS -> WI-FI)"); lc = C_AMBER; }
-      else if (up) { snprintf(t, sizeof(t), "The sub unit is already running. No need to write."); lc = C_GREEN; }
+      else if (up && !solo) { snprintf(t, sizeof(t), "The sub unit is already running. No need to write."); lc = C_GREEN; }
+      else if (solo) { snprintf(t, sizeof(t), "Ready to write %s.", bluetti_subfw_version_text()); lc = C_GREEN; }
       else { snprintf(t, sizeof(t), "Ready to write v%d.", latest); lc = C_GREEN; }
       break;
   }
@@ -5273,13 +5289,15 @@ static void showSubFw() {
     if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
   };
   if (g_subAsk) {
-    lbl(scr, "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
+    lbl(scr, solo ? "Erases everything on the CoreS3. Write the standalone program?"
+                  : "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
     button(250, 360, "YES, WRITE", C_AMBER, onSubFwYes);
     button(640, 300, "CANCEL", C_SKY, onSubFwNo);
   } else if (st != SUBFW_CHECKING) {
     button(250, 300, "CHECK", C_CYAN, wconn ? onSubFwCheck : nullptr);
     if (latest) {
-      snprintf(t, sizeof(t), up ? "WRITE AGAIN" : "WRITE V%d", latest);
+      if (solo) snprintf(t, sizeof(t), "WRITE");
+      else snprintf(t, sizeof(t), up ? "WRITE AGAIN" : "WRITE V%d", latest);
       button(580, 360, t, C_GREEN, wconn ? onSubFwAsk : nullptr);
     }
   }

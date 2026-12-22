@@ -21,6 +21,11 @@
 // latest.txt holds one line: <number> <size> <md5 of sub_unit_v<number>.bin>
 // The number is part of the .bin name, so a cached older file is never mixed up.
 #define SUB_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/cores3/"
+// The standalone CoreS3 program (bluetti-cores3): flash.txt = "<version> <size> <md5>"
+// of the whole-flash image bluetti-cores3-merged.bin (written at 0x0), per channel.
+#define SOLO_BASE "https://raw.githubusercontent.com/xcygnus764/bluetti-cores3/main/ota/"
+static volatile int s_kind = 0;  // 0 sub unit, 1 standalone
+static char s_ver[24];           // standalone version text
 
 static const char *T = "subfw";
 static volatile subfw_state_t s_state = SUBFW_IDLE;
@@ -45,7 +50,8 @@ static void fail(const char *why) {
 // Read a file into buf. Returns the bytes read, or -1 with s_error set.
 static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
   char url[200];
-  snprintf(url, sizeof(url), SUB_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
+  if (s_kind) snprintf(url, sizeof(url), SOLO_BASE "%s/%s?cb=%u", bluetti_ota_channel(), leaf, (unsigned)esp_log_timestamp());
+  else snprintf(url, sizeof(url), SUB_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   esp_http_client_config_t cfg = {};
   cfg.url = url;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
@@ -78,7 +84,7 @@ static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
 
 static bool lookup(void) {
   char line[80] = "";
-  int n = fetch("latest.txt", (uint8_t *)line, sizeof(line) - 1, false);
+  int n = fetch(s_kind ? "flash.txt" : "latest.txt", (uint8_t *)line, sizeof(line) - 1, false);
   if (n < 0) {
     s_state = SUBFW_ERROR;
     return false;
@@ -86,8 +92,18 @@ static bool lookup(void) {
   line[n] = 0;
   int ver = 0, size = 0;
   char md5[33] = "";
-  if (sscanf(line, "%d %d %32[0-9a-f]", &ver, &size, md5) != 3 || ver < 1 || strlen(md5) != 32 || size < 100000 ||
-      size > 8000000 || size % 4) {
+  bool parsed;
+  if (s_kind) {
+    char v[24] = "";
+    parsed = sscanf(line, "%23s %d %32[0-9a-f]", v, &size, md5) == 3;
+    if (parsed) {
+      snprintf(s_ver, sizeof(s_ver), "%s", v);
+      ver = 1;
+    }
+  } else {
+    parsed = sscanf(line, "%d %d %32[0-9a-f]", &ver, &size, md5) == 3;
+  }
+  if (!parsed || ver < 1 || strlen(md5) != 32 || size < 100000 || size > 8000000 || size % 4) {
     fail("version file not readable");
     return false;
   }
@@ -111,7 +127,8 @@ static void install(void) {
   uint8_t *img = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!img) return fail("not enough memory");
   char leaf[40];
-  snprintf(leaf, sizeof(leaf), "sub_unit_v%d.bin", (int)s_latest);
+  if (s_kind) snprintf(leaf, sizeof(leaf), "bluetti-cores3-merged.bin");
+  else snprintf(leaf, sizeof(leaf), "sub_unit_v%d.bin", (int)s_latest);
   bool ok = false;
   s_error[0] = 0;
   for (int t = 0; t < 3 && !ok; t++) {
@@ -161,3 +178,12 @@ static void start(uint32_t job, subfw_state_t st) {
 }
 void bluetti_subfw_check(void) { start(JOB_CHECK, SUBFW_CHECKING); }
 void bluetti_subfw_install(void) { start(JOB_INSTALL, SUBFW_DOWNLOAD); }
+void bluetti_subfw_set_kind(int kind) {
+  if (bluetti_subfw_busy() || s_state == SUBFW_CHECKING) return;
+  s_kind = kind ? 1 : 0;
+  s_latest = 0;
+  s_ver[0] = 0;
+  s_state = SUBFW_IDLE;
+}
+int bluetti_subfw_kind(void) { return s_kind; }
+const char *bluetti_subfw_version_text(void) { return s_ver; }

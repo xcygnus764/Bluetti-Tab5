@@ -452,3 +452,14 @@ JA.update({
 "lower  -  tap: lowest": "低め  -  タップでもっと低く",
 "lowest  -  tap: normal": "もっと低く  -  タップで標準",
 })
+
+JA.update({
+"CORES3 STANDALONE": "CoreS3 単体版",
+"Program: standalone CoreS3 (%s)": "プログラム：CoreS3 単体版（%s）",
+"SWITCH TO SUB UNIT": "サブユニットにする", "SWITCH TO STANDALONE": "単体版にする",
+"Done. Press the CoreS3 reset button once if it does not start.": "完了。起動しないときは CoreS3 のリセットボタンを 1 回押してください。",
+"Ready to write %s.": "%s を書き込めます。",
+"Erases everything on the CoreS3. Write the standalone program?": "CoreS3 の中身をすべて消して、単体版を書き込みますか？",
+"WRITE": "書き込む",
+})
+BIG.append("CORES3 STANDALONE")

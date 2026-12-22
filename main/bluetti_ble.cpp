@@ -321,9 +321,6 @@ static int slot_of(const uint8_t *mac) {
 static int charger_kind(const char *name);
 static void nearby_update(const uint8_t *mac, uint8_t type, const char *name, int rssi, int inUse,
                           uint16_t devId, int by) {
-#if BLUETTI_RELEASE
-  if (name && charger_kind(name) == 2) return;  // release: Charger 2 not offered yet (also via the CoreS3)
-#endif
   int64_t now = esp_timer_get_time();
   for (int i = 0; i < nearby_n; i++) {
     if (memcmp(nearby[i].mac, mac, 6) == 0) {
@@ -912,9 +909,6 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
       if (devId) *devId = (uint16_t)f.mfg_data[4] | ((uint16_t)f.mfg_data[5] << 8);
     }
   }
-#if BLUETTI_RELEASE
-  if (is && charger_kind(n) == 2) is = false;  // release: Charger 2 not offered yet
-#endif
   if (is && out && outn > 0) snprintf(out, outn, "%s", n);
   return is;
 }

@@ -510,7 +510,7 @@ MODELS = [
  ('AC200L', '○', '拡張 B300K 対応（パック切替）'), ('AC240', '○', ''),
  ('その他', None, None), ('Apex 300', '○', ''), ('EB3A', '○', 'LED 操作 OK／セル画面は非対応'),
  ('FridgePower', '×', '未対応'), ('Handsfree 1', '○', ''), ('Handsfree 2', '○', ''), ('Pioneer Na', '○', ''),
- ('BLUETTI Charger 1', '○', '走行充電器。W・V・A と車の電圧、出力・静音の ON/OFF'), ('BLUETTI Charger 2', '×', 'この版では対象外（検証中）'),
+ ('BLUETTI Charger 1', '○', '走行充電器。W・V・A と車の電圧、出力・静音の ON/OFF'), ('BLUETTI Charger 2', '○', '走行充電器。ソーラー・車・PPS・BLUETTI電池の W、システム・静音、充電電圧と最大 W の設定、逆充電'),
 ]
 
 

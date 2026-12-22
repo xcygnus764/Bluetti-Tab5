@@ -1336,6 +1336,7 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
     bluetti_ble_get_live(i, &L);
     (L.connected ? on : busy)[via - 1]++;
   }
+  on[0] += bluetti_dpc_links();  // each linked CoreS3 child holds one of the Tab5's links too
   for (int s = 0; s < 2; s++) {
     bool show = s == 0 || bluetti_relay_up();
     if (lv_obj_has_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN) == show) {

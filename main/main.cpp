@@ -2150,6 +2150,8 @@ static void onPickRemote(lv_event_t *e) {
   g_remote = (int)(intptr_t)lv_event_get_user_data(e);
   showDashboard();
 }
+static void showCell();
+static void onRemoteCell(lv_event_t *) { showCell(); }
 static const char *remoteVia(int k) { return bluetti_dpc_net(k) == DPC_NET_BLE ? "Bluetooth" : "Wi-Fi"; }
 static void remoteBtn(lv_obj_t *scr, int x, int y, int w, int h, const char *txt, bool on, lv_event_cb_t cb, int code) {
   bool lt = g_hiCon == 2;
@@ -2203,6 +2205,9 @@ static void showRemoteDash(lv_obj_t *scr) {
   if (u.dc >= 0) remoteBtn(scr, mx + 532, by, 520, 150, u.dc > 0 ? "DC ON" : "DC OFF", u.dc > 0, onRemoteDc, g_remote);
   const char *m = bluetti_dpc_switch_msg();
   if (m[0]) lbl(scr, m, C_DIM, &lv_font_montserrat_20, mx, by + 162);
+  lv_obj_t *cb = panel(scr, 1037, 118, 240, 40, 0x082630, C_CYAN);  // the cells it reads for us
+  lv_obj_center(lbl(cb, "CELL >", C_CYAN, &lv_font_montserrat_20, 0, 0));
+  clk(cb, onRemoteCell, LV_EVENT_CLICKED, nullptr);
 }
 static void showDashboard() {
   g_pendingShow = showDashboard;
@@ -2476,6 +2481,32 @@ static void showCell() {
   bluetti_live_t L;
   bluetti_ble_get_live(cur, &L);
   char b[64];
+  if (g_remote >= 0) {  // a CoreS3's unit: the cells it reads for us
+    g_remoteSig = bluetti_dpc_sig();
+    memset(&L, 0, sizeof(L));
+    L.tempC = -100;
+    L.packSoc = -1;
+    dpc_unit_t ru;
+    if (remoteUnit(g_remote, &ru)) {
+      L.connected = ru.connected;
+      L.soc = ru.soc;
+      L.acOut = ru.acOut;
+      snprintf(L.model, sizeof(L.model), "%s", ru.model);
+    }
+    dpc_cells_t c;
+    if (bluetti_dpc_cells(g_remote, &c)) {
+      L.cellCount = L.cellSeries = c.n;
+      for (int i = 0; i < c.n; i++) {
+        L.cellMv[i] = c.mv[i];
+        if (!L.cellMaxNo || c.mv[i] > L.cellMaxMv) { L.cellMaxMv = c.mv[i]; L.cellMaxNo = i + 1; }
+        if (!L.cellMinNo || c.mv[i] < L.cellMinMv) { L.cellMinMv = c.mv[i]; L.cellMinNo = i + 1; }
+      }
+      L.packV = c.packV > 0 ? c.packV : 0;
+      L.packI = c.packI;
+      L.tempC = c.temp;
+      L.chgState = c.chg;
+    }
+  }
 
   // title row
   lv_obj_t *back = panel(scr, 24, 70, 170, 56, 0x0C141B, C_PANEL_BD);
@@ -2483,7 +2514,8 @@ static void showCell() {
   lv_obj_center(bl);
   clkFast(back, onCellBack, nullptr);
   lbl(scr, "CELL", C_CYAN, &lv_font_montserrat_28, 214, 82);
-  snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
+  if (g_remote >= 0) snprintf(b, sizeof(b), "C%d-%d  %s", bluetti_dpc_num(g_remote / 100), g_remote % 100, L.model[0] ? L.model : "---");
+  else snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
   lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 310, 82);
   if (L.cellSeries > 0) {
     // Pack 1 is the internal battery: AC240 leaves its name (R206) empty, so use
@@ -7881,7 +7913,8 @@ static void uiMain(void *) {
     // actually changed (idle stations no longer trigger constant rebuilds)
     // keep the poll loop aimed at the unit on screen (so it tracks the
     // station's ~1s updates); overview/sub-screens clear it for fair rotation
-    bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) ? cur : -1, g_screen == 3);
+    bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) && g_remote < 0 ? cur : -1, g_screen == 3 && g_remote < 0);
+    bluetti_dpc_cells_focus(g_screen == 3 && g_remote >= 0 ? g_remote : -1);
     bool moved = applyLive();
     // Rebuilding a screen under a finger loses the tap, and no touch is read while
     // it is drawn: wait for the finger, and draw only what really changed.
@@ -7904,6 +7937,7 @@ static void uiMain(void *) {
     if (g_screen == 1 && g_ovBuilt != g_ovPage && !uiBusy()) showOverview();
     // a CoreS3's unit on the single-unit screen: redraw when its values change
     if (g_screen == 0 && g_remote >= 0 && bluetti_dpc_sig() != g_remoteSig && !uiBusy()) showDashboard();
+    if (g_screen == 3 && g_remote >= 0 && bluetti_dpc_sig() != g_remoteSig && !uiBusy()) showCell();
     // ALL UNITS with CoreS3 cards: their values come from the CoreS3s, not from the live BLE data
     static uint32_t s_ovDpcAt = 0;
     if (g_screen == 1 && bluetti_dpc_count() > 0 && !uiBusy() && lv_tick_elaps(s_ovDpcAt) >= 1000) {

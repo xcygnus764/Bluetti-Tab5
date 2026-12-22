@@ -60,4 +60,13 @@ const char *bluetti_dpc_version(int k);
 int bluetti_dpc_units(int k, dpc_unit_t *out, int max);  // copy of the last answer
 bool bluetti_dpc_switch(int k, int st, bool ac, bool on);  // queued; false if busy
 const char *bluetti_dpc_switch_msg(void);  // last answer of a switch ("" none yet)
+// cells of one CoreS3 unit (code = k * 100 + st), read while its CELL screen is open
+typedef struct {
+  int n;
+  int mv[16];
+  int packV, packI, temp, chg;  // 0.01 V, 0.1 A, C (-100 unknown), 0 idle / 1 charging / 2 discharging
+  bool valid;
+} dpc_cells_t;
+void bluetti_dpc_cells_focus(int code);  // -1 = none
+bool bluetti_dpc_cells(int code, dpc_cells_t *out);
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

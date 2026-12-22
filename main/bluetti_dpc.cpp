@@ -729,6 +729,57 @@ static void lookUp() {
   mdns_query_results_free(res);
 }
 
+// ---------------- cells of one unit (the CELL screen) ----------------
+static volatile int s_cellFocus = -1;
+static int64_t s_cellAt = 0;
+static int s_cellCode = -1;
+static dpc_cells_t s_cells = {};
+void bluetti_dpc_cells_focus(int code) {
+  if (code != s_cellFocus) {
+    taskENTER_CRITICAL(&s_mux);
+    s_cellFocus = code;
+    s_cellCode = -1;
+    memset(&s_cells, 0, sizeof(s_cells));
+    taskEXIT_CRITICAL(&s_mux);
+    s_cellAt = 0;
+  }
+}
+bool bluetti_dpc_cells(int code, dpc_cells_t *out) {
+  taskENTER_CRITICAL(&s_mux);
+  bool ok = code == s_cellCode && s_cells.valid;
+  if (ok) *out = s_cells;
+  taskEXIT_CRITICAL(&s_mux);
+  return ok;
+}
+static void takeCells(int k, const char *body) {
+  if (!jnum(body, "ok", 0)) return;
+  dpc_cells_t c = {};
+  c.packV = jnum(body, "packV", -1);
+  c.packI = jnum(body, "packI", 0);
+  c.temp = jnum(body, "temp", -100);
+  c.chg = jnum(body, "chg", 0);
+  const char *p = strstr(body, "\"mv\":[");
+  if (p) {
+    p += 6;
+    while (*p && *p != ']' && c.n < 16) {
+      char *e;
+      long v = strtol(p, &e, 10);
+      if (e == p) break;
+      c.mv[c.n++] = (int)v;
+      p = e;
+      if (*p == ',') p++;
+    }
+  }
+  c.valid = true;
+  int code = k * 100 + jnum(body, "st", 0);
+  taskENTER_CRITICAL(&s_mux);
+  bool ch = code != s_cellCode || memcmp(&c, &s_cells, sizeof(c)) != 0;
+  s_cells = c;
+  s_cellCode = code;
+  taskEXIT_CRITICAL(&s_mux);
+  if (ch) bump();
+}
+
 // ---------------- requests ----------------
 static volatile bool s_swWant = false;
 static int s_swK, s_swSt;
@@ -816,6 +867,7 @@ static void linkRx(int k) {
   memcpy(s_body, nl + 1, len);
   s_body[len] = 0;
   if (g.kind == 0) takeUnits(k, s_body, DPC_NET_BLE);
+  else if (g.kind == 2) takeCells(k, s_body);
   else {
     snprintf(s_swMsg, sizeof(s_swMsg), "sent");
     g.polledAt = esp_timer_get_time() - 1500000;  // read the units again soon
@@ -849,6 +901,14 @@ static void task(void *) {
         linkSend(k, path, 1);
         continue;
       }
+      int cf = s_cellFocus;
+      if (cf >= 0 && cf / 100 == k && now - s_cellAt > 2000000LL && now - g.polledAt < 1500000LL) {
+        s_cellAt = now;  // the CELL screen: cells every 2 s, between the unit reads
+        char path[32];
+        snprintf(path, sizeof(path), "/api/cells?st=%d", cf % 100);
+        linkSend(k, path, 2);
+        continue;
+      }
       if (now - g.polledAt > 2000000LL) {
         g.polledAt = now;
         linkSend(k, "/api/units", 0);
@@ -878,6 +938,12 @@ static void task(void *) {
         vTaskDelay(pdMS_TO_TICKS(800));
       }
       bool ok = g.ip[0] && wifiUnits(k);
+      int cf = s_cellFocus;
+      if (ok && cf >= 0 && cf / 100 == k) {  // the CELL screen over Wi-Fi
+        char url[64];
+        snprintf(url, sizeof(url), "http://%s/api/cells?st=%d", g.ip, cf % 100);
+        if (httpGet(url, s_body, sizeof(s_body)) > 0) takeCells(k, s_body);
+      }
       if (!ok) {
         missing = true;
         if (g.net == DPC_NET_WIFI) { g.net = DPC_NET_LOOKING; bump(); }

@@ -820,6 +820,12 @@ void bluetti_ble_quiet(bool on) {
     ble_gap_disc_cancel();
     s_scanning = false;
   }
+  // Firmware download: the C6 spends air time on every link's connection events,
+  // keepalives or not. Let the Tab5's own links go (no scan = no reconnect); they
+  // come back after the restart, or when quiet ends if the download failed.
+  if (on)
+    for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+      if (L[i].in_use && !L[i].relay && L[i].conn != BLE_HS_CONN_HANDLE_NONE) link_terminate(L[i]);
 }
 
 // ---- a link for something other than a BLUETTI (the OBD-II adapter) ----

@@ -555,7 +555,7 @@ static void heapInfo(unsigned &freeKB, unsigned &maxKB) {
 // Events are queued from any task and written by the UI loop (eventsFlush).
 struct UiEvent {
   int8_t unit;  // 0-based, -1 = not about one unit
-  char text[40];
+  char text[200];  // a black box line is long
   char src[12];
 };
 static QueueHandle_t g_evQ = nullptr;
@@ -2852,7 +2852,7 @@ static volatile uint32_t s_alsFrames = 0;
 #define ALS_INFLIGHT 0x414C5331u
 static __NOINIT_ATTR uint32_t s_alsInflight;
 #include "bluetti_bb.h"
-__NOINIT_ATTR bb_t g_bb;
+RTC_NOINIT_ATTR bb_t g_bb;  // LP memory: kept over every restart except a power cut
 static const char *bbName(int slot, int code) {
   static const char *m[] = {"?", "ui draw", "sd log", "backup", "events", "wifi", "pc app", "loop", "idle"};
   static const char *b[] = {"?", "send", "wait reply", "reply ok", "no reply", "connect", "between polls"};
@@ -6963,7 +6963,7 @@ static void eventsFlush() {
     char ts[24] = "no clock";
     struct tm t;
     if (nowTm(&t)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &t);
-    char line[160];
+    char line[300];
     if (e.unit >= 0)
       snprintf(line, sizeof(line), "%s No.%d %s%s%s%s", ts, e.unit + 1, e.text, e.src[0] ? " (" : "", e.src,
                e.src[0] ? ")" : "");
@@ -7289,6 +7289,8 @@ static void uiMain(void *) {
       ui_event(-1, "light sensor off (froze with camera)", "");
     }
     s_alsInflight = 0;
+    if (abnormal && g_bb.magic != 0xB1ACB0C5)
+      ui_event(-1, "blackbox: empty - the power was cut (power button or supply), not a freeze", "");
     if (abnormal && g_bb.magic == 0xB1ACB0C5) {
       static const char *sn[BB_SLOTS] = {"main", "ble0", "ble1", "cam", "net", "sd"};
       char line[200];

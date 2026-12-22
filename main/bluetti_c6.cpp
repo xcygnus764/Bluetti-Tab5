@@ -251,6 +251,7 @@ void bluetti_c6_install_std(void) { s_file = "std.txt"; start(JOB_INSTALL, C6FW_
 void bluetti_c6_install_mid(void) { s_file = "mid.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 
 // ---- the C6's RAM ----
+extern "C" void ui_event(int unit, const char *what, const char *src);
 #include "esp_hosted_misc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -259,11 +260,22 @@ static volatile int s_c6Free = -1, s_c6Large = -1, s_c6Min = -1;
 static void c6mem_task(void *) {
   vTaskDelay(pdMS_TO_TICKS(20000));  // after the start-up
   int fails = 0;
+  bool told = false;
   for (;;) {
     esp_hosted_config_mem_monitor_t cfg = {};
     cfg.config = ESP_HOSTED_MEMMONITOR_NO_CHANGE;  // only read the current values
     esp_hosted_curr_mem_info_t cur = {};
-    if (esp_hosted_set_mem_monitor(&cfg, &cur) == ESP_OK && cur.curr_internal.cap_8bit.free_size) {
+    esp_err_t e = esp_hosted_set_mem_monitor(&cfg, &cur);
+    if (!told) {  // the first answer to EVENTS, so a "C6: -" can be explained
+      told = true;
+      char m[160];
+      snprintf(m, sizeof(m), "C6 RAM: %s - internal free %u B, largest %u B, total free %u B", esp_err_to_name(e),
+               (unsigned)cur.curr_internal.cap_8bit.free_size, (unsigned)cur.curr_internal.cap_8bit.largest_free_block,
+               (unsigned)cur.curr_total_heap_size);
+      ui_event(-1, m, "");
+    }
+    if (e == ESP_OK && (cur.curr_internal.cap_8bit.free_size || cur.curr_total_heap_size)) {
+      if (!cur.curr_internal.cap_8bit.free_size) cur.curr_internal.cap_8bit.free_size = cur.curr_total_heap_size;
       int f = (int)(cur.curr_internal.cap_8bit.free_size / 1024);
       s_c6Free = f;
       s_c6Large = (int)(cur.curr_internal.cap_8bit.largest_free_block / 1024);

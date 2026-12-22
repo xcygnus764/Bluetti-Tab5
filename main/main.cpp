@@ -4022,11 +4022,26 @@ static char g_verPending[24] = "";       // version awaiting install confirmatio
 static ota_state_t g_otaLastState = (ota_state_t)-1;
 static int g_otaLastProg = -1;
 static lv_obj_t *g_cpuLbl = nullptr;  // FIRMWARE screen: "CPU MAX / ECO / SLEEP", kept current
+static lv_obj_t *g_ramLbl = nullptr;  // FIRMWARE screen: the RAM line (C6 part read every 30 s)
+static void ramText(char *hl, int n) {
+  char hp[96];
+  bluetti_heap_text(hp, sizeof(hp));
+  int cf, cl, cm;
+  if (bluetti_c6_mem(&cf, &cl, &cm)) snprintf(hl, n, "RAM  %s   C6: free %dK (lowest %dK), largest %dK", hp, cf, cm, cl);
+  else snprintf(hl, n, "RAM  %s   C6: -", hp);
+}
 static void cpuText(char *b, int n) {
   snprintf(b, n, "CPU %s  (power save %s)  BT scan %s", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off",
            bluetti_ble_scan_light() ? "light" : "full");
 }
 static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
+  static uint32_t ramAt = 0;
+  if (g_ramLbl && lv_tick_elaps(ramAt) > 5000) {  // the RAM line every 5 s
+    ramAt = lv_tick_get();
+    char b[180];
+    ramText(b, sizeof(b));
+    lv_label_set_text(g_ramLbl, b);
+  }
   if (g_cpuLbl) {  // the power mode changes on its own (20 s untouched): just this line
     char b[64];
     cpuText(b, sizeof(b));
@@ -4086,6 +4101,7 @@ static void showBetaWord() {
 }
 static void showUpdate() {
   g_cpuLbl = nullptr;
+  g_ramLbl = nullptr;
   g_pendingShow = showUpdate;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -4188,12 +4204,9 @@ static void showUpdate() {
     lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 250, 550);
     cpuText(pf, sizeof(pf));
     g_cpuLbl = lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 900, 570);
-    char hp[96], hl[180];  // internal RAM in pieces: what an update can get
-    bluetti_heap_text(hp, sizeof(hp));
-    int cf, cl, cm;
-    if (bluetti_c6_mem(&cf, &cl, &cm)) snprintf(hl, sizeof(hl), "RAM  %s   C6: free %dK (lowest %dK), largest %dK", hp, cf, cm, cl);
-    else snprintf(hl, sizeof(hl), "RAM  %s   C6: -", hp);
-    lbl(scr, hl, C_DIM, &lv_font_montserrat_14, 250, 570);
+    char hl[180];  // internal RAM in pieces: what an update can get
+    ramText(hl, sizeof(hl));
+    g_ramLbl = lbl(scr, hl, C_DIM, &lv_font_montserrat_14, 250, 570);
   }
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);

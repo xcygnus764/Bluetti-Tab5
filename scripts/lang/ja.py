@@ -550,3 +550,6 @@ BIG.append("CHILD %d SETTINGS"); BIG.append("CHILD %d: ADD A UNIT")
 JA.update({"downloading in the background: %d%%": "裏でダウンロード中：%d%%", "downloaded - UPDATE takes a few seconds": "ダウンロード済み - 更新は数秒で終わります"})
 JA.update({"sent at %02d:%02d (%u KB)": "%02d:%02d に送りました（%u KB）"})
 JA.update({"VOL %d": "音量 %d", "MUTE": "消音"})
+JA.update({"Set - read on the home Wi-Fi only": "設定済 - 家の Wi-Fi のときだけ取得します",
+           "Home Wi-Fi: %.32s - tap: any Wi-Fi": "家の Wi-Fi：%.32s - タップでどの Wi-Fi でも",
+           "Any Wi-Fi - tap: only this Wi-Fi": "どの Wi-Fi でも取得 - タップで今の Wi-Fi だけに"})

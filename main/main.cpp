@@ -4527,6 +4527,7 @@ static void showSettings() {
     int wt = 0, wa = -1;
     bool has = bluetti_weather_home(nullptr, nullptr, nullptr, 0);
     if (has && bluetti_weather_temp(&wt, &wa)) snprintf(sub, sizeof(sub), "now %.1f C", wt / 10.0);
+    else if (has && bluetti_weather_away()) snprintf(sub, sizeof(sub), "Set - read on the home Wi-Fi only");
     else snprintf(sub, sizeof(sub), "%s", has ? "Set - waiting for the first reading" : "Not set");
     setRow(list, y, "OUTSIDE TEMP", sub, has ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showZip(); });
   }
@@ -4634,12 +4635,23 @@ static void showZip() {
   char st[64];
   if (!has) snprintf(st, sizeof(st), "Not set");
   else if (bluetti_weather_temp(&wt, &wa)) snprintf(st, sizeof(st), "Now %.1f C  (%d min ago)", wt / 10.0, wa / 60);
+  else if (bluetti_weather_away()) snprintf(st, sizeof(st), "Set - read on the home Wi-Fi only");
   else snprintf(st, sizeof(st), "Set - waiting for the first reading");
-  lbl(scr, st, has ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 290);
-  if (has) {
-    char hw[48];
-    snprintf(hw, sizeof(hw), "Home Wi-Fi: %s", ss[0] ? ss : "any");
-    lbl(scr, hw, C_DIM, &lv_font_montserrat_28, 250, 330);
+  lbl(scr, st, has ? (bluetti_weather_away() ? C_AMBER : C_GREEN) : C_DIM, &lv_font_montserrat_28, 250, 290);
+  if (has) {  // tap: read on any Wi-Fi <-> only on the Wi-Fi joined now
+    char hw[80];
+    if (ss[0]) snprintf(hw, sizeof(hw), "Home Wi-Fi: %.32s - tap: any Wi-Fi", ss);
+    else snprintf(hw, sizeof(hw), "Any Wi-Fi - tap: only this Wi-Fi");
+    lv_obj_t *hl = lbl(scr, hw, C_SKY, &lv_font_montserrat_20, 250, 334);
+    lv_obj_add_flag(hl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(hl, 12);
+    clk(hl, [](lv_event_t *) {
+      char s2[33] = "";
+      bluetti_weather_home(nullptr, nullptr, s2, sizeof(s2));
+      bluetti_weather_set_any(s2[0] != 0);
+      bluetti_sound_tap();
+      showZip();
+    }, LV_EVENT_CLICKED, nullptr);
   }
   if (g_zipMsg[0]) lbl(scr, g_zipMsg, C_AMBER, &lv_font_montserrat_28, 250, 370);
 

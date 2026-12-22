@@ -80,7 +80,23 @@ void bluetti_weather_set_home(int lat_e5, int lon_e5) {
   snprintf(s_ssid, sizeof(s_ssid), "%s", ss ? ss : "");
   s_place[0] = 0;
   s_kick = true;
-  ESP_LOGI(T, "home set (Wi-Fi \"%s\")", s_ssid);  // the spot itself is not logged
+  ESP_LOGI(T, "home set (%s)", s_ssid[0] ? "home Wi-Fi only" : "any Wi-Fi");  // no spot, no network name
+}
+
+void bluetti_weather_set_any(bool any) {
+  const char *ss = (!any && bluetti_wifi_state() == BW_CONNECTED) ? bluetti_wifi_ssid() : "";
+  nvs_handle_t h;
+  if (nvs_open("wx", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_str(h, "ssid", ss ? ss : "");
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  snprintf(s_ssid, sizeof(s_ssid), "%s", ss ? ss : "");
+  s_kick = true;
+}
+
+bool bluetti_weather_away(void) {
+  return s_has_home && s_ssid[0] && bluetti_wifi_state() == BW_CONNECTED && strcmp(bluetti_wifi_ssid(), s_ssid) != 0;
 }
 
 void bluetti_weather_clear(void) {

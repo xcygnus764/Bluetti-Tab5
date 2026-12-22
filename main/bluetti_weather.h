@@ -16,6 +16,9 @@ const char *bluetti_weather_place(void);
 // Set (and save) home; the current Wi-Fi network becomes the "home" network.
 void bluetti_weather_set_home(int lat_e5, int lon_e5);
 void bluetti_weather_clear(void);
+// any = true: the weather is read on every Wi-Fi; false: only on the Wi-Fi joined now
+void bluetti_weather_set_any(bool any);
+bool bluetti_weather_away(void);  // a home Wi-Fi is set and the Tab5 is on another one (no readings)
 // Home from a 7-digit Japanese postal code (no hyphen), looked up with the
 // HeartRails Geo API by the weather task. False if the code is not 7 digits.
 bool bluetti_weather_lookup(const char *zip7);

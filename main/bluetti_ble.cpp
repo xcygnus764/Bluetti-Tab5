@@ -794,6 +794,9 @@ static int write_chr(Link &lk, const uint8_t *data, uint16_t len) {
 static int scan_gap_event(struct ble_gap_event *event, void *arg);
 static int conn_gap_event(struct ble_gap_event *event, void *arg);
 
+static volatile bool s_scanFullUi = false, s_scanLight = false, s_scanWantLight = false;
+void bluetti_ble_scan_full(bool on) { s_scanFullUi = on; }
+bool bluetti_ble_scan_light(void) { return s_scanning && s_scanLight; }
 static void start_scan(void) {
   ble_hs_id_infer_auto(0, &s_own_addr_type);
   struct ble_gap_disc_params p;
@@ -806,10 +809,12 @@ static void start_scan(void) {
   // nonstop active scan flooded the C6 link (NimBLE OOM drops, polls failing,
   // then "Unrecoverable host sdio state" and a restart) and left less radio
   // time for the connected units.
-  p.itvl = 160;   // 100 ms (0.625 ms units)
-  p.window = 48;  // 30 ms
+  bool light = s_scanWantLight;
+  p.itvl = light ? 2048 : 160;  // 1.28 s / 100 ms (0.625 ms units)
+  p.window = 48;                // 30 ms
   int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &p, scan_gap_event, NULL);
   s_scanning = (rc == 0);
+  s_scanLight = light;
   if (rc != 0) ESP_LOGE(T, "scan start failed rc=%d", rc);
 }
 static void maybe_scan(void) {
@@ -2537,6 +2542,36 @@ static bool try_plain_v1(Link &lk) {
 // One of these runs per radio (arg 0 = the Tab5's own C6, 1 = the CoreS3 sub unit),
 // so slow units on one radio (old AC200-type models) do not hold up the other.
 static portMUX_TYPE s_dump_mux = portMUX_INITIALIZER_UNLOCKED;
+// Every ~2 s: should the scan listen hard (something to find) or lightly?
+static void scan_tune(void) {
+  static int64_t at = 0, missSince[BLUETTI_MAX_UNITS] = {0}, childMiss = 0;
+  int64_t now = esp_timer_get_time();
+  if (now - at < 2000000LL) return;
+  at = now;
+  const int64_t GIVE_UP = 300000000LL;  // a unit gone for 5 min: probably switched off, stop listening hard
+  bool full = s_scanFullUi;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    if (!bluetti_ble_slot_valid(i) || (L[i].in_use && L[i].relay)) { missSince[i] = 0; continue; }  // the CoreS3 finds its own
+    bluetti_live_t lv;
+    bluetti_ble_get_live(i, &lv);
+    if (lv.connected) { missSince[i] = 0; continue; }
+    if (!missSince[i]) missSince[i] = now;
+    if (now - missSince[i] < GIVE_UP) full = true;
+  }
+  if (bluetti_dpc_unlinked() > 0) {
+    if (!childMiss) childMiss = now;
+    if (now - childMiss < GIVE_UP) full = true;
+  } else {
+    childMiss = 0;
+  }
+  s_scanWantLight = !full;
+  if (s_scanning && s_scanLight != s_scanWantLight && !s_connecting && !s_quiet) {
+    ble_gap_disc_cancel();
+    s_scanning = false;
+    start_scan();
+    ESP_LOGI(T, "scan: %s", s_scanLight ? "light" : "full");
+  }
+}
 static void poll_task(void *arg) {
   const int sd = (int)(intptr_t)arg;
   ESP_LOGI(T, "poll task %d started", sd);
@@ -2556,6 +2591,7 @@ static void poll_task(void *arg) {
     }
     taskEXIT_CRITICAL(&s_dump_mux);
     if (dq >= 0) do_dump(dq);  // run it before the normal polling
+    if (sd == 0) scan_tune();  // hard or light scan, as needed
     if (sd == 0) {  // SD-card logs: one task is enough
       tlog_service();
       flog_service();

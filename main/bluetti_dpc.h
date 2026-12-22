@@ -24,6 +24,7 @@ bool bluetti_dpc_on_adv(const struct ble_gap_disc_desc *d);  // true if it was a
 int bluetti_dpc_near_count(void);
 bool bluetti_dpc_near_get(int i, char *id, int idn, int *rssi, bool *registered);
 int bluetti_dpc_links(void);  // Bluetooth links held to CoreS3s now
+int bluetti_dpc_unlinked(void);  // paired CoreS3s without a Bluetooth link (the scan finds them)
 
 // ---- pairing ----
 typedef enum {

@@ -237,7 +237,13 @@ void bluetti_ble_framelog_stop(void);
 int bluetti_ble_framelog_state(int *count);
 
 void bluetti_ble_quiet(bool on);
-bool bluetti_ble_is_quiet(void);  // a firmware download has the radio  // firmware download: no scan, keepalives only
+bool bluetti_ble_is_quiet(void);
+// The scan listens hard (30 ms in 100 ms) only while it is needed: the DEVICE /
+// pairing screens are open (the UI says so here), or a registered unit or a
+// paired CoreS3 is missing (for its first 5 minutes). Otherwise it listens
+// lightly (30 ms in 1.28 s) and the radio sleeps far more.
+void bluetti_ble_scan_full(bool on);
+bool bluetti_ble_scan_light(void);  // the light scan is on now  // a firmware download has the radio  // firmware download: no scan, keepalives only
 
 // other brands heard (EcoFlow), for NEARBY.TXT only
 int bluetti_ble_other_count(void);

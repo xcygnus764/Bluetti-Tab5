@@ -162,6 +162,12 @@ int bluetti_dpc_units(int k, dpc_unit_t *out, int max) {
   return n;
 }
 unsigned bluetti_dpc_sig(void) { return s_sig; }
+int bluetti_dpc_unlinked(void) {
+  int n = 0;
+  for (int k = 0; k < s_nreg; k++)
+    if (hasKey(s_reg[k]) && s_reg[k].conn == BLE_HS_CONN_HANDLE_NONE) n++;
+  return n;
+}
 int bluetti_dpc_links(void) {
   int n = 0;
   for (int k = 0; k < s_nreg; k++)

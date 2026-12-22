@@ -3938,7 +3938,8 @@ static ota_state_t g_otaLastState = (ota_state_t)-1;
 static int g_otaLastProg = -1;
 static lv_obj_t *g_cpuLbl = nullptr;  // FIRMWARE screen: "CPU MAX / ECO / SLEEP", kept current
 static void cpuText(char *b, int n) {
-  snprintf(b, n, "CPU %s  (power save %s)", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off");
+  snprintf(b, n, "CPU %s  (power save %s)  BT scan %s", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off",
+           bluetti_ble_scan_light() ? "light" : "full");
 }
 static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
   if (g_cpuLbl) {  // the power mode changes on its own (20 s untouched): just this line
@@ -8272,6 +8273,8 @@ static void uiMain(void *) {
       }
     }
     bluetti_power_tick(lv_display_get_inactive_time(NULL), g_slept);
+    // listen hard for nearby devices only while a screen that lists them is open
+    bluetti_ble_scan_full(g_lastShow == showDevice || g_lastShow == showDpcPair || g_lastShow == showChildNear);
     bb_mark(BB_MAIN, 2);
     sdLogTick();  // CSV logging to SD, once a minute
     bb_mark(BB_MAIN, 3);

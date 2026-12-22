@@ -147,3 +147,11 @@ CONFIG_CAMERA_SC202CS=y
 # and the camera takes some too): keep NimBLE's host memory in PSRAM.
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 # CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set
+
+# Firmware download speed: the default TCP receive window (4 segments, 5760 B)
+# let only ~6 KB be in flight, so the 5 MB image crawled whenever the round
+# trip to GitHub was long (phone tethering). 32 KB window, lwIP buffers in PSRAM
+# (internal RAM is short).
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32

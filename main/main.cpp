@@ -1588,7 +1588,7 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   lbl(scr, hub, C_DIM, CG_SMALL, mx, 466);
   // buttons: POWER and SILENT share register 15600; REVERSE is shown only
   int by = 504, bh = 202, bw = 335, gx = 22;
-  const char *names[2] = {"POWER", "SILENT"};
+  const char *names[2] = {"SYSTEM", "SILENT"};
   for (int i = 0; i < 2; i++) {
     int v = cgState(L, i);
     bool on = v == 1;

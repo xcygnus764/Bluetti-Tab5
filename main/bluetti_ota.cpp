@@ -533,6 +533,7 @@ static void pend_and_restart(const char *leaf) {
   s_state = OTA_UPDATING;
   s_progress = 0;
   ui_event(-1, "update: restarting to download with clean memory", "");
+  bluetti_camera_hold(true);       // never restart with a camera frame in flight
   vTaskDelay(pdMS_TO_TICKS(800));  // the event is written and the screen says so
   bluetti_ble_prepare_reboot();
   vTaskDelay(pdMS_TO_TICKS(700));
@@ -595,6 +596,7 @@ static void go_task(void *) {
       s_progress = 100;
       s_state = OTA_DONE;
       ui_event(-1, "update: switched to the background download, restarting", "");
+      bluetti_camera_hold(true);  // a restart mid-frame crashed the Tab5 (PANIC at 02:09)
       vTaskDelay(pdMS_TO_TICKS(800));
       bluetti_ble_prepare_reboot();
       vTaskDelay(pdMS_TO_TICKS(1200));
@@ -635,7 +637,7 @@ void bluetti_ota_apply(void) {  // install the latest published image
   }
   if (s_going) return;
   s_going = true;
-  if (xTaskCreate(go_task, "ota_go", 4096, nullptr, 4, nullptr) != pdPASS) {
+  if (xTaskCreate(go_task, "ota_go", 6144, nullptr, 4, nullptr) != pdPASS) {
     s_going = false;
     start_failed();
   }

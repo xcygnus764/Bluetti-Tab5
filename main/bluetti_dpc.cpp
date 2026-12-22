@@ -780,23 +780,93 @@ static void takeCells(int k, const char *body) {
   if (ch) bump();
 }
 
+// ---------------- the unit on the single-unit screen ----------------
+static volatile int s_detFocus = -1;
+static int64_t s_detAt = 0;
+static int s_detCode = -1;
+static dpc_detail_t s_det = {};
+void bluetti_dpc_detail_focus(int code) {
+  if (code != s_detFocus) {
+    taskENTER_CRITICAL(&s_mux);
+    s_detFocus = code;
+    s_detCode = -1;
+    memset(&s_det, 0, sizeof(s_det));
+    taskEXIT_CRITICAL(&s_mux);
+    s_detAt = 0;
+  }
+}
+bool bluetti_dpc_detail(int code, dpc_detail_t *out) {
+  taskENTER_CRITICAL(&s_mux);
+  bool ok = code == s_detCode && s_det.valid;
+  if (ok) *out = s_det;
+  taskEXIT_CRITICAL(&s_mux);
+  return ok;
+}
+static void takeDetail(int k, const char *b) {
+  if (!jnum(b, "ok", 0)) return;
+  dpc_detail_t d = {};
+  d.valid = true;
+  jstr(b, "model", d.model, sizeof(d.model));
+  d.connected = jnum(b, "connected", 0);
+  d.soc = jnum(b, "soc", -1);
+  d.temp = jnum(b, "temp", -100);
+  d.acIn = jnum(b, "acIn", 0);
+  d.acOut = jnum(b, "acOut", 0);
+  d.dcIn = jnum(b, "dcIn", 0);
+  d.dcOut = jnum(b, "dcOut", 0);
+  d.ac = jnum(b, "ac", -1);
+  d.dc = jnum(b, "dc", -1);
+  d.hasLed = jnum(b, "hasLed", 0);
+  d.led = jnum(b, "led", -1);
+  d.remWh = jnum(b, "remWh", -1);
+  d.calcPct10 = jnum(b, "calcPct10", -1);
+  d.hourIn = jnum(b, "hourIn", 0);
+  d.hourOut = jnum(b, "hourOut", 0);
+  d.totIn = jnum(b, "totIn", 0);
+  d.totOut = jnum(b, "totOut", 0);
+  d.packV = jnum(b, "packV", -1);
+  d.packI = jnum(b, "packI", 0);
+  d.chg = jnum(b, "chg", -1);
+  d.capWh = jnum(b, "capWh", 0);
+  d.tlOk = jnum(b, "tlOk", 0);
+  d.tlSt = jnum(b, "tlSt", 0);
+  d.tlChg = jnum(b, "tlChg", 0);
+  d.tlIdle = jnum(b, "tlIdle", 0);
+  d.tlMin = jnum(b, "tlMin", 0);
+  int code = k * 100 + jnum(b, "st", 0);
+  taskENTER_CRITICAL(&s_mux);
+  bool ch = code != s_detCode || memcmp(&d, &s_det, sizeof(d)) != 0;
+  s_det = d;
+  s_detCode = code;
+  taskEXIT_CRITICAL(&s_mux);
+  if (ch) bump();
+}
+
 // ---------------- requests ----------------
 static volatile bool s_swWant = false;
-static int s_swK, s_swSt;
-static bool s_swAc, s_swOn;
+static int s_swK;
+static char s_swPath[64];
 static char s_swMsg[48] = "";
-bool bluetti_dpc_switch(int k, int st, bool ac, bool on) {
+static bool queueCmd(int k, const char *path) {
   if (s_swWant || k < 0 || k >= s_nreg) return false;
   dpc_net_t n = s_reg[k].net;
   if (n != DPC_NET_BLE && n != DPC_NET_WIFI) return false;
   s_swK = k;
-  s_swSt = st;
-  s_swAc = ac;
-  s_swOn = on;
+  snprintf(s_swPath, sizeof(s_swPath), "%s", path);
   snprintf(s_swMsg, sizeof(s_swMsg), "sending...");
   s_swWant = true;
   bump();
   return true;
+}
+bool bluetti_dpc_switch(int k, int st, bool ac, bool on) {
+  char p[64];
+  snprintf(p, sizeof(p), "/api/%s?st=%d&on=%d&confirm=1", ac ? "ac" : "dc", st, on ? 1 : 0);
+  return queueCmd(k, p);
+}
+bool bluetti_dpc_led(int k, int st, int mode) {
+  char p[64];
+  snprintf(p, sizeof(p), "/api/led?st=%d&m=%d", st, mode & 3);
+  return queueCmd(k, p);
 }
 const char *bluetti_dpc_switch_msg(void) { return s_swMsg; }
 
@@ -868,9 +938,11 @@ static void linkRx(int k) {
   s_body[len] = 0;
   if (g.kind == 0) takeUnits(k, s_body, DPC_NET_BLE);
   else if (g.kind == 2) takeCells(k, s_body);
+  else if (g.kind == 3) takeDetail(k, s_body);
   else {
     snprintf(s_swMsg, sizeof(s_swMsg), "sent");
     g.polledAt = esp_timer_get_time() - 1500000;  // read the units again soon
+    s_detAt = 0;
     bump();
   }
 }
@@ -894,11 +966,17 @@ static void task(void *) {
         continue;
       }
       if (s_swWant && s_swK == k) {
-        char path[64];
-        snprintf(path, sizeof(path), "/api/%s?st=%d&on=%d&confirm=1", s_swAc ? "ac" : "dc", s_swSt, s_swOn ? 1 : 0);
-        evlog("CoreS3 %d (%s) unit %d %s %s (Bluetooth)", g.num, g.id, s_swSt, s_swAc ? "AC" : "DC", s_swOn ? "on" : "off");
+        evlog("CoreS3 %d (%s): %s (Bluetooth)", g.num, g.id, s_swPath);
         s_swWant = false;
-        linkSend(k, path, 1);
+        linkSend(k, s_swPath, 1);
+        continue;
+      }
+      int df = s_detFocus;
+      if (df >= 0 && df / 100 == k && now - s_detAt > 1500000LL) {  // the single-unit screen: every 1.5 s
+        s_detAt = now;
+        char path[32];
+        snprintf(path, sizeof(path), "/api/unit?st=%d", df % 100);
+        linkSend(k, path, 3);
         continue;
       }
       int cf = s_cellFocus;
@@ -909,7 +987,8 @@ static void task(void *) {
         linkSend(k, path, 2);
         continue;
       }
-      if (now - g.polledAt > 2000000LL) {
+      // the unit list: every 2 s, every 5 s while one unit is followed closely
+      if (now - g.polledAt > ((df >= 0 && df / 100 == k) ? 5000000LL : 2000000LL)) {
         g.polledAt = now;
         linkSend(k, "/api/units", 0);
       }
@@ -928,16 +1007,20 @@ static void task(void *) {
       }
       if (s_swWant && s_swK == k && g.ip[0]) {
         char url[96], b[256];
-        snprintf(url, sizeof(url), "http://%s/api/%s?st=%d&on=%d&confirm=1", g.ip, s_swAc ? "ac" : "dc", s_swSt,
-                 s_swOn ? 1 : 0);
+        snprintf(url, sizeof(url), "http://%s%s", g.ip, s_swPath);
         int r = httpGet(url, b, sizeof(b));
         snprintf(s_swMsg, sizeof(s_swMsg), r >= 0 ? "sent" : "no answer from the CoreS3");
-        evlog("CoreS3 %d (%s) unit %d %s %s (Wi-Fi): %s", g.num, g.id, s_swSt, s_swAc ? "AC" : "DC",
-              s_swOn ? "on" : "off", r >= 0 ? "sent" : "no answer");
+        evlog("CoreS3 %d (%s): %s (Wi-Fi): %s", g.num, g.id, s_swPath, r >= 0 ? "sent" : "no answer");
         s_swWant = false;
         vTaskDelay(pdMS_TO_TICKS(800));
       }
       bool ok = g.ip[0] && wifiUnits(k);
+      int dfw = s_detFocus;
+      if (ok && dfw >= 0 && dfw / 100 == k) {  // the single-unit screen over Wi-Fi
+        char url[64];
+        snprintf(url, sizeof(url), "http://%s/api/unit?st=%d", g.ip, dfw % 100);
+        if (httpGet(url, s_body, sizeof(s_body)) > 0) takeDetail(k, s_body);
+      }
       int cf = s_cellFocus;
       if (ok && cf >= 0 && cf / 100 == k) {  // the CELL screen over Wi-Fi
         char url[64];

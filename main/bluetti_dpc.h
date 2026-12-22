@@ -69,4 +69,16 @@ typedef struct {
 } dpc_cells_t;
 void bluetti_dpc_cells_focus(int code);  // -1 = none
 bool bluetti_dpc_cells(int code, dpc_cells_t *out);
+// everything the single-unit screen shows, for the unit on it (/api/unit)
+typedef struct {
+  bool valid, connected;
+  char model[24];
+  int soc, temp, acIn, acOut, dcIn, dcOut, ac, dc, hasLed, led;
+  int remWh, calcPct10, hourIn, hourOut, totIn, totOut, packV, packI, chg, capWh;
+  bool tlOk, tlSt, tlChg, tlIdle;
+  int tlMin;
+} dpc_detail_t;
+void bluetti_dpc_detail_focus(int code);  // -1 = none
+bool bluetti_dpc_detail(int code, dpc_detail_t *out);
+bool bluetti_dpc_led(int k, int st, int mode);  // built-in light 0 off, 1 cool, 2 warm, 3 SOS
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

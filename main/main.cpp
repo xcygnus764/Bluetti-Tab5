@@ -985,6 +985,8 @@ static void showZip();
 // g_remote: -1 = a Tab5 unit (cur) is on screen, else CoreS3 k and its unit st as k * 100 + st.
 static int g_remote = -1;
 static int remoteList(int *codes, int max);
+static void remoteSwitch(int code, bool ac);
+static void remoteLed(int code);
 static void onStationTap(lv_event_t *) {
   // On the dashboard the station button cycles to the next unit. From a
   // sub-screen it is "back to this unit", so return without advancing.
@@ -1017,6 +1019,10 @@ static bool liveUnit(int u);  // unit u is the live BLE-connected station
 // Control handlers update local state immediately (optimistic) so the UI flips
 // at once, then send to the station; the next poll read-back confirms/corrects.
 static void onAC(lv_event_t *) {
+  if (g_remote >= 0) {
+    remoteSwitch(g_remote, true);
+    return;
+  }
   bool live = liveUnit(cur);
   bool nv = !units[cur].acOn;
   units[cur].acOn = nv;
@@ -1031,6 +1037,10 @@ static void onAC(lv_event_t *) {
   showDashboard();
 }
 static void onDC(lv_event_t *) {
+  if (g_remote >= 0) {
+    remoteSwitch(g_remote, false);
+    return;
+  }
   bool live = liveUnit(cur);
   bool nv = !units[cur].dcOn;
   units[cur].dcOn = nv;
@@ -1045,6 +1055,10 @@ static void onDC(lv_event_t *) {
   showDashboard();
 }
 static void onLED(lv_event_t *) {
+  if (g_remote >= 0) {
+    remoteLed(g_remote);
+    return;
+  }
   int m = (units[cur].ledMode + 1) & 3;  // off -> cool -> warm -> SOS -> off
   units[cur].ledMode = m;
   units[cur].ledOn = (m != 0);
@@ -2143,6 +2157,22 @@ static void remoteSwitch(int code, bool ac) {
   snprintf(t, sizeof(t), "CoreS3 %d unit %d %s %s", bluetti_dpc_num(code / 100), code % 100, ac ? "AC" : "DC", nv ? "ON" : "OFF");
   ui_event(-1, t, "screen");
 }
+static void remoteLed(int code) {  // off -> cool -> warm -> SOS -> off, as on the Tab5's units
+  dpc_detail_t d;
+  if (!bluetti_dpc_detail(code, &d) || !d.connected || !d.hasLed) {
+    bluetti_sound_error();
+    return;
+  }
+  int m = ((d.led > 0 ? d.led : 0) + 1) & 3;
+  if (!bluetti_dpc_led(code / 100, code % 100, m)) {
+    bluetti_sound_error();
+    return;
+  }
+  bluetti_sound_led();
+  char t[48];
+  snprintf(t, sizeof(t), "CoreS3 %d unit %d LED %d", bluetti_dpc_num(code / 100), code % 100, m);
+  ui_event(-1, t, "screen");
+}
 static void onRemoteAc(lv_event_t *e) { remoteSwitch((int)(intptr_t)lv_event_get_user_data(e), true); }
 static void onRemoteDc(lv_event_t *e) { remoteSwitch((int)(intptr_t)lv_event_get_user_data(e), false); }
 static void showDashboard();
@@ -2150,76 +2180,62 @@ static void onPickRemote(lv_event_t *e) {
   g_remote = (int)(intptr_t)lv_event_get_user_data(e);
   showDashboard();
 }
-static void showCell();
-static void onRemoteCell(lv_event_t *) { showCell(); }
-static const char *remoteVia(int k) { return bluetti_dpc_net(k) == DPC_NET_BLE ? "Bluetooth" : "Wi-Fi"; }
-static void remoteBtn(lv_obj_t *scr, int x, int y, int w, int h, const char *txt, bool on, lv_event_cb_t cb, int code) {
-  bool lt = g_hiCon == 2;
-  lv_obj_t *b = panel(scr, x, y, w, h, lt ? (on ? RAW(0x26A86B) : RAW(0x5E8FE8)) : (on ? 0x0E2A1C : C_TILE),
-                      lt ? (on ? RAW(0x16804F) : RAW(0x3F6FCB)) : (on ? C_GREEN : C_TILE_BD));
-  lv_obj_set_style_border_width(b, 2, 0);
-  lv_obj_center(lbl(b, txt, lt ? RAW(0xFFFFFF) : (on ? C_GREEN : C_GRAYTX), &lv_font_montserrat_48, 0, 0));
-  clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)code);
-}
-// the single-unit screen for a CoreS3's unit
-static void showRemoteDash(lv_obj_t *scr) {
-  g_remoteSig = bluetti_dpc_sig();
-  const int mx = 228;
-  int k = g_remote / 100, st = g_remote % 100;
-  dpc_unit_t u;
-  bool ok = remoteUnit(g_remote, &u);
-  char t[64];
-  snprintf(t, sizeof(t), "Child %d-%d  %.14s", bluetti_dpc_num(k), st, ok ? u.model : "");
-  lv_obj_t *hl = lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
-  lv_obj_update_layout(hl);
-  int hx = mx + lv_obj_get_width(hl) + 28;
-  if (!ok || !u.connected) {
-    lbl(scr, ok ? "not connected to the CoreS3" : "CoreS3 not in reach", C_AMBER, &lv_font_montserrat_28, mx, 180);
-    return;
-  }
-  uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
-  snprintf(t, sizeof(t), "%d%%", u.soc);
-  lbl(scr, t, socCol, &lv_font_montserrat_48, hx, 71);
-  int in = u.acIn + u.dcIn, out = u.acOut + u.dcOut;
-  const char *state = in > 0 ? "CHG" : out > 0 ? "DISCHG" : "IDLE";
-  lv_obj_t *sl = lbl(scr, state, in > 0 ? C_GREEN : out > 0 ? C_SKY : C_DIM, &lv_font_montserrat_48, 0, 0);
-  lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -30, 71);
-  snprintf(t, sizeof(t), "via CoreS3 %d (%s)", bluetti_dpc_num(k), remoteVia(k));
-  lbl(scr, t, C_DIM, &lv_font_montserrat_20, mx, 128);
-  const int gx = 22, tw = 335, th = 104;
-  char v[24];
-  snprintf(v, sizeof(v), "%d W", u.acIn);
-  tile(scr, mx, 162, tw, th, "AC IN", v, C_GREEN);
-  snprintf(v, sizeof(v), "%d W", u.dcIn);
-  tile(scr, mx + tw + gx, 162, tw, th, "DC IN", v, C_GREEN);
-  snprintf(v, sizeof(v), "%d W", in);
-  tile(scr, mx + 2 * (tw + gx), 162, tw, th, "TOTAL IN", v, C_GREEN);
-  snprintf(v, sizeof(v), "%d W", u.acOut);
-  tile(scr, mx, 162 + th + gx, tw, th, "AC OUT", v, C_SKY);
-  snprintf(v, sizeof(v), "%d W", u.dcOut);
-  tile(scr, mx + tw + gx, 162 + th + gx, tw, th, "DC OUT", v, C_SKY);
-  snprintf(v, sizeof(v), "%d W", out);
-  tile(scr, mx + 2 * (tw + gx), 162 + th + gx, tw, th, "TOTAL OUT", v, C_SKY);
-  int by = 162 + 2 * (th + gx) + 10;
-  if (u.ac >= 0) remoteBtn(scr, mx, by, 520, 150, u.ac > 0 ? "AC ON" : "AC OFF", u.ac > 0, onRemoteAc, g_remote);
-  if (u.dc >= 0) remoteBtn(scr, mx + 532, by, 520, 150, u.dc > 0 ? "DC ON" : "DC OFF", u.dc > 0, onRemoteDc, g_remote);
-  const char *m = bluetti_dpc_switch_msg();
-  if (m[0]) lbl(scr, m, C_DIM, &lv_font_montserrat_20, mx, by + 162);
-  lv_obj_t *cb = panel(scr, 1037, 118, 240, 40, 0x082630, C_CYAN);  // the cells it reads for us
-  lv_obj_center(lbl(cb, "CELL >", C_CYAN, &lv_font_montserrat_20, 0, 0));
-  clk(cb, onRemoteCell, LV_EVENT_CLICKED, nullptr);
-}
 static void showDashboard() {
   g_pendingShow = showDashboard;
   g_screen = 0;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, false);
-  if (g_remote >= 0) {
-    showRemoteDash(scr);
-    return;
+  // A CoreS3's unit: the same screen, from what the CoreS3 reports (/api/unit)
+  static Unit s_ru;
+  dpc_detail_t rd = {};
+  const bool remote = g_remote >= 0;
+  if (remote) {
+    g_remoteSig = bluetti_dpc_sig();
+    bool okd = bluetti_dpc_detail(g_remote, &rd);
+    dpc_unit_t ru = {};
+    bool oku = remoteUnit(g_remote, &ru);
+    memset(&s_ru, 0, sizeof(s_ru));
+    if (okd) {
+      snprintf(s_ru.model, sizeof(s_ru.model), "%s", rd.model);
+      s_ru.soc = rd.soc;
+      s_ru.tempC = rd.temp;
+      s_ru.acInW = rd.acIn;
+      s_ru.acOutW = rd.acOut;
+      s_ru.dcInW = rd.dcIn;
+      s_ru.dcOutW = rd.dcOut;
+      s_ru.acOn = rd.ac > 0;
+      s_ru.dcOn = rd.dc > 0;
+      s_ru.ledMode = rd.led > 0 ? rd.led : 0;
+      s_ru.ledOn = rd.led > 0;
+      s_ru.remainKWh = rd.remWh >= 0 ? rd.remWh / 1000.0f : 0;
+      s_ru.calcPct = rd.calcPct10 >= 0 ? rd.calcPct10 / 10.0f : (float)rd.soc;
+      s_ru.hourInWh = rd.hourIn;
+      s_ru.hourOutWh = rd.hourOut;
+      s_ru.totalInWh = rd.totIn;
+      s_ru.totalOutWh = rd.totOut;
+      s_ru.packV = rd.packV > 0 ? rd.packV : 0;
+      s_ru.packI = rd.packI;
+      s_ru.charging = rd.chg == 1 || (rd.chg < 0 && rd.acIn + rd.dcIn > rd.acOut + rd.dcOut);
+    } else if (oku) {  // the first moment: the list's values
+      snprintf(s_ru.model, sizeof(s_ru.model), "%s", ru.model);
+      s_ru.soc = ru.soc;
+      s_ru.tempC = -100;
+      s_ru.acInW = ru.acIn;
+      s_ru.acOutW = ru.acOut;
+      s_ru.dcInW = ru.dcIn;
+      s_ru.dcOutW = ru.dcOut;
+      s_ru.acOn = ru.ac > 0;
+      s_ru.dcOn = ru.dc > 0;
+      s_ru.charging = ru.acIn + ru.dcIn > ru.acOut + ru.dcOut;
+      rd.connected = ru.connected;
+    } else {
+      snprintf(s_ru.model, sizeof(s_ru.model), "---");
+      s_ru.soc = 0;
+      s_ru.tempC = -100;
+    }
   }
-  {
+  if (!remote) {
     bluetti_live_t Lg;
     bluetti_ble_get_live(cur, &Lg);
     if (Lg.isCharger) {
@@ -2231,16 +2247,18 @@ static void showDashboard() {
       return;
     }
   }
-  Unit &u = units[cur];
-  g_dashShown = u;  // sync snapshot so the live loop won't redraw until data moves
-  g_dashShownCur = cur;
-  g_dashShownPanel = panelMode;
+  Unit &u = remote ? s_ru : units[cur];
+  if (!remote) {
+    g_dashShown = u;  // sync snapshot so the live loop won't redraw until data moves
+    g_dashShownCur = cur;
+    g_dashShownPanel = panelMode;
+  }
 
   const int mx = 228, gx = 22, tw = 335, th = 104, bw = 335;
   char buf[24];
 
   const int hy = 71;  // single header row, all at 48 pt; centred between the status bar (56) and the first tile row (142)
-  bool curLive = liveUnit(cur);
+  bool curLive = remote ? rd.connected : liveUnit(cur);
   bool discharging = (u.acOutW + u.dcOutW) > 0;
   uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
   // abbreviated state so the whole row fits on one line even for long models
@@ -2248,7 +2266,8 @@ static void showDashboard() {
   uint32_t dcol = !curLive ? C_AMBER : (u.charging ? C_GREEN : discharging ? C_SKY : C_DIM);
   int hx = mx;
   char um[48];
-  snprintf(um, sizeof(um), "Unit %d  %.14s", cur + 1, u.model);
+  if (remote) snprintf(um, sizeof(um), "C%d-%d  %.14s", bluetti_dpc_num(g_remote / 100), g_remote % 100, u.model);
+  else snprintf(um, sizeof(um), "Unit %d  %.14s", cur + 1, u.model);
   lv_obj_t *uml = lbl(scr, um, C_LIGHT, &lv_font_montserrat_48, hx, hy);
   lv_obj_update_layout(uml);
   hx += lv_obj_get_width(uml) + 28;
@@ -2259,10 +2278,19 @@ static void showDashboard() {
   lv_obj_t *dstl = lbl(scr, dstate, dcol, &lv_font_montserrat_48, hx, hy);
 
   // time to full / empty — CoreS3 style: one figure, station estimate or our own
-  bluetti_live_t Lc;
-  bluetti_ble_get_live(cur, &Lc);
-  int capc = effCap(cur, Lc.model);  // main + expansion battery
-  TimeEst te = timeEstimate(cur, Lc, capc);
+  TimeEst te;
+  if (remote) {  // the CoreS3's own figure (the station's, or its last-hour average)
+    te.ok = rd.valid && rd.tlOk;
+    te.station = rd.tlSt;
+    te.charging = rd.tlChg;
+    te.idle = rd.tlIdle;
+    te.hours = rd.tlMin / 60.0f;
+  } else {
+    bluetti_live_t Lc;
+    bluetti_ble_get_live(cur, &Lc);
+    int capc = effCap(cur, Lc.model);  // main + expansion battery
+    te = timeEstimate(cur, Lc, capc);
+  }
   char lf[40];
   const char *lword = nullptr;  // LEFT / FULL, drawn smaller in front of the time
   uint32_t tcol = 0xEAFFF8;
@@ -2372,7 +2400,7 @@ static void showDashboard() {
   } btns[3] = {
       {"AC", "ON", "OFF", u.acOn, 0x06261B, C_GREEN, C_GREEN, onAC},
       {"DC", "ON", "OFF", u.dcOn, 0x06261B, C_GREEN, C_GREEN, onDC},
-      {"LED", ledName(cur, 1), "OFF", u.ledOn, 0x231A06, C_AMBER, C_AMBER, onLED},
+      {"LED", ledName(remote ? -1 : cur, 1), "OFF", u.ledOn, 0x231A06, C_AMBER, C_AMBER, onLED},
   };
   for (int i = 0; i < 3; i++) {
     uint32_t bg = btns[i].state ? btns[i].onBg : 0x0C141B;
@@ -2388,7 +2416,8 @@ static void showDashboard() {
     lv_obj_set_style_border_width(bt, 2, 0);
     lv_obj_t *n = lbl(bt, btns[i].name, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(n, LV_ALIGN_TOP_MID, 0, 58);
-    const char *sub = (i == 2) ? ledName(cur, u.ledMode) : (btns[i].state ? btns[i].on : btns[i].off);
+    const char *sub = (i == 2) ? ledName(remote ? -1 : cur, u.ledMode) : (btns[i].state ? btns[i].on : btns[i].off);
+    if (remote && i == 2 && !rd.hasLed) sub = "---";  // this model has no built-in light
     lv_obj_t *s = lbl(bt, sub, tx, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(s, LV_ALIGN_TOP_MID, 0, 118);
     clkq(bt, btns[i].cb, LV_EVENT_CLICKED, nullptr);  // AC/DC/LED play their own sound
@@ -7915,6 +7944,7 @@ static void uiMain(void *) {
     // station's ~1s updates); overview/sub-screens clear it for fair rotation
     bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) && g_remote < 0 ? cur : -1, g_screen == 3 && g_remote < 0);
     bluetti_dpc_cells_focus(g_screen == 3 && g_remote >= 0 ? g_remote : -1);
+    bluetti_dpc_detail_focus(g_screen == 0 && g_remote >= 0 ? g_remote : -1);
     bool moved = applyLive();
     // Rebuilding a screen under a finger loses the tap, and no touch is read while
     // it is drawn: wait for the finger, and draw only what really changed.

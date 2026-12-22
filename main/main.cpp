@@ -8531,14 +8531,14 @@ static void uiMain(void *) {
     if (beat % 100 == 50) expAutoTick();
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     // Background firmware check so the dashboard can flag a new version without a
-    // manual CHECK: ~20s after boot, then every 3h. Skipped on sub-screens (the
+    // manual CHECK: ~20s after boot, then every 15 min. Skipped on sub-screens (the
     // FIRMWARE screen runs its own check) and while an update is in progress.
     if (beat % 100 == 0 && bluetti_wifi_state() == BW_CONNECTED && g_screen != 2) {
       static int64_t s_fwChkAt = 0;
       ota_state_t os = bluetti_ota_state();
       if (os != OTA_CHECKING && os != OTA_UPDATING) {
         int64_t nowu = esp_timer_get_time();
-        bool due = s_fwChkAt == 0 ? (nowu > 20000000LL) : (nowu - s_fwChkAt > 10800000000LL);
+        bool due = s_fwChkAt == 0 ? (nowu > 20000000LL) : (nowu - s_fwChkAt > 900000000LL);
         if (due) { s_fwChkAt = nowu; bluetti_ota_check(); }
       }
       bool was = g_fwNew;

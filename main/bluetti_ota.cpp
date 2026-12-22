@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
+#include "esp_app_desc.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "esp_crt_bundle.h"
@@ -247,6 +248,42 @@ static void latest_leaf(char *out, size_t n) {
   if (strcmp(s_chan, "beta") == 0 && s_latest[0]) snprintf(out, n, "builds/%s.bin", s_latest);
   else snprintf(out, n, "bluetti-tab5.bin");
 }
+// "Downloaded already" kept over a restart (NVS btota: rdyv version, rdyp slot,
+// rdyh the image's ELF hash), so the same version is not fetched twice (5 MB,
+// often over a phone's tethering). Believed only while the slot still holds that
+// very image; switching to it verifies the whole image again.
+static void ready_clear(void) {
+  nvs_handle_t h;
+  if (nvs_open("btota", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_erase_key(h, "rdyv");
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void ready_save(const esp_partition_t *part) {
+  esp_app_desc_t d;
+  nvs_handle_t h;
+  if (esp_ota_get_partition_description(part, &d) != ESP_OK || nvs_open("btota", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_str(h, "rdyp", part->label);
+  nvs_set_blob(h, "rdyh", d.app_elf_sha256, sizeof(d.app_elf_sha256));
+  nvs_set_str(h, "rdyv", s_preVer);
+  nvs_commit(h);
+  nvs_close(h);
+}
+static const esp_partition_t *ready_find(const char *ver) {
+  const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
+  nvs_handle_t h;
+  if (!part || nvs_open("btota", NVS_READONLY, &h) != ESP_OK) return nullptr;
+  char v[32] = "", p[20] = "";
+  uint8_t sh[32] = {};
+  size_t nv = sizeof(v), np = sizeof(p), ns = sizeof(sh);
+  bool ok = nvs_get_str(h, "rdyv", v, &nv) == ESP_OK && nvs_get_str(h, "rdyp", p, &np) == ESP_OK &&
+            nvs_get_blob(h, "rdyh", sh, &ns) == ESP_OK && ns == sizeof(sh);
+  nvs_close(h);
+  esp_app_desc_t d;
+  if (!ok || strcmp(v, ver) != 0 || strcmp(p, part->label) != 0) return nullptr;
+  if (esp_ota_get_partition_description(part, &d) != ESP_OK || memcmp(d.app_elf_sha256, sh, sizeof(sh)) != 0) return nullptr;
+  return part;
+}
 static void heapNote(const char *what);
 static void prefetch_task_body(void);
 static void prefetch_task(void *) {
@@ -276,6 +313,7 @@ static void prefetch_task_body(void) {
     total = (int)esp_http_client_fetch_headers(c);
     if (esp_http_client_get_status_code(c) == 200 && total > 0 && total <= (int)part->size) {
       esp_ota_handle_t oh = 0;
+      ready_clear();  // the slot is about to change
       if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &oh) == ESP_OK) {
         esp_err_t err = ESP_OK;
         while (got < total && err == ESP_OK) {
@@ -299,6 +337,7 @@ static void prefetch_task_body(void) {
   free(buf);
   char m[96];
   if (ok) {
+    ready_save(part);
     s_prePart = part;
     s_pre = 2;
     snprintf(m, sizeof(m), "update %s downloaded in the background (%d KB, %d s)", s_preVer, got / 1024,
@@ -311,7 +350,28 @@ static void prefetch_task_body(void) {
 }
 static void prefetch_start(void) {
   if (s_pre == 1 || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) return;
+  // The check runs every 15 min: a version that failed 3 times rests for 3 h, so a
+  // bad connection does not eat 5 MB again and again.
+  static int tries = 0;
+  static int64_t lastTry = 0;
+  int64_t now = esp_timer_get_time();
+  if (strcmp(s_preVer, s_latest) != 0) tries = 0;
+  else if (tries >= 3) {
+    if (now - lastTry < 10800000000LL) return;
+    tries = 0;
+  }
   snprintf(s_preVer, sizeof(s_preVer), "%s", s_latest);
+  if (const esp_partition_t *have = ready_find(s_latest)) {
+    s_prePart = have;
+    s_prePct = 100;
+    s_pre = 2;
+    char m[96];
+    snprintf(m, sizeof(m), "update %s is on the Tab5 already (downloaded before the restart)", s_latest);
+    ui_event(-1, m, "");
+    return;
+  }
+  tries++;
+  lastTry = now;
   s_pre = 1;
   s_prePct = 0;
   // internal-RAM stack: it writes the flash (a PSRAM stack is not allowed then - assert, restart)
@@ -334,6 +394,7 @@ static void apply_task(void *) {
       s_progress = 100;
       s_state = OTA_DONE;
       ui_event(-1, "update: installed the background download", "");
+      bluetti_camera_hold(true);  // never restart with a camera frame in flight
       bluetti_ble_prepare_reboot();
       vTaskDelay(pdMS_TO_TICKS(1500));
       esp_restart();
@@ -341,6 +402,7 @@ static void apply_task(void *) {
   }
   while (s_pre == 1) vTaskDelay(pdMS_TO_TICKS(300));  // never two writers on the same slot
   s_pre = 0;  // the slot is overwritten below
+  ready_clear();
   bluetti_camera_hold(true);  // free internal RAM for TLS
   heapNote("at the download start");
   s_state = OTA_UPDATING;

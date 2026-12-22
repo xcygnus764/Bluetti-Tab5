@@ -1319,6 +1319,23 @@ static void ui_settings_save();              // defined later
 static void onStatusBright(lv_event_t *e);   // slide on the status bar = brightness
 static void onStatusPress(lv_event_t *e);
 static void onStatusLong(lv_event_t *e);
+// Double tap on the status bar: screen off now (the Tab5's power button restarts it,
+// it cannot be read). The next touch after a second wakes it.
+static volatile bool g_sleepNow = false;
+static uint32_t g_sleepWakeAfter = 0;  // lv_tick: touches before this do not wake
+static bool statusSlid();
+static void onStatusTap(lv_event_t *) {
+  static uint32_t last = 0;
+  if (statusSlid()) { last = 0; return; }  // that was a brightness slide
+  uint32_t now = lv_tick_get();
+  if (last && lv_tick_elaps(last) < 400) {
+    last = 0;
+    g_sleepNow = true;
+    g_sleepWakeAfter = now + 1000;
+    return;
+  }
+  last = now;
+}
 
 // Cached pointer to the status-bar battery label so it can be refreshed on a
 // timer (loop) independently of BLE/Wi-Fi redraws. Reassigned every statusBar().
@@ -1442,6 +1459,7 @@ static void statusBar(lv_obj_t *scr) {
   lv_obj_add_event_cb(status, onStatusPress, LV_EVENT_PRESSED, nullptr);
   lv_obj_add_event_cb(status, onStatusBright, LV_EVENT_PRESSING, nullptr);
   lv_obj_add_event_cb(status, onStatusLong, LV_EVENT_LONG_PRESSED, nullptr);  // hold still = screenshot
+  lv_obj_add_event_cb(status, onStatusTap, LV_EVENT_SHORT_CLICKED, nullptr);  // double tap = screen off
   lv_obj_add_event_cb(status, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
   struct tm t;
   if (nowTm(&t)) {
@@ -3491,6 +3509,7 @@ static void onStatusPress(lv_event_t *) {
 static void onStatusLong(lv_event_t *) {
   if (!g_briSlid) takeScreenshot();
 }
+static bool statusSlid() { return g_briSlid; }
 static void onStatusBright(lv_event_t *) {
   lv_indev_t *in = lv_indev_active();
   if (!in) return;
@@ -8431,13 +8450,19 @@ static void uiMain(void *) {
       }
     }
     supportTick();
-    // screen sleep: dark after N min idle, wake on touch
-    if (g_sleepMin > 0) {
+    // screen sleep: dark after N min idle (or a double tap on the status bar), wake on touch
+    {
       uint32_t idle = lv_display_get_inactive_time(NULL);
-      if (!g_slept && idle > (uint32_t)g_sleepMin * 60000u) {
+      bool held = g_sleepWakeAfter && lv_tick_elaps(g_sleepWakeAfter) > 0x80000000u;  // just put to sleep by hand
+      if (!held) g_sleepWakeAfter = 0;
+      if (g_sleepNow) {
+        g_sleepNow = false;
         tab5.brightness(0.0f);
         g_slept = true;
-      } else if (g_slept && idle < 500) {
+      } else if (g_sleepMin > 0 && !g_slept && idle > (uint32_t)g_sleepMin * 60000u) {
+        tab5.brightness(0.0f);
+        g_slept = true;
+      } else if (g_slept && !held && idle < 500) {
         tab5.brightness(briPhys(g_alsEnable && g_alsBri > 0 ? g_alsBri : g_brightness));
         g_slept = false;
       }

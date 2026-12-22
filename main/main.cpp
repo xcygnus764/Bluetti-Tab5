@@ -3084,6 +3084,7 @@ static lv_obj_t *g_dimVal = nullptr;
 static int g_extraDim = 0;  // % of black over the screen at the dark end (0 = off, saved "xdim")
 static lv_obj_t *g_dimOv = nullptr;
 static int g_dimOvNow = 0;
+static uint32_t g_xdimHold = 0;  // lv_tick: show the slider's value until then (preview)
 static void dimOverlay(int pct) {
   if (pct < 0) pct = 0;
   if (pct > 95) pct = 95;
@@ -3366,7 +3367,7 @@ static void alsApply() {
   static int ov = 0;
   if (ovT > ov) ov += (ovT - ov > 2 ? 2 : ovT - ov);
   else if (ovT < ov) ov -= (ov - ovT > 2 ? 2 : ov - ovT);
-  dimOverlay(ov);
+  if (!g_xdimHold || lv_tick_elaps(g_xdimHold) < 0x80000000u) { g_xdimHold = 0; dimOverlay(ov); }  // not while previewing
   int want = g_alsDark ? 0 : (g_hiConUser == 0 ? 1 : g_hiConUser);
   if (want != g_hiCon) {
     g_hiCon = want;  // not saved: the sensor decides again next time
@@ -3382,7 +3383,10 @@ static void autoDimTick() {
   if (g_alsEnable) { alsApply(); return; }  // the light sensor takes over from the clock
   applyAutoDim(false);
   int lvl = (g_dimEnable && g_dimActive) ? g_dimBright : g_brightness;
-  dimOverlay(lvl <= BRI_MIN ? g_extraDim : 0);  // no sensor: extra dim at the lowest level
+  if (!g_xdimHold || lv_tick_elaps(g_xdimHold) < 0x80000000u) {  // not while previewing
+    g_xdimHold = 0;
+    dimOverlay(lvl <= BRI_MIN ? g_extraDim : 0);  // no sensor: extra dim at the lowest level
+  }
 }
 
 // drag on the top status bar: map X (0..1280) to brightness, live.
@@ -4865,7 +4869,8 @@ static void showAlsTh() {
     char t[16];
     if (g_extraDim) snprintf(t, sizeof(t), "%d%%", g_extraDim); else snprintf(t, sizeof(t), "off");
     setTxt(g_xdimLbl, t, &lv_font_montserrat_48);
-    dimOverlay(g_extraDim);  // see it now (the sensor sets it again in a moment)
+    dimOverlay(g_extraDim);  // see it now: held while sliding and 5 s after (then the sensor decides)
+    g_xdimHold = lv_tick_get() + 5000;
   });
   lbl(scr, "The level follows the room: the dark level at 0, the normal level at the value above and brighter.", C_DIM, &lv_font_montserrat_20, 250, 548);
   lbl(scr, "0 = off.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_20, 250, 576);

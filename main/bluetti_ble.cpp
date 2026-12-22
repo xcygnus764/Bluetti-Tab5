@@ -38,6 +38,7 @@
 
 #include "bluetti_c6.h"
 #include "bluetti_obd.h"
+#include "bluetti_dpc.h"
 #include "bluetti_remote.h"
 #include "bluetti_crypto.h"
 #include "bluetti_modbus.h"
@@ -2727,6 +2728,7 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
   if (bluetti_remote_on_adv(&event->disc)) return 0;  // the pocket remote (StickS3)
   if (bluetti_obd_on_adv(&event->disc)) return 0;  // an OBD-II adapter, not a BLUETTI
+  if (bluetti_dpc_on_adv(&event->disc)) return 0;  // a standalone CoreS3 offering pairing
   char name[32] = {0};
   int inUse = -1;
   uint16_t devId = 0;

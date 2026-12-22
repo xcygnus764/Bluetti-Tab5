@@ -463,3 +463,33 @@ JA.update({
 "WRITE": "書き込む",
 })
 BIG.append("CORES3 STANDALONE")
+
+JA.update({
+"CORES3 PAIRING": "CoreS3 の登録",
+"Connecting over Bluetooth...": "Bluetooth でつないでいます…",
+"Press OK on the CoreS3 screen.": "CoreS3 の画面で OK を押してください。",
+"Registered. The CoreS3 joins this Tab5's Wi-Fi.": "登録しました。CoreS3 はこの Tab5 と同じ Wi-Fi につながります。",
+"Refused on the CoreS3.": "CoreS3 で断られました。",
+"Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again.": "CoreS3 につながりません。CoreS3 の Wi-Fi 画面で TAB5 を押してから、もう一度。",
+"This Tab5 has no Wi-Fi saved. Set up Wi-Fi first.": "この Tab5 に Wi-Fi が設定されていません。先に Wi-Fi を設定してください。",
+"The Tab5 hands over its Wi-Fi settings (both networks). The CoreS3 keeps working on its own.": "Tab5 の Wi-Fi 設定（2つとも）を CoreS3 に渡します。CoreS3 はこれまでどおり単体でも動きます。",
+"CORES3 UNITS >": "CoreS3 の号機 >",
+"CORES3 UNITS": "CoreS3 の号機",
+"CORES3 >": "CoreS3 >",
+"standalone CoreS3s on this Wi-Fi": "同じ Wi-Fi にいる CoreS3 単体版",
+"sending...": "送っています…",
+"sent": "送りました",
+"no answer from the CoreS3": "CoreS3 から返事がありません",
+"No CoreS3 registered. On the CoreS3: Wi-Fi > TAB5, then tap it in DEVICE > NEARBY.": "登録した CoreS3 はありません。CoreS3 の Wi-Fi 画面で TAB5 を押し、Tab5 の「機器」の近くの号機でタップします。",
+"Tab5 Wi-Fi is off": "Tab5 の Wi-Fi がつながっていません",
+"other network / not seen": "別のネットワーク / 見えません",
+"looking...": "さがしています…",
+"TAP AGAIN": "もう一度タップ",
+"no units registered on this CoreS3": "この CoreS3 に号機の登録はありません",
+"IN %d W": "入力 %d W", "OUT %d W": "出力 %d W",
+"AC ON": "AC オン", "AC OFF": "AC オフ", "DC ON": "DC オン", "DC OFF": "DC オフ",
+"DEVICE >": "機器 >",
+"registered - tap to send Wi-Fi again": "登録済 - タップで Wi-Fi をもう一度送る",
+"standalone CoreS3": "CoreS3 単体版",
+})
+BIG.append("CORES3 PAIRING"); BIG.append("CORES3 UNITS")

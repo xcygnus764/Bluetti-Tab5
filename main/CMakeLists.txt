@@ -21,6 +21,7 @@ idf_component_register(
         "bluetti_backup.cpp"
         "bluetti_ota.cpp"
         "bluetti_pcapp.cpp"
+        "bluetti_dpc.cpp"
     EMBED_FILES "donate.bin" "support.bin"   # RGB565: opening screen 800x384 + support-chat QR 640x480
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.

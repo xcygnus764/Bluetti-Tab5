@@ -323,6 +323,7 @@ void bluetti_wifi_set_mode(int m) {
   if (s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
 }
 const char *bluetti_wifi_saved(int slot) { return (slot == 0 || slot == 1) ? s_cs[slot] : ""; }
+const char *bluetti_wifi_saved_pass(int slot) { return (slot == 0 || slot == 1) ? s_cp[slot] : ""; }
 int bluetti_wifi_slot(void) { return s_cur; }
 
 bool bluetti_wifi_available(void) { return s_avail; }

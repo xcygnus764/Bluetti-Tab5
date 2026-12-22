@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "bluetti_dpc.h"
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
 #include "bluetti_subfw.h"
@@ -2555,6 +2556,7 @@ static uint32_t overviewSig() {
   }
   return h;
 }
+static void onDpcOpen(lv_event_t *);
 static void showOverview() {
   g_pendingShow = showOverview;
   g_screen = 1;
@@ -2563,7 +2565,14 @@ static void showOverview() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "ALL UNITS", C_CYAN, &lv_font_montserrat_48, 250, 66);
-  lbl(scr, "tap a card to switch, swipe for the other page", C_DIM, &lv_font_montserrat_14, 560, 84);
+  if (bluetti_dpc_count() > 0) {  // standalone CoreS3s on this Wi-Fi
+    lv_obj_t *cb = panel(scr, 800, 60, 180, 54, 0x082630, C_SKY);
+    lv_obj_set_style_border_width(cb, 2, 0);
+    lv_obj_center(lbl(cb, "CORES3 >", C_SKY, &lv_font_montserrat_20, 0, 0));
+    clk(cb, onDpcOpen, LV_EVENT_CLICKED, nullptr);
+  } else {
+    lbl(scr, "tap a card to switch, swipe for the other page", C_DIM, &lv_font_montserrat_14, 560, 84);
+  }
   lv_obj_t *pp = panel(scr, 1000, 60, 72, 54, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(pp, 2, 0);
   lv_obj_center(lbl(pp, "<", C_CYAN, &lv_font_montserrat_28, 0, 0));
@@ -5529,6 +5538,171 @@ static void showPrius() {
   }
 }
 
+// ---- standalone CoreS3s: pairing and their units over Wi-Fi ----
+static void showDpc();
+static void showDpcPair();
+static int g_dpcForget = -1;  // CoreS3 whose FORGET was tapped once (tap again to forget)
+static unsigned g_dpcSig = 0;
+static void onDpcPairTap(lv_event_t *e) {
+  bluetti_dpc_pair((int)(intptr_t)lv_event_get_user_data(e));
+  showDpcPair();
+}
+static void onDpcPairBack(lv_event_t *) {
+  bluetti_dpc_pair_clear();
+  showDevice();
+}
+static void onDpcPairShow(lv_event_t *) {
+  bluetti_dpc_pair_clear();
+  showDpc();
+}
+static void dpcPairTick() {
+  if (bluetti_dpc_sig() != g_dpcSig || bluetti_dpc_pair_state() != DPC_PAIR_IDLE) {
+    if (bluetti_dpc_sig() != g_dpcSig && !uiBusy()) showDpcPair();
+  }
+}
+static void showDpcPair() {
+  g_pendingShow = showDpcPair;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = dpcPairTick;
+  dpc_pair_t st = bluetti_dpc_pair_state();
+  g_dpcSig = bluetti_dpc_sig();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "CORES3 PAIRING", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char t[80];
+  snprintf(t, sizeof(t), "CoreS3 %s", bluetti_dpc_pair_id());
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 140);
+  const char *msg = "";
+  uint32_t col = C_LIGHT;
+  switch (st) {
+    case DPC_PAIR_CONNECTING: msg = "Connecting over Bluetooth..."; break;
+    case DPC_PAIR_ASKING: msg = "Press OK on the CoreS3 screen."; col = C_AMBER; break;
+    case DPC_PAIR_DONE: msg = "Registered. The CoreS3 joins this Tab5's Wi-Fi."; col = C_GREEN; break;
+    case DPC_PAIR_REFUSED: msg = "Refused on the CoreS3."; col = C_AMBER; break;
+    case DPC_PAIR_FAILED: msg = "Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again."; col = C_AMBER; break;
+    case DPC_PAIR_NOWIFI: msg = "This Tab5 has no Wi-Fi saved. Set up Wi-Fi first."; col = C_AMBER; break;
+    default: msg = ""; break;
+  }
+  lbl(scr, msg, col, &lv_font_montserrat_28, 250, 200);
+  lbl(scr, "The Tab5 hands over its Wi-Fi settings (both networks). The CoreS3 keeps working on its own.", C_DIM,
+      &lv_font_montserrat_20, 250, 270);
+  lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onDpcPairBack, nullptr);
+  if (st == DPC_PAIR_DONE) {
+    lv_obj_t *go = panel(scr, 520, 640, 360, 64, 0x082630, C_CYAN);
+    lv_obj_set_style_border_width(go, 2, 0);
+    lv_obj_center(lbl(go, "CORES3 UNITS >", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(go, onDpcPairShow, LV_EVENT_CLICKED, nullptr);
+  }
+}
+
+static void onDpcSwitch(lv_event_t *e) {
+  int v = (int)(intptr_t)lv_event_get_user_data(e);  // k*10000 + st*100 + ac*10 + on
+  bluetti_dpc_switch(v / 10000, (v / 100) % 100, (v / 10) % 10, v % 10);
+  showDpc();
+}
+static void onDpcForget(lv_event_t *e) {
+  int k = (int)(intptr_t)lv_event_get_user_data(e);
+  if (g_dpcForget == k) {
+    bluetti_dpc_forget(k);
+    g_dpcForget = -1;
+  } else {
+    g_dpcForget = k;
+  }
+  showDpc();
+}
+static void onDpcOpen(lv_event_t *) {
+  g_dpcForget = -1;
+  showDpc();
+}
+static void onDpcDevice(lv_event_t *) { showDevice(); }
+static void dpcTick() {
+  if (bluetti_dpc_sig() != g_dpcSig && !uiBusy()) showDpc();
+}
+static void showDpc() {
+  g_pendingShow = showDpc;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = dpcTick;
+  g_dpcSig = bluetti_dpc_sig();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "CORES3 UNITS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "standalone CoreS3s on this Wi-Fi", C_DIM, &lv_font_montserrat_14, 250, 118);
+  const char *sm = bluetti_dpc_switch_msg();
+  if (sm[0]) lbl(scr, sm, C_DIM, &lv_font_montserrat_20, 760, 74);
+  lv_obj_t *box = lv_obj_create(scr);
+  lv_obj_set_pos(box, 250, 140);
+  lv_obj_set_size(box, 1000, 490);
+  lv_obj_set_style_bg_opa(box, 0, 0);
+  lv_obj_set_style_border_width(box, 0, 0);
+  lv_obj_set_style_pad_all(box, 0, 0);
+  lv_obj_set_style_radius(box, 0, 0);
+  lv_obj_set_scroll_dir(box, LV_DIR_VER);
+  int nc = bluetti_dpc_count();
+  if (nc == 0)
+    lbl(box, "No CoreS3 registered. On the CoreS3: Wi-Fi > TAB5, then tap it in DEVICE > NEARBY.", C_DIM,
+        &lv_font_montserrat_20, 0, 10);
+  int y = 0;
+  bool wifiOk = bluetti_wifi_state() == BW_CONNECTED;
+  for (int k = 0; k < nc; k++) {
+    dpc_net_t net = bluetti_dpc_net(k);
+    char h[96];
+    snprintf(h, sizeof(h), "CoreS3 %s", bluetti_dpc_id(k));
+    lbl(box, h, C_LIGHT, &lv_font_montserrat_28, 0, y + 6);
+    const char *ns = !wifiOk ? "Tab5 Wi-Fi is off" : net == DPC_NET_ONLINE ? bluetti_dpc_ip(k)
+                     : net == DPC_NET_UNSEEN ? "other network / not seen" : "looking...";
+    lbl(box, ns, net == DPC_NET_ONLINE ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 300, y + 12);
+    lv_obj_t *fg = panel(box, 820, y, 170, 48, 0x0C141B, g_dpcForget == k ? C_AMBER : C_PANEL_BD);
+    lv_obj_center(lbl(fg, g_dpcForget == k ? "TAP AGAIN" : "FORGET", g_dpcForget == k ? C_AMBER : C_DIM,
+                      &lv_font_montserrat_20, 0, 0));
+    clk(fg, onDpcForget, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    y += 58;
+    dpc_unit_t u[DPC_UNITS];
+    int nu = net == DPC_NET_ONLINE ? bluetti_dpc_units(k, u, DPC_UNITS) : 0;
+    if (net == DPC_NET_ONLINE && nu == 0) {
+      lbl(box, "no units registered on this CoreS3", C_DIM, &lv_font_montserrat_20, 20, y);
+      y += 40;
+    }
+    for (int j = 0; j < nu; j++) {
+      const dpc_unit_t &x = u[j];
+      lv_obj_t *c = panel(box, 0, y, 990, 110, C_TILE, x.connected ? C_CYAN : C_TILE_BD);
+      char t[64];
+      snprintf(t, sizeof(t), "%d  %s", x.st, x.model[0] ? x.model : "?");
+      lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 16, 8);
+      if (!x.connected) {
+        lbl(c, "not connected", C_DIM, &lv_font_montserrat_20, 16, 60);
+      } else {
+        snprintf(t, sizeof(t), "%d%%", x.soc);
+        lbl(c, t, C_CYAN, &lv_font_montserrat_48, 300, 20);
+        snprintf(t, sizeof(t), "IN %d W", x.acIn + x.dcIn);
+        lbl(c, t, C_GREEN, &lv_font_montserrat_20, 16, 52);
+        snprintf(t, sizeof(t), "OUT %d W", x.acOut + x.dcOut);
+        lbl(c, t, C_AMBER, &lv_font_montserrat_20, 16, 78);
+        for (int w = 0; w < 2; w++) {  // AC, DC
+          int on = w == 0 ? x.ac : x.dc;
+          if (on < 0) continue;
+          lv_obj_t *b = panel(c, 560 + w * 210, 18, 190, 74, on ? 0x0A3A2A : 0x0C141B, on ? C_GREEN : C_PANEL_BD);
+          lv_obj_set_style_border_width(b, 2, 0);
+          lv_obj_center(lbl(b, w == 0 ? (on ? "AC ON" : "AC OFF") : (on ? "DC ON" : "DC OFF"), on ? C_GREEN : C_DIM,
+                            &lv_font_montserrat_28, 0, 0));
+          clk(b, onDpcSwitch, LV_EVENT_CLICKED, (void *)(intptr_t)(k * 10000 + x.st * 100 + (w == 0 ? 10 : 0) + (on ? 0 : 1)));
+        }
+      }
+      y += 122;
+    }
+    y += 16;
+  }
+  lv_obj_t *back = panel(scr, 250, 650, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onBack, nullptr);
+  lv_obj_t *dv = panel(scr, 510, 650, 300, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(dv, "DEVICE >", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(dv, onDpcDevice, nullptr);
+}
+
 static void showDevice() {
   g_pendingShow = showDevice;
   if (g_pwAsk >= 0) {  // just registered: go straight to the password entry when it needs one
@@ -5597,6 +5771,12 @@ static void showDevice() {
   lv_obj_scroll_to_y(reg, g_devScrollY, LV_ANIM_OFF);  // keep the scroll across redraws
 
   // right column: nearby devices (tap to register)
+  if (!bluetti_relay_up()) {  // standalone CoreS3s (the sub unit's ADD button takes this place when it is on)
+    lv_obj_t *cb = panel(scr, 930, 62, 150, 92, 0x082630, C_SKY);
+    lv_obj_set_style_border_width(cb, 2, 0);
+    lv_obj_center(lbl(cb, "CORES3 >", C_SKY, &lv_font_montserrat_20, 0, 0));
+    clk(cb, onDpcOpen, LV_EVENT_CLICKED, nullptr);
+  }
   lbl(scr, "NEARBY\n(tap to register)", C_DIM, &lv_font_montserrat_20, 770, 86);
   lv_obj_t *rf = panel(scr, 1090, 62, 150, 92, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(rf, 2, 0);
@@ -5625,8 +5805,28 @@ static void showDevice() {
   lv_obj_set_scroll_dir(near, LV_DIR_VER);
   lv_obj_set_scrollbar_mode(near, LV_SCROLLBAR_MODE_AUTO);
   int n = bluetti_ble_nearby_count();
-  if (n == 0) lbl(scr, "scanning...", C_DIM, &lv_font_montserrat_28, 770, 210);
+  int nd = bluetti_dpc_near_count();
+  if (n == 0 && nd == 0) lbl(scr, "scanning...", C_DIM, &lv_font_montserrat_28, 770, 210);
   int shown = 0;
+  for (int i = 0; i < nd && shown < 3; i++) {  // standalone CoreS3s waiting to be paired
+    char id[8];
+    int rssi = 0;
+    bool reg = false;
+    if (!bluetti_dpc_near_get(i, id, sizeof(id), &rssi, &reg)) continue;
+    lv_obj_t *p = panel(near, 0, shown * 100, 470, 88, C_TILE, C_SKY);
+    lv_obj_set_style_border_width(p, 2, 0);
+    char t[32];
+    snprintf(t, sizeof(t), "CoreS3 %s", id);
+    lbl(p, t, C_LIGHT, &lv_font_montserrat_28, 18, 10);
+    lbl(p, reg ? "registered - tap to send Wi-Fi again" : "standalone CoreS3", C_DIM, &lv_font_montserrat_20, 18, 52);
+    snprintf(t, sizeof(t), "%d dBm", rssi);
+    lv_obj_t *rl = lbl(p, t, C_DIM, &lv_font_montserrat_20, 0, 0);
+    lv_obj_align(rl, LV_ALIGN_BOTTOM_RIGHT, -18, -12);
+    lv_obj_t *add = lbl(p, reg ? "SEND" : "+ ADD", C_SKY, &lv_font_montserrat_28, 0, 0);
+    lv_obj_align(add, LV_ALIGN_TOP_RIGHT, -18, 10);
+    clk(p, onDpcPairTap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    shown++;
+  }
   // At most 12 rows: each row is several LVGL objects, and 24 of them on top
   // of the rest ran LVGL's memory pool dry after hours with 8 units (hang).
   for (int pass = 0; pass < 2; pass++)  // units that can be added first
@@ -7395,6 +7595,7 @@ static void uiMain(void *) {
   // Bring up BLE over the C6 (esp-hosted VHCI) and scan. Non-fatal: the UI
   // keeps running even if the radio path isn't ready.
   bluetti_ble_start();
+  bluetti_dpc_begin();
 
   // Wi-Fi on the C6 over the same esp-hosted link. Brought up after BLE so the
   // radio path is already settled; run in its own task so a slow co-processor
@@ -7519,6 +7720,7 @@ static void uiMain(void *) {
       // itself the moment a device's model resolves from the plain "BLUETTI"
       // advert to its real name (the model id arrives in a later advert).
       if (g_liveSub == showDevice) {
+        sig = sig * 31 + bluetti_dpc_sig() * 7 + bluetti_dpc_near_count();
         if (!bluetti_relay_up()) sig = sig * 31 + bluetti_relay_status(nullptr, 0);
         int nn = bluetti_ble_nearby_count();
         for (int k = 0; k < nn && k < 6; k++) {

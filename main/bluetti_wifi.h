@@ -36,6 +36,7 @@ void bluetti_wifi_forget(void);         // drop saved creds + disconnect
 void bluetti_wifi_connect_slot(int slot, const char *ssid, const char *pass);  // save into slot + connect now
 void bluetti_wifi_forget_slot(int slot);
 const char *bluetti_wifi_saved(int slot);  // saved SSID ("" if none)
+const char *bluetti_wifi_saved_pass(int slot);  // its password (only for handing to a paired CoreS3)
 int bluetti_wifi_slot(void);               // slot in use / being tried
 int bluetti_wifi_mode(void);               // 0 master only, 1 slave only, 2 master first, 3 slave first
 void bluetti_wifi_set_mode(int m);

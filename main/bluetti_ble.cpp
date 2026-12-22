@@ -2892,7 +2892,7 @@ static void on_sync(void) {
   ble_att_set_preferred_mtu(256);
   ESP_LOGI(T, "NimBLE synced with controller (C6 link OK)");
   bluetti_c6_probe();  // how many links the C6 firmware holds (3 factory, 8 our build)
-  start_scan();
+  if (!s_quiet) start_scan();  // an update start-up keeps the radio quiet
 }
 static void on_reset(int reason) {
   ESP_LOGW(T, "NimBLE reset, reason=%d", reason);

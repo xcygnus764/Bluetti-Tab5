@@ -8155,10 +8155,9 @@ static void uiMain(void *) {
 
   // Bring up BLE over the C6 (esp-hosted VHCI) and scan. Non-fatal: the UI
   // keeps running even if the radio path isn't ready.
-  if (!updBoot) {
-    bluetti_ble_start();
-    bluetti_dpc_begin();
-  }
+  if (updBoot) bluetti_ble_quiet(true);  // the radio path comes up as usual, but no scan and no stations
+  bluetti_ble_start();
+  if (!updBoot) bluetti_dpc_begin();
 
   // Wi-Fi on the C6 over the same esp-hosted link. Brought up after BLE so the
   // radio path is already settled; run in its own task so a slow co-processor

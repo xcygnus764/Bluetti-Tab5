@@ -69,3 +69,14 @@ int bluetti_ota_prefetch(int *pct);
 #ifdef __cplusplus
 }
 #endif
+
+// Internal RAM in pieces: total free, the three largest free blocks and how many
+// free blocks there are (KB). Walks the heap: for occasional use only.
+#ifdef __cplusplus
+extern "C" {
+#endif
+void bluetti_heap_blocks(int *freeKB, int *b1, int *b2, int *b3, int *nfree);
+void bluetti_heap_text(char *out, int n);  // "free 104K, largest 44K 31K 12K, 57 pieces"
+#ifdef __cplusplus
+}
+#endif

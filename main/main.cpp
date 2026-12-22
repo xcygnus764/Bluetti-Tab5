@@ -4086,6 +4086,10 @@ static void showUpdate() {
              g_perf.wait, g_perf.draw, g_perf.waitMax, g_perf.drawMax, g_perf.otherMax, g_perf.rebuilds / mins, fk, mk,
              bluetti_relay_up() ? "on" : "off", bluetti_ble_relay_links());
     lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 250, 550);
+    char hp[96], hl[120];  // internal RAM in pieces: what an update can get
+    bluetti_heap_text(hp, sizeof(hp));
+    snprintf(hl, sizeof(hl), "RAM  %s", hp);
+    lbl(scr, hl, C_DIM, &lv_font_montserrat_14, 250, 570);
   }
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);

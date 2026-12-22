@@ -234,7 +234,9 @@ static void latest_leaf(char *out, size_t n) {
   if (strcmp(s_chan, "beta") == 0 && s_latest[0]) snprintf(out, n, "builds/%s.bin", s_latest);
   else snprintf(out, n, "bluetti-tab5.bin");
 }
+static void heapNote(const char *what);
 static void prefetch_task(void *) {
+  heapNote("at the background download start");
   char url[200], leaf[48];
   latest_leaf(leaf, sizeof(leaf));
   url_for(url, sizeof(url), leaf);
@@ -320,6 +322,7 @@ static void apply_task(void *) {
   while (s_pre == 1) vTaskDelay(pdMS_TO_TICKS(300));  // never two writers on the same slot
   s_pre = 0;  // the slot is overwritten below
   bluetti_camera_hold(true);  // free internal RAM for TLS
+  heapNote("at the download start");
   s_state = OTA_UPDATING;
   s_progress = 0;
   s_error[0] = 0;
@@ -445,6 +448,7 @@ static void apply_task(void *) {
       snprintf(m, sizeof(m), "update %d KB: download %d s (%d KB/s), write %d s, try %d", kb, (int)(dt / 1000000),
                dt > 0 ? (int)(kb * 1000000LL / dt) : 0, (int)(wrUs / 1000000), attempt);
       ui_event(-1, m, "");
+      heapNote("after the download");
     }
     ESP_LOGI(T, "update written; rebooting");
     // Tear down the BLE links first, so each BLUETTI unit drops its encrypted
@@ -572,6 +576,38 @@ void bluetti_ota_boot_update_go(void) {
 // coming is waited for, one that is ready is switched to (no Wi-Fi or TLS
 // needed), a check still running is waited for, and anything else restarts
 // and downloads with clean memory. Every step goes to EVENTS.
+struct HeapWalk { size_t b[3]; int n; };
+static bool heapWalkCb(walker_heap_into_t, walker_block_info_t bi, void *u) {
+  if (bi.used) return true;
+  HeapWalk *w = (HeapWalk *)u;
+  w->n++;
+  size_t s = bi.size;
+  if (s > w->b[0]) { w->b[2] = w->b[1]; w->b[1] = w->b[0]; w->b[0] = s; }
+  else if (s > w->b[1]) { w->b[2] = w->b[1]; w->b[1] = s; }
+  else if (s > w->b[2]) w->b[2] = s;
+  return true;
+}
+extern "C" void bluetti_heap_blocks(int *freeKB, int *b1, int *b2, int *b3, int *nfree) {
+  HeapWalk w = {};
+  heap_caps_walk(MALLOC_CAP_INTERNAL, heapWalkCb, &w);
+  if (freeKB) *freeKB = (int)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+  if (b1) *b1 = (int)(w.b[0] / 1024);
+  if (b2) *b2 = (int)(w.b[1] / 1024);
+  if (b3) *b3 = (int)(w.b[2] / 1024);
+  if (nfree) *nfree = w.n;
+}
+extern "C" void bluetti_heap_text(char *out, int n) {
+  int f, a, b, c, k;
+  bluetti_heap_blocks(&f, &a, &b, &c, &k);
+  snprintf(out, n, "free %dK, largest %dK %dK %dK, %d pieces", f, a, b, c, k);
+}
+static void heapNote(const char *what) {  // an EVENTS line with the memory in pieces
+  char h[80], m[140];
+  bluetti_heap_text(h, sizeof(h));
+  snprintf(m, sizeof(m), "update: memory %s - %s", what, h);
+  ui_event(-1, m, "");
+}
+
 static volatile bool s_going = false;
 // With the static buffers in PSRAM the largest internal block stays at ~44K, and
 // downloads then run at 300-600 KB/s without a restart. Below 40K (hours of
@@ -631,6 +667,7 @@ void bluetti_ota_apply(void) {  // install the latest published image
            s_pre == 2 ? (strcmp(s_preVer, s_latest) == 0 ? "ready" : "older") : s_pre == 1 ? "downloading" : s_pre == 3 ? "failed" : "none",
            s_busy ? ", check running" : "");
   ui_event(-1, m, "");
+  heapNote("when pressed");
   if (s_bootUpdate) {  // the start-up for the update: download now
     apply_start();
     return;

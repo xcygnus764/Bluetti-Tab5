@@ -20,3 +20,6 @@ int bluetti_relay_status(char *buf, int n);  // why it is not up (text; buf may 
 bool bluetti_relay_flash(const uint8_t *img, size_t len, const char *md5hex, void (*on_stage)(int st, int pct),
                          char *err, size_t errn);
 bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);
+
+// Raw bytes on the USB-A serial port (a standalone CoreS3's "@DP" lines).
+bool bluetti_relay_send_raw(const uint8_t *data, size_t len);

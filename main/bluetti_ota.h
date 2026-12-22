@@ -60,7 +60,8 @@ int bluetti_ota_list_state(void);       // -1 loading, -2 error, >=0 = number of
 const char *bluetti_ota_list_item(int i);  // version string for row i (0..count-1)
 
 ota_state_t bluetti_ota_state(void);
-int bluetti_ota_progress(void);         // 0-100 while OTA_UPDATING
+int bluetti_ota_progress(void);
+void bluetti_ota_bars(int *dl, int *wr);  // while updating: download % and flash write %
 const char *bluetti_ota_latest(void);   // remote version string (valid when AVAILABLE)
 const char *bluetti_ota_error(void);    // short error text (valid when OTA_ERROR)
 // Background download of the version found: 0 none, 1 downloading (*pct), 2 ready, 3 failed.

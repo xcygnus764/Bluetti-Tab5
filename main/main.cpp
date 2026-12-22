@@ -4147,13 +4147,21 @@ static void showUpdate() {
   if (bluetti_ota_rolled_back() && st != OTA_UPDATING && st != OTA_DONE)
     lbl(scr, "Last update failed to start and was undone. Please try again.", C_AMBER, &lv_font_montserrat_28, 250, 270);
 
-  // progress bar while updating
+  // two bars while updating: the download, then the flash write
   if (st == OTA_UPDATING || st == OTA_DONE) {
-    lv_obj_t *track = panel(scr, 250, 270, 760, 40, C_TILE, C_TILE_BD);
-    int w = 760 * (st == OTA_DONE ? 100 : bluetti_ota_progress()) / 100;
-    if (w < 4) w = 4;
-    lv_obj_t *fill = panel(track, 0, 0, w, 40, C_GREEN, C_GREEN);
-    lv_obj_set_style_radius(fill, 8, 0);
+    int dl = 100, wr = 100;
+    if (st != OTA_DONE) bluetti_ota_bars(&dl, &wr);
+    for (int b = 0; b < 2; b++) {
+      int y = 262 + b * 44, pct = b ? wr : dl;
+      lv_obj_t *track = panel(scr, 250, y, 640, 34, C_TILE, C_TILE_BD);
+      int w = 640 * pct / 100;
+      if (w < 4) w = 4;
+      lv_obj_t *fill = panel(track, 0, 0, w, 34, b ? C_AMBER : C_GREEN, b ? C_AMBER : C_GREEN);
+      lv_obj_set_style_radius(fill, 8, 0);
+      char t[32];
+      snprintf(t, sizeof(t), b ? "WRITE %d%%" : "DOWNLOAD %d%%", pct);
+      lbl(scr, t, b ? C_AMBER : C_GREEN, &lv_font_montserrat_20, 906, y + 6);
+    }
   }
 
   // CHECK button (disabled look while busy or offline)

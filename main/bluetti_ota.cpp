@@ -49,6 +49,7 @@ static const char *fw_version(void) { return FW_BUILD_VERSION; }
 
 static volatile ota_state_t s_state = OTA_IDLE;
 static volatile int s_progress = 0;
+static volatile int s_dlPct = 0, s_wrPct = 0;  // the two bars: download, flash write
 static char s_latest[32] = "";
 static char s_error[64] = "";
 static volatile bool s_busy = false;  // a check/apply task is running
@@ -78,6 +79,17 @@ bool bluetti_ota_set_channel(const char *ch) {
 }
 ota_state_t bluetti_ota_state(void) { return s_state; }
 int bluetti_ota_progress(void) { return s_progress; }
+void bluetti_ota_bars(int *dl, int *wr) {
+  if (s_pre == 1 || (s_state == OTA_UPDATING && s_dlPct == 0 && s_wrPct == 0 && s_progress > 0)) {
+    // the background download writes while it downloads: both bars together
+    int p = s_pre == 1 ? s_prePct : s_progress;
+    *dl = p;
+    *wr = p;
+    return;
+  }
+  *dl = s_dlPct;
+  *wr = s_wrPct;
+}
 const char *bluetti_ota_latest(void) { return s_latest; }
 const char *bluetti_ota_error(void) { return s_error; }
 
@@ -333,6 +345,7 @@ static void apply_task(void *) {
   heapNote("at the download start");
   s_state = OTA_UPDATING;
   s_progress = 0;
+  s_dlPct = s_wrPct = 0;
   s_error[0] = 0;
   char url[200];
   url_for(url, sizeof(url), s_apply_leaf);
@@ -389,6 +402,7 @@ static void apply_task(void *) {
       ui_event(-1, m, "");
       vTaskDelay(pdMS_TO_TICKS(3000));
       s_progress = 0;
+      s_dlPct = s_wrPct = 0;
       url_for(url, sizeof(url), s_apply_leaf);
     }
     // ---- download (0-80 %) ----
@@ -413,6 +427,7 @@ static void apply_task(void *) {
           got += k;
           s_progress = (int)((int64_t)got * 80 / (total > 0 ? total : 5000000));
           if (s_progress > 80) s_progress = 80;
+          s_dlPct = s_progress * 100 / 80;
         }
         if (total <= 0 && got > 0 && esp_http_client_is_complete_data_received(c)) total = got;
         if (got == total) lenRead = got;
@@ -427,12 +442,18 @@ static void apply_task(void *) {
     int64_t dlUs = esp_timer_get_time() - t0;
     int64_t w0 = esp_timer_get_time();
     // ---- write the other slot (80-99 %) and check it ----
+    // Erased 64 KB at a time just before each write (block erases, as fast as one
+    // big erase up front), so the WRITE bar moves evenly instead of sitting at
+    // 80 % for the whole erase.
+    s_dlPct = 100;
+    s_wrPct = 0;
     esp_ota_handle_t oh = 0;
-    esp_err_t err = esp_ota_begin(part, lenRead, &oh);  // erases what the image needs
+    esp_err_t err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &oh);
     for (int o = 0; err == ESP_OK && o < lenRead; o += 65536) {
       int n = lenRead - o < 65536 ? lenRead - o : 65536;
       err = esp_ota_write(oh, img + o, n);
       s_progress = 80 + (int)((int64_t)(o + n) * 19 / lenRead);
+      s_wrPct = (int)((int64_t)(o + n) * 100 / lenRead);
     }
     if (err == ESP_OK) err = esp_ota_end(oh);  // verifies the image
     else if (oh) esp_ota_abort(oh);

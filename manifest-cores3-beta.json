@@ -1,0 +1,13 @@
+{
+  "name": "Display Plus CoreS3 (standalone)",
+  "version": "beta",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        { "path": "https://raw.githubusercontent.com/xcygnus764/bluetti-cores3/main/ota/beta/bluetti-cores3-merged.bin", "offset": 0 }
+      ]
+    }
+  ]
+}

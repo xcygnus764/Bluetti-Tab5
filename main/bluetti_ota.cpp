@@ -79,17 +79,6 @@ bool bluetti_ota_set_channel(const char *ch) {
 }
 ota_state_t bluetti_ota_state(void) { return s_state; }
 int bluetti_ota_progress(void) { return s_progress; }
-void bluetti_ota_bars(int *dl, int *wr) {
-  if (s_pre == 1 || (s_state == OTA_UPDATING && s_dlPct == 0 && s_wrPct == 0 && s_progress > 0)) {
-    // the background download writes while it downloads: both bars together
-    int p = s_pre == 1 ? s_prePct : s_progress;
-    *dl = p;
-    *wr = p;
-    return;
-  }
-  *dl = s_dlPct;
-  *wr = s_wrPct;
-}
 const char *bluetti_ota_latest(void) { return s_latest; }
 const char *bluetti_ota_error(void) { return s_error; }
 
@@ -234,6 +223,17 @@ static void check_task(void *) {
 static bool s_bootUpdate = false;  // this start is for an update (see below)
 static volatile int s_pre = 0;  // 0 none, 1 downloading, 2 ready, 3 failed
 static volatile int s_prePct = 0;
+void bluetti_ota_bars(int *dl, int *wr) {
+  if (s_pre == 1 || (s_state == OTA_UPDATING && s_dlPct == 0 && s_wrPct == 0 && s_progress > 0)) {
+    // the background download writes while it downloads: both bars together
+    int p = s_pre == 1 ? s_prePct : s_progress;
+    *dl = p;
+    *wr = p;
+    return;
+  }
+  *dl = s_dlPct;
+  *wr = s_wrPct;
+}
 static char s_preVer[32] = "";
 static const esp_partition_t *s_prePart = nullptr;
 int bluetti_ota_prefetch(int *pct) {

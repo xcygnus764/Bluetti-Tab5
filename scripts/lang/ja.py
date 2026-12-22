@@ -429,3 +429,5 @@ JA.update({
 "sent - reading back": "送りました（読み返し中）", "not connected": "つながっていません",
 "wait 10 s": "10秒待ってください", "nothing changed": "変更がありません",
 })
+
+JA.update({"BATTERY %d%%": "BLUETTI電池 %d%%", "NO BATTERY": "電池なし", "PPS (CHG)": "PPS（CHGポート）"})

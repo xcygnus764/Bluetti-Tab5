@@ -1548,8 +1548,8 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(t, sizeof(t), "Unit %d  Charger 2", cur + 1);
   lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
   if (!live) snprintf(t, sizeof(t), "CONN");
-  else if (L.soc >= 0) snprintf(t, sizeof(t), "STATION %d%%", L.soc);
-  else snprintf(t, sizeof(t), "NO STATION");
+  else if (L.soc >= 0) snprintf(t, sizeof(t), "BATTERY %d%%", L.soc);
+  else snprintf(t, sizeof(t), "NO BATTERY");
   lv_obj_t *st = lbl(scr, t, live ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(st, LV_ALIGN_TOP_RIGHT, -12, 84);
   // left: inputs
@@ -1574,7 +1574,7 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   // right: outputs
   snprintf(big, sizeof(big), "%d W", L.cgOutW);
   snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgOutDV / 10.0f, L.cgOutCA / 100.0f);
-  cgBox(scr, 940, 134, 337, 150, C_GREEN, "TO STATION", big, sub);
+  cgBox(scr, 940, 134, 337, 150, C_GREEN, "PPS (CHG)", big, sub);
   snprintf(big, sizeof(big), "%+d W", L.cgBatW);
   snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgBatDV / 10.0f, L.cgBatW > 5 ? "charging" : L.cgBatW < -5 ? "discharging" : "idle");
   cgBox(scr, 940, 300, 337, 150, 0xC58CFF, "BATTERY PORT", big, sub);

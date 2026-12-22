@@ -445,3 +445,10 @@ JA.update({
 "SEND TOP-UP POWER": "電力を送る", "tap to change": "タップで変更",
 "ON": "オン", "OFF": "オフ",
 })
+
+JA.update({
+"TOUCH SENSITIVITY": "タッチの感度",
+"normal  -  tap: lower": "標準  -  タップで低め",
+"lower  -  tap: lowest": "低め  -  タップでもっと低く",
+"lowest  -  tap: normal": "もっと低く  -  タップで標準",
+})

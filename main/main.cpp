@@ -1098,8 +1098,32 @@ static bool uiBusy() {
 
 // A finger always slides a little. LVGL's default takes 10 px (under 1 mm here)
 // for a scroll and drops the tap on everything inside a scrollable area.
+// Touch sensitivity: a touch only counts once it has stayed down this long, so
+// a brush of a finger or a cable lying on the glass is not taken as a tap.
+static int g_touchHold = 0;  // 0 normal, 1 lower, 2 lowest
+static const int TOUCH_HOLD_MS[3] = {0, 60, 120};
+static lv_indev_read_cb_t s_touchRead = nullptr;
+static void touchReadFiltered(lv_indev_t *in, lv_indev_data_t *d) {
+  s_touchRead(in, d);
+  static uint32_t downAt = 0;
+  static bool passed = false;
+  if (d->state == LV_INDEV_STATE_PRESSED) {
+    if (!downAt) downAt = lv_tick_get() | 1;
+    if (!passed && (int)lv_tick_elaps(downAt) < TOUCH_HOLD_MS[g_touchHold]) d->state = LV_INDEV_STATE_RELEASED;
+    else passed = true;
+  } else {
+    downAt = 0;
+    passed = false;
+  }
+}
 static void touchTune() {
-  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) lv_indev_set_scroll_limit(in, 30);
+  for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in)) {
+    lv_indev_set_scroll_limit(in, 30);
+    if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && !s_touchRead) {
+      s_touchRead = lv_indev_get_read_cb(in);
+      if (s_touchRead) lv_indev_set_read_cb(in, touchReadFiltered);
+    }
+  }
 }
 
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
@@ -2787,6 +2811,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "hicon", g_hiConUser);
   nvs_set_i32(h, "alsth", g_alsTh);
   nvs_set_i32(h, "alsbt", g_alsBriTh);
+  nvs_set_i32(h, "touch", g_touchHold);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -2806,6 +2831,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
   if (nvs_get_i32(h, "alsth", &v) == ESP_OK && v >= 0 && v <= 200) g_alsTh = v;
   if (nvs_get_i32(h, "alsbt", &v) == ESP_OK && v >= 0 && v <= 200) g_alsBriTh = v;
+  if (nvs_get_i32(h, "touch", &v) == ESP_OK && v >= 0 && v <= 2) g_touchHold = v;
   // Charger 1 readings: always A now (confirmed on a unit); a choice made on
   // the raw-value screen lasts until the next restart only
   bluetti_ble_cg1_type(0);
@@ -4144,6 +4170,13 @@ static void showSettings() {
   if (g_sleepMin) snprintf(sub, sizeof(sub), "%d min  -  tap to change", g_sleepMin);
   else snprintf(sub, sizeof(sub), "never  -  tap to change");
   setRow(list, y, "SCREEN SLEEP", sub, C_LIGHT, false, onSleepNext);
+  setRow(list, y, "TOUCH SENSITIVITY",
+         g_touchHold == 1 ? "lower  -  tap: lowest" : g_touchHold == 2 ? "lowest  -  tap: normal" : "normal  -  tap: lower", C_LIGHT,
+         false, [](lv_event_t *) {
+    g_touchHold = (g_touchHold + 1) % 3;  // normal -> lower -> lowest
+    ui_settings_save();
+    showSettings();
+  });
   if (!ALS_FEATURE) {  // with the light sensor, the dark level lives on the LIGHT SWITCH screen
     if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
     else snprintf(sub, sizeof(sub), "off");

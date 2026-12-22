@@ -83,9 +83,13 @@
 
   <script>
     // Simple client-side gate. Keeps general users out; not strong security.
-    function checkPw() {
+    // only a SHA-256 of the passphrase is kept in the page
+    var PW_HASH = '5647fffc40526646be32918474d9c2effd2e8ea4df50bce505ca3a92ef181679';
+    async function checkPw() {
       var v = document.getElementById('pw').value;
-      if (v === 'BLUETTI') {
+      var d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+      var hx = Array.from(new Uint8Array(d)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      if (hx === PW_HASH) {
         document.getElementById('gate').style.display = 'none';
         document.getElementById('tool').style.display = 'block';
         var sc = document.createElement('script');

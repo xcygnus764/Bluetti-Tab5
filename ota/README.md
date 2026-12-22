@@ -8,7 +8,7 @@ GitHub を見て更新します。チャンネルはファームに埋め込み�
 
 ```
 flash.html             通常版の書き込みページ（公開）
-flash-beta.html        検証版の書き込みページ（合言葉 BLUETTI）
+flash-beta.html        検証版の書き込みページ（合言葉はテスターに個別に伝える）
 manifest-release.json  通常版の書き込み定義
 manifest-beta.json     検証版の書き込み定義
 ota/

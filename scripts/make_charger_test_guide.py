@@ -162,7 +162,7 @@ def body():
 
     h('3. 検証版（ベータ）を入れる')
     b(['Tab5 が Wi-Fi につながっていれば：SETUP → FIRMWARE の CHECK → UPDATE NOW（検証版を入れている場合）。',
-       'まだ公開版の方は、PC の Chrome / Edge で https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html を開き、合言葉 BLUETTI を入れて書き込みます。',
+       'まだ公開版の方は、PC の Chrome / Edge で https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html を開き、合言葉（作者から個別にお伝えします）を入れて書き込みます。',
        '書き込み後、FIRMWARE 画面の「Current」が ' + FW + ' になっていることを確認します。'])
 
     h('4. 充電器を登録する', 150 * mm)

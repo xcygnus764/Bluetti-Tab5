@@ -433,3 +433,5 @@ JA.update({
 JA.update({"BATTERY %d%%": "BLUETTI電池 %d%%", "NO BATTERY": "電池なし", "PPS (CHG)": "PPS（CHGポート）"})
 
 JA.update({"now %d W  (%d - %d W)": "今 %d W（%d〜%d W）"})
+
+JA.update({"set - read back OK": "設定しました（読み返しOK）"})

@@ -1626,16 +1626,25 @@ static int64_t g_csSentAt = 0;
 static int g_csShownSig = 0;
 static const char *g_csMsg = "";
 static void showCgSet();
+static int g_csWantV = -1, g_csWantW = -1;  // last values sent, until read back
+static int csLeft() {  // whole seconds still to wait, rounded up (0 = may send)
+  if (!g_csSentAt) return 0;
+  int64_t us = g_csSentAt + 10000000 - esp_timer_get_time();
+  return us > 0 ? (int)((us + 999999) / 1000000) : 0;
+}
 static int csSig() {
   bluetti_live_t L;
   bluetti_ble_get_live(cur, &L);
-  int left = g_csSentAt ? (int)((g_csSentAt + 10000000 - esp_timer_get_time()) / 1000000) : 0;
-  return L.cgSetDV * 7 + L.cgSetW * 13 + (int)L.connected * 3 + (left > 0 ? left : 0) * 31 + g_csPendW;
+  if (g_csWantV >= 0 && L.cgSetDV == g_csWantV) g_csWantV = -1;
+  if (g_csWantW >= 0 && L.cgSetW == g_csWantW) g_csWantW = -1;
+  if (g_csWantV < 0 && g_csWantW < 0 && g_csPendW < 0 && !strcmp(g_csMsg, "sent - reading back")) g_csMsg = "set - read back OK";
+  return L.cgSetDV * 7 + L.cgSetW * 13 + (int)L.connected * 3 + csLeft() * 31 + g_csPendW + (int)(intptr_t)g_csMsg;
 }
 static void csTick() {
   if (g_csPendW >= 0 && esp_timer_get_time() - g_csSentAt > 10500000 && liveUnit(cur)) {
     bluetti_ble_charger_setting(cur, 1, g_csPendW);
     g_csSentAt = esp_timer_get_time();
+    g_csWantW = g_csPendW;
     g_csPendW = -1;
     g_csMsg = "sent - reading back";
   }
@@ -1654,16 +1663,18 @@ static void onCsSend(lv_event_t *) {
   bluetti_live_t L;
   bluetti_ble_get_live(cur, &L);
   if (!liveUnit(cur) || L.cgSetDV <= 0) { bluetti_sound_error(); g_csMsg = "not connected"; showCgSet(); return; }
-  if (g_csSentAt && esp_timer_get_time() - g_csSentAt < 10000000) { bluetti_sound_error(); g_csMsg = "wait 10 s"; showCgSet(); return; }
+  if (csLeft() > 0) { bluetti_sound_error(); g_csMsg = "wait 10 s"; showCgSet(); return; }
   bool chV = g_csV != L.cgSetDV, chW = g_csW != L.cgSetW;
   if (!chV && !chW) { g_csMsg = "nothing changed"; showCgSet(); return; }
   if (chV) {
     bluetti_ble_charger_setting(cur, 0, g_csV);
     g_csSentAt = esp_timer_get_time();
+    g_csWantV = g_csV;
     g_csPendW = chW ? g_csW : -1;  // power follows after 10 s
   } else {
     bluetti_ble_charger_setting(cur, 1, g_csW);
     g_csSentAt = esp_timer_get_time();
+    g_csWantW = g_csW;
   }
   g_csMsg = "sent - reading back";
   bluetti_sound_dc();
@@ -1713,8 +1724,7 @@ static void showCgSet() {
       clk(b, onCsStep, LV_EVENT_CLICKED, (void *)(intptr_t)(row ? 4 + i : i));
     }
   }
-  int left = g_csSentAt ? (int)((g_csSentAt + 10000000 - esp_timer_get_time() + 999999) / 1000000) : 0;
-  if (left < 0) left = 0;
+  int left = csLeft();
   lv_obj_t *bk = panel(scr, mx, 556, 300, 120, 0x0C141B, C_SKY);
   lv_obj_t *bl = lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);

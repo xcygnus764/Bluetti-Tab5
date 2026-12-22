@@ -579,3 +579,4 @@ JA.update({"LEVEL: NORMAL LEVEL FROM": "明るさ：この値から通常の明�
            "colour %d / normal from %d  -  now %d": "色 %d ／ 通常 %d から  -  いま %d"})
 JA.update({"EXTRA DIM WHEN DARK": "暗いときにさらに暗く（画面に黒を重ねる）"})
 JA.update({"DEFAULTS  (30 / 60 / 1 / 70)": "初期値に戻す（30／60／1／70）"})
+JA.update({"DEFAULTS": "初期値に戻す"})

@@ -4905,7 +4905,7 @@ static void showAlsTh() {
   clkFast(back, [](lv_event_t *) { g_alsNowLbl = nullptr; showSettings(); }, nullptr);
   // the recommended values: colour 30, normal from 60, dark level 1 %, extra dim 70 %
   lv_obj_t *def = panel(scr, 510, 626, 380, 64, 0x0C141B, C_AMBER);
-  lv_obj_center(lbl(def, "DEFAULTS  (30 / 60 / 1 / 70)", C_AMBER, &lv_font_montserrat_28, 0, 0));
+  lv_obj_center(lbl(def, "DEFAULTS", C_AMBER, &lv_font_montserrat_28, 0, 0));
   clk(def, [](lv_event_t *) {
     g_alsTh = 30;
     g_alsBriTh = 60;

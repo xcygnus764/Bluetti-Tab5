@@ -2579,6 +2579,7 @@ struct OtherAdv {
   uint8_t mac[6];
   char name[24];
   char sn4[8];
+  int8_t snLen;  // how many characters the serial has
   int8_t rssi;
   int64_t seen;
 };
@@ -2595,13 +2596,22 @@ static void other_adv(const struct ble_gap_disc_desc *d) {
             strncmp(n, "EF-", 3) == 0 || strncasecmp(n, "ecoflow", 7) == 0;
   if (!ef) return;
   char sn4[8] = "";
+  int snLen = 0;
   if (f.mfg_data && f.mfg_data_len > 2) {  // the first run of 8+ letters/digits is the serial
-    int run = 0;
-    for (int i = 2; i < f.mfg_data_len; i++) {
-      uint8_t c = f.mfg_data[i];
+    int run = 0, start = 0;
+    for (int i = 2; i <= f.mfg_data_len; i++) {
+      uint8_t c = i < f.mfg_data_len ? f.mfg_data[i] : 0;
       if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
-        if (++run == 8) { memcpy(sn4, &f.mfg_data[i - 7], 4); sn4[4] = 0; break; }
-      } else run = 0;
+        if (run++ == 0) start = i;
+      } else {
+        if (run >= 8) {
+          memcpy(sn4, &f.mfg_data[start], 4);
+          sn4[4] = 0;
+          snLen = run;
+          break;
+        }
+        run = 0;
+      }
     }
   }
   int64_t now = esp_timer_get_time();
@@ -2621,7 +2631,7 @@ static void other_adv(const struct ble_gap_disc_desc *d) {
   }
   OtherAdv &o = s_other[k];
   if (n[0]) memcpy(o.name, n, sizeof(o.name));
-  if (sn4[0]) memcpy(o.sn4, sn4, sizeof(o.sn4));
+  if (sn4[0]) { memcpy(o.sn4, sn4, sizeof(o.sn4)); o.snLen = (int8_t)snLen; }
   o.rssi = d->rssi;
   o.seen = now;
   taskEXIT_CRITICAL(&s_other_mux);
@@ -2633,8 +2643,8 @@ bool bluetti_ble_other_get(int i, char *line, int n) {
   OtherAdv o = s_other[i];
   taskEXIT_CRITICAL(&s_other_mux);
   const uint8_t *m = o.mac;
-  snprintf(line, n, "  EcoFlow  %-18s %02X:%02X:%02X:%02X:%02X:%02X  %4d dBm  serial %s...  %ds ago\n", o.name[0] ? o.name : "?",
-           m[5], m[4], m[3], m[2], m[1], m[0], o.rssi, o.sn4[0] ? o.sn4 : "?",
+  snprintf(line, n, "  EcoFlow  %-18s %02X:%02X:%02X:%02X:%02X:%02X  %4d dBm  serial %s... (%d characters)  %ds ago\n",
+           o.name[0] ? o.name : "?", m[5], m[4], m[3], m[2], m[1], m[0], o.rssi, o.sn4[0] ? o.sn4 : "?", o.snLen,
            (int)((esp_timer_get_time() - o.seen) / 1000000));
   return true;
 }

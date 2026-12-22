@@ -99,7 +99,7 @@ typedef struct {
 } dpc_cfg_unit_t;
 typedef struct {
   bool valid, loading;
-  int lang, look, touch, bright, limit, max, autoSend, wx, pref;
+  int lang, look, touch, bright, vol, limit, max, autoSend, wx, pref;  // vol -1: CoreS3 too old
   char nick[24], ssid1[33], ssid2[33];
   int nu;
   dpc_cfg_unit_t u[8];

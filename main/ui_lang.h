@@ -242,6 +242,7 @@ static const char *const TR_EN[] = {
   "MODE",
   "MODEL",
   "MONTH",
+  "MUTE",
   "MY CAR: not registered (wait for the adapter)",
   "Map / details: web page /weather",
   "Mar",
@@ -843,6 +844,7 @@ static const char *const TR_JA[] = {
   "\xE3""\x83""\xA2""\xE3""\x83""\xBC""\xE3""\x83""\x89""",
   "\xE6""\xA9""\x9F""\xE7""\xA8""\xAE""",
   "\xE6""\x9C""\x88""",
+  "\xE6""\xB6""\x88""\xE9""\x9F""\xB3""",
   "\xE3""\x83""\x9E""\xE3""\x82""\xA4""\xE3""\x82""\xAB""\xE3""\x83""\xBC""\xEF""\xBC""\x9A""\xE6""\x9C""\xAA""\xE7""\x99""\xBB""\xE9""\x8C""\xB2""\xEF""\xBC""\x88""\xE3""\x82""\xA2""\xE3""\x83""\x80""\xE3""\x83""\x97""\xE3""\x82""\xBF""\xE3""\x83""\xBC""\xE5""\xBE""\x85""\xE3""\x81""\xA1""\xEF""\xBC""\x89""",
   "\xE5""\x9C""\xB0""\xE5""\x9B""\xB3""\xE3""\x83""\xBB""\xE8""\xA9""\xB3""\xE7""\xB4""\xB0""\xEF""\xBC""\x9A""Web \xE3""\x83""\x9A""\xE3""\x83""\xBC""\xE3""\x82""\xB8"" /weather",
   "3\xE6""\x9C""\x88""",
@@ -1340,6 +1342,7 @@ static const char *const TRF_EN[] = {
   "AP: %s",
   "SOC %d%%",
   "now %s",
+  "VOL %d",
   "IN %s",
 };
 static const char *const TRF_JA[] = {
@@ -1479,5 +1482,6 @@ static const char *const TRF_JA[] = {
   "AP\xEF""\xBC""\x9A""%s",
   "\xE6""\xAE""\x8B""\xE9""\x87""\x8F"" %d%%",
   "\xE4""\xBB""\x8A""\xE3""\x81""\xAE""\xE7""\x89""\x88"" %s",
+  "\xE9""\x9F""\xB3""\xE9""\x87""\x8F"" %d",
   "\xE5""\x85""\xA5""\xE5""\x8A""\x9B"" %s",
 };

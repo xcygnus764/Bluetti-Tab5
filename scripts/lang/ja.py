@@ -549,3 +549,4 @@ BIG.append("CHILD %d SETTINGS"); BIG.append("CHILD %d: ADD A UNIT")
 
 JA.update({"downloading in the background: %d%%": "裏でダウンロード中：%d%%", "downloaded - UPDATE takes a few seconds": "ダウンロード済み - 更新は数秒で終わります"})
 JA.update({"sent at %02d:%02d (%u KB)": "%02d:%02d に送りました（%u KB）"})
+JA.update({"VOL %d": "音量 %d", "MUTE": "消音"})

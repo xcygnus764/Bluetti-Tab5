@@ -6072,6 +6072,11 @@ static void onCsUi(lv_event_t *e) {  // which * 10 + next value
   snprintf(p, sizeof(p), "/api/setui?%s=%d", key[v / 10], v % 10);
   csSend(p);
 }
+static void onCsVol(lv_event_t *e) {
+  char p[40];
+  snprintf(p, sizeof(p), "/api/setui?vol=%d", (int)(intptr_t)lv_event_get_user_data(e));
+  csSend(p);
+}
 static void onCsCopyWifi(lv_event_t *) {
   char s1[100], p1[200], s2[100], p2[200];
   urlEnc(bluetti_wifi_saved(0), s1, sizeof(s1));
@@ -6159,10 +6164,18 @@ static void showChildSet() {
   static const char *const LOOK[3] = {"COLOR: STANDARD", "COLOR: BRIGHT", "COLOR: LIGHT"};
   static const char *const TOUCH[3] = {"TOUCH: NORMAL", "TOUCH: LOWER", "TOUCH: LOWEST"};
   static const char *const BRIGHT[3] = {"BRIGHT: AUTO", "BRIGHT: HIGH", "BRIGHT: LOW"};
-  csBtn(scr, 250, 152, 236, 56, LANG[c.lang & 1], C_SKY, onCsUi, 0 * 10 + (c.lang ? 0 : 1));
-  csBtn(scr, 496, 152, 236, 56, LOOK[c.look % 3], C_SKY, onCsUi, 1 * 10 + (c.look + 1) % 3);
-  csBtn(scr, 742, 152, 236, 56, TOUCH[c.touch % 3], C_SKY, onCsUi, 2 * 10 + (c.touch + 1) % 3);
-  csBtn(scr, 988, 152, 236, 56, BRIGHT[c.bright % 3], C_SKY, onCsUi, 3 * 10 + (c.bright + 1) % 3);
+  csBtn(scr, 250, 152, 186, 56, LANG[c.lang & 1], C_SKY, onCsUi, 0 * 10 + (c.lang ? 0 : 1));
+  csBtn(scr, 446, 152, 186, 56, LOOK[c.look % 3], C_SKY, onCsUi, 1 * 10 + (c.look + 1) % 3);
+  csBtn(scr, 642, 152, 186, 56, TOUCH[c.touch % 3], C_SKY, onCsUi, 2 * 10 + (c.touch + 1) % 3);
+  csBtn(scr, 838, 152, 186, 56, BRIGHT[c.bright % 3], C_SKY, onCsUi, 3 * 10 + (c.bright + 1) % 3);
+  if (c.vol >= 0) {  // sound volume 0-10 (CoreS3 2026-12-23a and later)
+    csBtn(scr, 1034, 152, 50, 56, "-", C_SKY, onCsVol, c.vol > 0 ? c.vol - 1 : 0);
+    snprintf(t, sizeof(t), c.vol ? "VOL %d" : "MUTE", c.vol);
+    lv_obj_t *vl = lbl(scr, t, C_LIGHT, &lv_font_montserrat_20, 1084, 168);
+    lv_obj_update_layout(vl);
+    lv_obj_set_x(vl, 1084 + (90 - lv_obj_get_width(vl)) / 2);
+    csBtn(scr, 1174, 152, 50, 56, "+", C_SKY, onCsVol, c.vol < 10 ? c.vol + 1 : 10);
+  }
   // copy from this Tab5
   lbl(scr, "COPY FROM THIS TAB5", C_DIM, &lv_font_montserrat_20, 250, 222);
   csBtn(scr, 250, 250, 480, 56, "WI-FI", C_GREEN, onCsCopyWifi, 0);

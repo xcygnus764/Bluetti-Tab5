@@ -1003,6 +1003,7 @@ static void takeCfg(const char *b) {
   c.look = jnum(b, "look", 0);
   c.touch = jnum(b, "touch", 0);
   c.bright = jnum(b, "bright", 0);
+  c.vol = jnum(b, "vol", -1);
   c.limit = jnum(b, "limit", 8);
   c.max = jnum(b, "max", 8);
   c.autoSend = jnum(b, "auto", 0);

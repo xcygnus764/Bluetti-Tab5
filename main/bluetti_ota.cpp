@@ -143,19 +143,33 @@ void bluetti_ota_begin(void) {
 
 static void prefetch_start(void);
 // ---- version check ----
-static void check_task(void *) {
-  s_state = OTA_CHECKING;
-  s_error[0] = 0;
-  char url[200];
-  url_for(url, sizeof(url), "latest.txt");
-
+// raw.githubusercontent.com keeps latest.txt for up to 5 minutes whatever the
+// query string, so a fresh publish was not seen for a while. The GitHub API
+// answers from the repository itself (60 requests an hour per address is plenty
+// for a check); raw is the fallback when the API says no.
+static esp_http_client_handle_t open_latest(char *url, size_t n, bool api) {
+  if (api) snprintf(url, n, "https://api.github.com/repos/xcygnus764/Bluetti-Tab5/contents/ota/%s/latest.txt?ref=main", s_chan);
+  else url_for(url, n, "latest.txt");
   esp_http_client_config_t cfg = {};
   cfg.url = url;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;  // verify GitHub's TLS cert
   cfg.timeout_ms = 15000;
+  cfg.user_agent = "DisplayPlus-Tab5";
   esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  if (c && api) esp_http_client_set_header(c, "Accept", "application/vnd.github.raw");
+  return c;
+}
+static void check_task(void *) {
+  s_state = OTA_CHECKING;
+  s_error[0] = 0;
+  char url[200];
   char body[48] = "";
   bool ok = false;
+  esp_http_client_handle_t c = nullptr;
+  for (int api = 1; api >= 0 && !ok; api--) {
+    if (c) { esp_http_client_close(c); esp_http_client_cleanup(c); c = nullptr; }
+    c = open_latest(url, sizeof(url), api);
+    s_error[0] = 0;
   if (c && esp_http_client_open(c, 0) == ESP_OK) {
     esp_http_client_fetch_headers(c);
     int st = esp_http_client_get_status_code(c);
@@ -173,6 +187,7 @@ static void check_task(void *) {
   } else {
     snprintf(s_error, sizeof(s_error), "no connection");
   }
+  }  // API first, then raw
   if (c) { esp_http_client_close(c); esp_http_client_cleanup(c); }
 
   if (ok) {
@@ -212,9 +227,17 @@ int bluetti_ota_prefetch(int *pct) {
   if (pct) *pct = s_prePct;
   return s_pre;
 }
+// The image of the latest version. On beta: builds/<version>.bin, a name of its
+// own that no cache can answer with an older image (bluetti-tab5.bin can be a
+// few minutes old on raw.githubusercontent.com right after a publish).
+static void latest_leaf(char *out, size_t n) {
+  if (strcmp(s_chan, "beta") == 0 && s_latest[0]) snprintf(out, n, "builds/%s.bin", s_latest);
+  else snprintf(out, n, "bluetti-tab5.bin");
+}
 static void prefetch_task(void *) {
-  char url[200];
-  url_for(url, sizeof(url), "bluetti-tab5.bin");
+  char url[200], leaf[48];
+  latest_leaf(leaf, sizeof(leaf));
+  url_for(url, sizeof(url), leaf);
   const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
   esp_http_client_config_t http = {};
   http.url = url;
@@ -277,7 +300,9 @@ static void prefetch_start(void) {
 // ---- download + write ----
 static void apply_task(void *) {
   // the latest version, downloaded in the background already (or still coming)
-  if (strcmp(s_apply_leaf, "bluetti-tab5.bin") == 0 && s_pre != 0 && strcmp(s_preVer, s_latest) == 0) {
+  char lleaf[48];
+  latest_leaf(lleaf, sizeof(lleaf));
+  if (strcmp(s_apply_leaf, lleaf) == 0 && s_pre != 0 && strcmp(s_preVer, s_latest) == 0) {
     while (s_pre == 1) {  // show its progress and wait for it
       s_progress = s_prePct * 99 / 100;
       vTaskDelay(pdMS_TO_TICKS(300));
@@ -538,7 +563,7 @@ void bluetti_ota_boot_update_go(void) {
 }
 
 void bluetti_ota_apply(void) {  // install the latest published image
-  snprintf(s_apply_leaf, sizeof(s_apply_leaf), "bluetti-tab5.bin");
+  latest_leaf(s_apply_leaf, sizeof(s_apply_leaf));
   // downloaded in the background already: switch and restart (seconds)
   if (s_bootUpdate || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) {
     apply_start();
@@ -546,7 +571,7 @@ void bluetti_ota_apply(void) {  // install the latest published image
   }
   if (s_busy) return;
   s_busy = true;
-  xTaskCreate([](void *) { pend_and_restart("bluetti-tab5.bin"); }, "ota_pend", 4096, nullptr, 4, nullptr);
+  xTaskCreate([](void *) { pend_and_restart(s_apply_leaf); }, "ota_pend", 4096, nullptr, 4, nullptr);
 }
 
 // Install a specific recent version (beta downgrade picker). The user picked it

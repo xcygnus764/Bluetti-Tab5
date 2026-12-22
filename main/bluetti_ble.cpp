@@ -1897,8 +1897,6 @@ static void poll_one_charger1(Link &lk) {
   bool okE = okA && read_regs(lk, 15553, 4, en);
   bool okC = okA && read_regs(lk, 15600, 1, c);
   bool okM = okA && !lk.live.model[0] && read_regs(lk, 15500, 6, mn);
-  Bytes st;
-  bool okD = okA && read_regs(lk, 15514, 1, st);     // 15514 state: bit 5 = D+ seen (engine on), masapp 2026-12-22
   if (!okA) {
     if (lk.handshake_done && ++lk.fail_count >= 5) {
       lk.fail_count = 0;
@@ -1981,6 +1979,8 @@ static void poll_one_charger(Link &lk) {
   bool okC = okA && read_regs(lk, 15600, 4, c);      // 15600 switches, 15603 charging voltage
   bool okR = okA && read_regs(lk, 15620, 12, rv);    // 15620 charging power, 15626 reverse, 15631 top-up W
   bool okM = okA && !lk.live.model[0] && read_regs(lk, 15500, 6, mn);
+  Bytes dps;
+  bool okDp = okA && read_regs(lk, 15514, 1, dps);   // 15514 state: bit 5 = D+ seen (engine on), masapp 2026-12-22
   if (!okA) {
     if (lk.handshake_done && ++lk.fail_count >= 5) {
       ESP_LOGW(T, "[conn %u] %d Charger 2 poll fails — forcing reconnect", lk.conn, lk.fail_count);
@@ -2011,7 +2011,7 @@ static void poll_one_charger(Link &lk) {
   v.cgAltW = sg(15542);
   v.cgBatDV = bluetti::u16(a, 15531, 15543);
   v.cgBatW = sg(15546);
-  v.cgDplus = okD ? ((bluetti::u16(st, 15514, 15514) & 0x20) ? 1 : 0) : -1;
+  v.cgDplus = okDp ? ((bluetti::u16(dps, 15514, 15514) & 0x20) ? 1 : 0) : -1;
   // Raw DC1-DC6 as the firmware notes lay them out (DC5 / DC6 are not in bluetti-bt-lib;
   // the DC HUB is expected on one of them). Shown small on the screen to find out which.
   for (int k = 0; k < 6; k++) {

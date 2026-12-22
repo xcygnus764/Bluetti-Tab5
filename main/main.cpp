@@ -3074,7 +3074,15 @@ static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
 static bool g_dimActive = false;  // currently inside the dim window (last applied)
 static lv_obj_t *g_dimSlider = nullptr;
 static lv_obj_t *g_dimVal = nullptr;
-#define BRI_MIN 2              // lowest selectable brightness (near-off but readable)
+#define BRI_MIN 1              // lowest selectable brightness (1 = 0.1 % of the backlight)
+// Brightness % (1-100) to the backlight's duty. 10 and up as it is; below 10 on a
+// curve (1 -> 0.1 %, 2 -> 0.4 %, 5 -> 2.5 %), so the low end goes much darker in
+// small steps (10-bit PWM: 0.1 % is its smallest step). For a dark room at night.
+static float briPhys(int pct) {
+  if (pct <= 0) return 0.0f;
+  if (pct >= 10) return (float)pct;
+  return pct * pct / 10.0f;
+}
 static bool g_slept = false;
 static lv_obj_t *g_briSlider = nullptr;
 static lv_obj_t *g_briVal = nullptr;
@@ -3143,7 +3151,7 @@ static void applyAutoDim(bool force) {
   int b = want ? g_dimBright : g_brightness;
   if (b < BRI_MIN) b = BRI_MIN;
   if (b > 100) b = 100;
-  espp::M5StackTab5::get().brightness((float)b);
+  espp::M5StackTab5::get().brightness(briPhys(b));
 }
 // called from the loop; checks the dim window every few seconds
 static void autoDimTick();
@@ -3317,7 +3325,7 @@ static void alsApply() {
   static int shown = -1;
   if (!g_slept && g_alsBri != shown) {
     shown = g_alsBri;
-    espp::M5StackTab5::get().brightness((float)g_alsBri);
+    espp::M5StackTab5::get().brightness(briPhys(g_alsBri));
   }
   if (g_slept) shown = -1;  // set again on waking
   int want = g_alsDark ? 0 : (g_hiConUser == 0 ? 1 : g_hiConUser);
@@ -3450,13 +3458,13 @@ static void onStatusBright(lv_event_t *) {
   int *lvl = (g_dimEnable && g_dimActive) ? &g_dimBright : &g_brightness;
   *lvl = b;
   g_slept = false;
-  espp::M5StackTab5::get().brightness((float)b);
+  espp::M5StackTab5::get().brightness(briPhys(b));
 }
 static void onBriSlider(lv_event_t *) {
   if (!g_briSlider) return;
   int v = lv_slider_get_value(g_briSlider);
   g_brightness = v;
-  espp::M5StackTab5::get().brightness((float)v);
+  espp::M5StackTab5::get().brightness(briPhys(v));
   if (g_briVal) {
     char t[8];
     snprintf(t, sizeof(t), "%d%%", v);
@@ -4713,7 +4721,7 @@ static void onDimSlider(lv_event_t *) {
   if (!g_dimSlider) return;
   int v = lv_slider_get_value(g_dimSlider);
   g_dimBright = v;
-  if (g_dimEnable && g_dimActive) espp::M5StackTab5::get().brightness((float)v);  // live if dim now
+  if (g_dimEnable && g_dimActive) espp::M5StackTab5::get().brightness(briPhys(v));  // live if dim now
   if (g_dimVal) { char t[8]; snprintf(t, sizeof(t), "%d%%", v); lv_label_set_text(g_dimVal, t); }
 }
 static void onDimReleased(lv_event_t *) { ui_settings_save(); }
@@ -8295,7 +8303,7 @@ static void uiMain(void *) {
   if (updBoot) showUpdate();  // the update's progress instead
   else showDonate();
   lv_refr_now(nullptr);
-  tab5.brightness((float)g_brightness);  // the light comes on with the opening screen already there
+  tab5.brightness(briPhys(g_brightness));  // the light comes on with the opening screen already there
   applyAutoDim(true);     // apply dim/normal level for the current time
   ESP_LOGI(TAG, "dashboard built — running LVGL");
   if (!updBoot) perfTest("quiet");  // it builds the dashboard twice: never over the update screen
@@ -8356,7 +8364,7 @@ static void uiMain(void *) {
         tab5.brightness(0.0f);
         g_slept = true;
       } else if (g_slept && idle < 500) {
-        tab5.brightness((float)(g_alsEnable && g_alsBri > 0 ? g_alsBri : g_brightness));
+        tab5.brightness(briPhys(g_alsEnable && g_alsBri > 0 ? g_alsBri : g_brightness));
         g_slept = false;
       }
     }

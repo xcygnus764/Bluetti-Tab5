@@ -5038,6 +5038,12 @@ static void showStats() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
+  // a CoreS3 child's unit: only 24H here (a month / year means reading many files
+  // on the CoreS3); the PC app shows those from the collected records
+  if (g_remote >= 0 && g_statsPeriod != 0) {
+    g_statsPeriod = 0;
+    g_statsOffset = 0;
+  }
   // date currently shown on the graphs (period + offset)
   int tY, tMo, tD;
   statTarget(g_statsPeriod, g_statsOffset, &tY, &tMo, &tD);
@@ -5060,6 +5066,10 @@ static void showStats() {
   const char *pn[3] = {"24H", "DAY", "MONTH"};  // a day by hour, a month by day, a year by month
   for (int i = 0; i < 3; i++) {
     bool on = g_statsPeriod == i;
+    if (g_remote >= 0 && i > 0) {  // child's unit: DAY / MONTH in the PC app
+      if (i == 1) lbl(scr, "DAY / MONTH: PC app", C_DIM, &lv_font_montserrat_20, 828 + 146 + 10, 72);
+      continue;
+    }
     lv_obj_t *b = panel(scr, 828 + i * 146, 58, 126, 52, on ? 0x082630 : 0x0C141B, on ? C_CYAN : C_GRAY);
     lv_obj_set_style_border_width(b, on ? 2 : 1, 0);
     lv_obj_set_ext_click_area(b, 8);  // easier to hit: a little beyond the drawn button

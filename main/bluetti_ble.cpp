@@ -2569,6 +2569,76 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
   }
 }
 
+// ---- other brands, recorded only (never connected): EcoFlow ----
+// EcoFlow units advertise "EF-xx####" / "Ecoflow-dev" and manufacturer data
+// with company id 0xB5B5 that holds the serial number; its first characters
+// name the model. Kept: name, address, signal, the serial's first 4 characters
+// (the model part only), last heard. For NEARBY.TXT, to learn what a DELTA 2
+// Max etc. send.
+struct OtherAdv {
+  uint8_t mac[6];
+  char name[24];
+  char sn4[8];
+  int8_t rssi;
+  int64_t seen;
+};
+#define OTHER_MAX 12
+static OtherAdv s_other[OTHER_MAX];
+static int s_other_n = 0;
+static portMUX_TYPE s_other_mux = portMUX_INITIALIZER_UNLOCKED;
+static void other_adv(const struct ble_gap_disc_desc *d) {
+  struct ble_hs_adv_fields f;
+  if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return;
+  char n[24] = {0};
+  if (f.name && f.name_len > 0) memcpy(n, f.name, f.name_len < 23 ? f.name_len : 23);
+  bool ef = (f.mfg_data && f.mfg_data_len >= 2 && f.mfg_data[0] == 0xB5 && f.mfg_data[1] == 0xB5) ||
+            strncmp(n, "EF-", 3) == 0 || strncasecmp(n, "ecoflow", 7) == 0;
+  if (!ef) return;
+  char sn4[8] = "";
+  if (f.mfg_data && f.mfg_data_len > 2) {  // the first run of 8+ letters/digits is the serial
+    int run = 0;
+    for (int i = 2; i < f.mfg_data_len; i++) {
+      uint8_t c = f.mfg_data[i];
+      if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
+        if (++run == 8) { memcpy(sn4, &f.mfg_data[i - 7], 4); sn4[4] = 0; break; }
+      } else run = 0;
+    }
+  }
+  int64_t now = esp_timer_get_time();
+  taskENTER_CRITICAL(&s_other_mux);
+  int k = -1;
+  for (int i = 0; i < s_other_n; i++)
+    if (memcmp(s_other[i].mac, d->addr.val, 6) == 0) { k = i; break; }
+  if (k < 0) {
+    if (s_other_n < OTHER_MAX) k = s_other_n++;
+    else {
+      k = 0;
+      for (int i = 1; i < OTHER_MAX; i++)
+        if (s_other[i].seen < s_other[k].seen) k = i;
+    }
+    memset(&s_other[k], 0, sizeof(OtherAdv));
+    memcpy(s_other[k].mac, d->addr.val, 6);
+  }
+  OtherAdv &o = s_other[k];
+  if (n[0]) memcpy(o.name, n, sizeof(o.name));
+  if (sn4[0]) memcpy(o.sn4, sn4, sizeof(o.sn4));
+  o.rssi = d->rssi;
+  o.seen = now;
+  taskEXIT_CRITICAL(&s_other_mux);
+}
+int bluetti_ble_other_count(void) { return s_other_n; }
+bool bluetti_ble_other_get(int i, char *line, int n) {
+  if (i < 0 || i >= s_other_n) return false;
+  taskENTER_CRITICAL(&s_other_mux);
+  OtherAdv o = s_other[i];
+  taskEXIT_CRITICAL(&s_other_mux);
+  const uint8_t *m = o.mac;
+  snprintf(line, n, "  EcoFlow  %-18s %02X:%02X:%02X:%02X:%02X:%02X  %4d dBm  serial %s...  %ds ago\n", o.name[0] ? o.name : "?",
+           m[5], m[4], m[3], m[2], m[1], m[0], o.rssi, o.sn4[0] ? o.sn4 : "?",
+           (int)((esp_timer_get_time() - o.seen) / 1000000));
+  return true;
+}
+
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
   if (bluetti_remote_on_adv(&event->disc)) return 0;  // the pocket remote (StickS3)
@@ -2576,7 +2646,10 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   char name[32] = {0};
   int inUse = -1;
   uint16_t devId = 0;
-  if (!adv_bluetti_name(&event->disc, name, sizeof(name), &inUse, &devId)) return 0;
+  if (!adv_bluetti_name(&event->disc, name, sizeof(name), &inUse, &devId)) {
+    other_adv(&event->disc);  // EcoFlow etc.: only noted for NEARBY.TXT
+    return 0;
+  }
 
   const uint8_t *mac = event->disc.addr.val;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);

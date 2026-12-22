@@ -228,6 +228,10 @@ int bluetti_ble_framelog_state(int *count);
 
 void bluetti_ble_quiet(bool on);  // firmware download: no scan, keepalives only
 
+// other brands heard (EcoFlow), for NEARBY.TXT only
+int bluetti_ble_other_count(void);
+bool bluetti_ble_other_get(int i, char *line, int n);
+
 #ifdef __cplusplus
 }
 #endif

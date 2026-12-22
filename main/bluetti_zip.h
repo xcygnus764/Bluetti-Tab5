@@ -184,6 +184,13 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
       t += line;
     }
     if (!n) t += "  (none heard)\n";
+    t += "\nOTHER BRANDS (only listened to, never connected; serial: model part only)\n";
+    int on = bluetti_ble_other_count();
+    for (int i = 0; i < on; i++) {
+      char line[160];
+      if (bluetti_ble_other_get(i, line, sizeof(line))) t += line;
+    }
+    if (!on) t += "  (none heard)\n";
     z.begin("NEARBY.TXT", now);
     z.data(t.data(), t.size());
     z.end();

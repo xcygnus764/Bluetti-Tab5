@@ -5024,6 +5024,14 @@ static void statsArrows(lv_obj_t *p) {
     lv_obj_align(r, LV_ALIGN_RIGHT_MID, -6, 0);
   }
 }
+static int g_statsShown = 0;  // child's STATS: 0 none, 1 loading, 2 shown (redraw when it changes)
+static void showStats();
+static void statsRemoteTick() {
+  dpc_stats_t t;
+  bluetti_dpc_stats(&t);
+  int now = t.valid ? 2 : t.loading ? 1 : 0;
+  if (now != g_statsShown && !uiBusy()) showStats();
+}
 static void showStats() {
   g_pendingShow = showStats;
   g_screen = 2;
@@ -5043,7 +5051,9 @@ static void showStats() {
 
   lbl(scr, "STATS", C_CYAN, &lv_font_montserrat_48, 250, 56);
   char sub[40];
-  snprintf(sub, sizeof(sub), "Unit %d    %s", cur + 1, datestr);  // unit + the viewed date
+  const bool remote = g_remote >= 0;  // a CoreS3 child's unit: its graphs come from the CoreS3's own records
+  if (remote) snprintf(sub, sizeof(sub), "C%d-%d    %s", bluetti_dpc_num(g_remote / 100), g_remote % 100, datestr);
+  else snprintf(sub, sizeof(sub), "Unit %d    %s", cur + 1, datestr);  // unit + the viewed date
   lbl(scr, sub, C_SKY, &lv_font_montserrat_28, 440, 66);
 
   // period tabs (group the energy history below by day / month / year)
@@ -5061,7 +5071,27 @@ static void showStats() {
   // energy/SOC/power per time bucket of the selected period, from the SD logs:
   // DAY -> 24 hours (0..23), MONTH -> 31 days (1..31), YEAR -> 12 months
   static float binIn[31], binOut[31], binSoc[31], binInW[31], binOutW[31];
-  int nb = statBuckets(cur, g_statsPeriod, g_statsOffset, binIn, binOut, binSoc, binInW, binOutW);
+  int nb;
+  dpc_stats_t rs = {};
+  if (remote) {
+    g_screenTick = statsRemoteTick;  // redraw when the CoreS3's answer arrives
+    bluetti_dpc_stats_request(g_remote, g_statsPeriod, tY, tMo, tD);
+    bluetti_dpc_stats(&rs);
+    g_statsShown = rs.valid ? 2 : rs.loading ? 1 : 0;
+    nb = g_statsPeriod == 0 ? 24 : g_statsPeriod == 1 ? 31 : 12;
+    for (int i = 0; i < nb; i++) {
+      bool v = rs.valid && i < rs.n;
+      binIn[i] = v ? rs.in[i] : 0;
+      binOut[i] = v ? rs.out[i] : 0;
+      binSoc[i] = v ? rs.soc[i] : -1;
+      binInW[i] = v ? rs.inW[i] : 0;
+      binOutW[i] = v ? rs.outW[i] : 0;
+    }
+    if (!rs.valid)
+      lbl(scr, rs.loading ? "reading from the CoreS3..." : "no answer from the CoreS3", C_AMBER, &lv_font_montserrat_20, 440, 104);
+  } else {
+    nb = statBuckets(cur, g_statsPeriod, g_statsOffset, binIn, binOut, binSoc, binInW, binOutW);
+  }
   char xperiod[40];
   snprintf(xperiod, sizeof(xperiod), "%s  -  %s", datestr, gran);
 
@@ -5148,7 +5178,7 @@ static void showStats() {
     bluetti_stats_t st;
     bluetti_stats_get(&st);
     float pin, pout;
-    if (g_statsOffset == 0) {  // current period: use the live running totals
+    if (g_statsOffset == 0 && !remote) {  // current period: use the live running totals
       pin = g_statsPeriod == 0 ? st.todayIn : g_statsPeriod == 1 ? st.monthIn : st.yearIn;
       pout = g_statsPeriod == 0 ? st.todayOut : g_statsPeriod == 1 ? st.monthOut : st.yearOut;
     } else {  // a past day/month/year: sum the reconstructed buckets
@@ -5205,7 +5235,13 @@ static void showStats() {
 
   // session peaks
   int pi = 0, po = 0, ms = 0;
-  bluetti_trend_peaks(cur, &pi, &po, &ms);
+  if (remote) {  // the period's highest per-minute IN / OUT and lowest SOC, from the CoreS3
+    pi = rs.pkIn;
+    po = rs.pkOut;
+    ms = rs.minSoc < 0 ? 0 : rs.minSoc;
+  } else {
+    bluetti_trend_peaks(cur, &pi, &po, &ms);
+  }
   lv_obj_t *pp = panel(scr, 250, D ? 646 : 638, D ? 740 : 990, 60, C_TILE, C_TILE_BD);
   char pk[56];
   snprintf(pk, sizeof(pk), "PEAK IN %dW  OUT %dW  MIN SOC %d%%", pi, po, ms);

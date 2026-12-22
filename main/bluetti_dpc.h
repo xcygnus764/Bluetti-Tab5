@@ -81,5 +81,14 @@ typedef struct {
 void bluetti_dpc_detail_focus(int code);  // -1 = none
 bool bluetti_dpc_detail(int code, dpc_detail_t *out);
 bool bluetti_dpc_detail_old(void);  // the CoreS3 answered that it does not know the request (update it)
-bool bluetti_dpc_led(int k, int st, int mode);  // built-in light 0 off, 1 cool, 2 warm, 3 SOS
+bool bluetti_dpc_led(int k, int st, int mode);
+// STATS graphs of a child's unit: period 0 day by hour, 1 month by day, 2 year by month
+typedef struct {
+  bool valid, loading;
+  int code, period, y, m, d, n;
+  float in[31], out[31], soc[31], inW[31], outW[31];
+  int pkIn, pkOut, minSoc;
+} dpc_stats_t;
+void bluetti_dpc_stats_request(int code, int period, int y, int m, int d);  // answer comes later (bump)
+bool bluetti_dpc_stats(dpc_stats_t *out);  // the last answer (or the request under way: loading)  // built-in light 0 off, 1 cool, 2 warm, 3 SOS
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

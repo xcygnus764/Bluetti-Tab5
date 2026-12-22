@@ -714,6 +714,28 @@ static int httpGet(const char *url, char *buf, int n) {
   return got;
 }
 static char s_body[RX_MAX];
+static int httpGetLong(const char *url, char *buf, int n) {  // STATS: the CoreS3 may read for a while
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.timeout_ms = 90000;
+  esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  if (!c) return -1;
+  int got = -1;
+  if (esp_http_client_open(c, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(c);
+    int status = esp_http_client_get_status_code(c);
+    int o = 0;
+    while (o < n - 1) {
+      int r = esp_http_client_read(c, buf + o, n - 1 - o);
+      if (r <= 0) break;
+      o += r;
+    }
+    buf[o] = 0;
+    got = status == 200 ? o : -1;
+  }
+  esp_http_client_cleanup(c);
+  return got;
+}
 static bool wifiUnits(int k) {
   char url[64];
   snprintf(url, sizeof(url), "http://%s/api/units", s_reg[k].ip);
@@ -878,6 +900,74 @@ static void takeDetail(int k, const char *b) {
   if (ch) bump();
 }
 
+// ---------------- STATS graphs of one unit ----------------
+static dpc_stats_t s_st = {};
+static volatile bool s_stWant = false;
+void bluetti_dpc_stats_request(int code, int period, int y, int m, int d) {
+  taskENTER_CRITICAL(&s_mux);
+  bool same = s_st.code == code && s_st.period == period && s_st.y == y && s_st.m == m && s_st.d == d &&
+              (s_st.valid || s_st.loading);
+  if (!same) {
+    memset(&s_st, 0, sizeof(s_st));
+    s_st.code = code;
+    s_st.period = period;
+    s_st.y = y;
+    s_st.m = m;
+    s_st.d = d;
+    s_st.loading = true;
+    s_stWant = true;
+  }
+  taskEXIT_CRITICAL(&s_mux);
+}
+bool bluetti_dpc_stats(dpc_stats_t *out) {
+  taskENTER_CRITICAL(&s_mux);
+  *out = s_st;
+  taskEXIT_CRITICAL(&s_mux);
+  return out->valid;
+}
+static void statsPath(char *p, int n) {
+  snprintf(p, n, "/api/buckets?st=%d&p=%d&y=%d&m=%d&d=%d", s_st.code % 100, s_st.period, s_st.y, s_st.m, s_st.d);
+}
+static void jarr(const char *b, const char *key, float *out, int n) {
+  char k[16];
+  snprintf(k, sizeof(k), "\"%s\":[", key);
+  const char *p = strstr(b, k);
+  for (int i = 0; i < n; i++) out[i] = 0;
+  if (!p) return;
+  p += strlen(k);
+  for (int i = 0; i < n && *p && *p != ']'; i++) {
+    char *e;
+    out[i] = strtof(p, &e);
+    if (e == p) break;
+    p = e;
+    if (*p == ',') p++;
+  }
+}
+static void takeStats(const char *b) {
+  dpc_stats_t t;
+  taskENTER_CRITICAL(&s_mux);
+  t = s_st;
+  taskEXIT_CRITICAL(&s_mux);
+  t.loading = false;
+  if (jnum(b, "ok", 0) && jnum(b, "p", -1) == t.period) {
+    t.n = jnum(b, "n", 0);
+    if (t.n > 31) t.n = 31;
+    jarr(b, "in", t.in, t.n);
+    jarr(b, "out", t.out, t.n);
+    jarr(b, "soc", t.soc, t.n);
+    jarr(b, "inW", t.inW, t.n);
+    jarr(b, "outW", t.outW, t.n);
+    t.pkIn = jnum(b, "pkIn", 0);
+    t.pkOut = jnum(b, "pkOut", 0);
+    t.minSoc = jnum(b, "minSoc", -1);
+    t.valid = true;
+  }
+  taskENTER_CRITICAL(&s_mux);
+  if (s_st.code == t.code && s_st.period == t.period && s_st.y == t.y && s_st.m == t.m && s_st.d == t.d) s_st = t;
+  taskEXIT_CRITICAL(&s_mux);
+  bump();
+}
+
 // ---------------- requests ----------------
 static volatile bool s_swWant = false;
 static int s_swK;
@@ -975,6 +1065,7 @@ static void linkRx(int k) {
   if (g.kind == 0) takeUnits(k, s_body, DPC_NET_BLE);
   else if (g.kind == 2) takeCells(k, s_body);
   else if (g.kind == 3) takeDetail(k, s_body);
+  else if (g.kind == 5) takeStats(s_body);
   else {
     snprintf(s_swMsg, sizeof(s_swMsg), "sent");
     g.polledAt = esp_timer_get_time() - 1500000;  // read the units again soon
@@ -1006,7 +1097,7 @@ static void task(void *) {
       linkRx(k);
       if (!linkReady(g)) continue;
       if (g.waiting) {
-        if (now - g.sentAt > 8000000LL) {
+        if (now - g.sentAt > (g.kind == 5 ? 90000000LL : 8000000LL)) {  // a year of STATS reads many files
           linkDrop(k, "no answer");
           g.waiting = false;
         }
@@ -1023,6 +1114,13 @@ static void task(void *) {
         evlog("CoreS3 %d (%s): %s (Bluetooth)", g.num, g.id, s_swPath);
         s_swWant = false;
         linkSend(k, s_swPath, 1);
+        continue;
+      }
+      if (s_stWant && s_st.code / 100 == k) {
+        s_stWant = false;
+        char path[80];
+        statsPath(path, sizeof(path));
+        linkSend(k, path, 5);
         continue;
       }
       int df = s_detFocus;
@@ -1069,6 +1167,14 @@ static void task(void *) {
         vTaskDelay(pdMS_TO_TICKS(800));
       }
       bool ok = g.ip[0] && wifiUnits(k);
+      if (ok && s_stWant && s_st.code / 100 == k) {  // STATS over Wi-Fi
+        s_stWant = false;
+        char path[80], url[112];
+        statsPath(path, sizeof(path));
+        snprintf(url, sizeof(url), "http://%s%s", g.ip, path);
+        if (httpGetLong(url, s_body, sizeof(s_body)) > 0) takeStats(s_body);
+        else takeStats("{}");
+      }
       int dfw = s_detFocus;
       if (ok && dfw >= 0 && dfw / 100 == k) {  // the single-unit screen over Wi-Fi
         char url[64];

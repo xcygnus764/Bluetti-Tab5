@@ -1,3 +1,5 @@
+#include <stdarg.h>
+#include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "bluetti_wifi.h"
 
 #include <cstdio>
@@ -77,10 +79,50 @@ static void schedule_reconnect(int ms) {
   esp_timer_start_once(s_reco_timer, (uint64_t)ms * 1000);
 }
 
+
+// Wi-Fi history for EVENTS.TXT. Failed tries repeat every 30 s while a network
+// is away, so a run of them is logged at its start and then every 20th.
+static int s_evFails = 0;
+static void wev(const char *fmt, ...) {
+  char b[96];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof(b), fmt, ap);
+  va_end(ap);
+  ui_event(-1, b, "");
+}
+// which saved network, not its name: logs are shared, an SSID can be personal
+static const char *wname(const char *ssid) {
+  if (s_cs[0][0] && strcmp(ssid, s_cs[0]) == 0) return pref_slot() == 0 ? "network 1 (preferred)" : "network 1";
+  if (s_cs[1][0] && strcmp(ssid, s_cs[1]) == 0) return pref_slot() == 1 ? "network 2 (preferred)" : "network 2";
+  return "a network";
+}
+static const char *wreason(int r) {
+  switch (r) {
+    case WIFI_REASON_AUTH_EXPIRE: return "auth expired";
+    case WIFI_REASON_AUTH_FAIL: return "auth failed";
+    case WIFI_REASON_ASSOC_FAIL: return "assoc failed";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "wrong password?";
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "wrong password?";
+    case WIFI_REASON_NO_AP_FOUND: return "not found";
+    case WIFI_REASON_BEACON_TIMEOUT: return "signal lost";
+    case WIFI_REASON_ASSOC_LEAVE: return "left";
+    case WIFI_REASON_CONNECTION_FAIL: return "connection failed";
+    default: return "other";
+  }
+}
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT) {
     if (id == WIFI_EVENT_STA_DISCONNECTED) {
+      bool had = strcmp(s_ip, "0.0.0.0") != 0 && s_ip[0];
       snprintf(s_ip, sizeof(s_ip), "0.0.0.0");
+      {
+        wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
+        int r = d ? d->reason : 0;
+        if (had) { wev("wifi: lost %s (%s %d, rssi %d)", wname(s_ssid), wreason(r), r, d ? d->rssi : 0); s_evFails = 0; }
+        else if (!s_switching && (s_evFails++ < 3 || s_evFails % 20 == 0))
+          wev("wifi: %s not joined (%s %d) try %d", wname(s_ssid), wreason(r), r, s_evFails);
+      }
       if (s_switching) return;  // do_connect connects again itself
       if (s_state == BW_CONNECTING || s_state == BW_CONNECTED) {
         s_state = BW_CONNECTING;
@@ -91,6 +133,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         if (!fixed_mode() && s_retry >= 3 && s_cs[1 - s_cur][0]) {
           int k = 1 - s_cur;
           ESP_LOGI(TAG, "no luck with %s, trying %s", s_cs[s_cur], s_cs[k]);
+          wev("wifi: no luck with %s, trying %s", wname(s_cs[s_cur]), wname(s_cs[k]));
           s_cur = k;
           wifi_config_t cfg;
           memset(&cfg, 0, sizeof(cfg));
@@ -119,6 +162,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
           for (int i = 0; i < s_ap_n; i++)
             if (strcmp((char *)s_aps[i].ssid, s_cs[k]) == 0) {
               ESP_LOGI(TAG, "%s is back in range: switching", s_cs[k]);
+              wev("wifi: %s is back in range - switching", wname(s_cs[k]));
               connect_slot(k);
               break;
             }
@@ -130,6 +174,12 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     s_state = BW_CONNECTED;
     s_retry = 0;
     ESP_LOGI(TAG, "connected, ip=%s", s_ip);
+    {
+      wifi_ap_record_t ap;
+      int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+      wev("wifi: joined %s ip %s rssi %d", wname(s_ssid), s_ip, rssi);
+      s_evFails = 0;
+    }
     // start SNTP once we have an IP so the clock auto-syncs over Wi-Fi
     static bool s_sntp = false;
     if (!s_sntp) {
@@ -173,6 +223,8 @@ static void do_connect(const char *ssid, const char *pass) {
   cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
   s_retry = 0;
+  s_evFails = 0;
+  wev("wifi: connecting to %s", wname(ssid));
   if (s_reco_timer) esp_timer_stop(s_reco_timer);  // cancel any pending retry
   s_state = BW_CONNECTING;
   // A new network / password while connected or still trying the old one: the
@@ -191,6 +243,7 @@ static void do_connect(const char *ssid, const char *pass) {
   s_switching = false;
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "new network not taken: %s - retrying", esp_err_to_name(err));
+    wev("wifi: %s not taken yet (%s) - retrying", wname(ssid), esp_err_to_name(err));
     s_pendCfg = cfg;
     s_pend = true;
     schedule_reconnect(5000);  // reco_cb sets it and connects

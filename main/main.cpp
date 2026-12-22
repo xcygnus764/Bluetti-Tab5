@@ -3078,6 +3078,36 @@ static lv_obj_t *g_dimVal = nullptr;
 // Brightness % (1-100) to the backlight's duty. 10 and up as it is; below 10 on a
 // curve (1 -> 0.1 %, 2 -> 0.4 %, 5 -> 2.5 %), so the low end goes much darker in
 // small steps (10-bit PWM: 0.1 % is its smallest step). For a dark room at night.
+// Extra dim: the backlight cannot go dark enough on its own (it has a floor), so at
+// the dark end a black layer is laid over the whole screen, like a phone's "extra
+// dim". It takes no touches (they go to the screen below).
+static int g_extraDim = 0;  // % of black over the screen at the dark end (0 = off, saved "xdim")
+static lv_obj_t *g_dimOv = nullptr;
+static int g_dimOvNow = 0;
+static void dimOverlay(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 95) pct = 95;
+  if (pct == g_dimOvNow) return;
+  g_dimOvNow = pct;
+  if (!pct) {
+    if (g_dimOv) lv_obj_add_flag(g_dimOv, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  if (!g_dimOv) {
+    g_dimOv = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(g_dimOv, 1280, 720);
+    lv_obj_set_pos(g_dimOv, 0, 0);
+    lv_obj_set_style_bg_color(g_dimOv, lv_color_hex(0x000000), 0);  // RAWCOLOR
+    lv_obj_set_style_border_width(g_dimOv, 0, 0);
+    lv_obj_set_style_radius(g_dimOv, 0, 0);
+    lv_obj_set_style_pad_all(g_dimOv, 0, 0);
+    lv_obj_remove_flag(g_dimOv, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(g_dimOv, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_to_index(g_dimOv, 0);  // under any card shown on top
+  }
+  lv_obj_remove_flag(g_dimOv, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_style_bg_opa(g_dimOv, (lv_opa_t)(pct * 255 / 100), 0);
+}
 static float briPhys(int pct) {
   if (pct <= 0) return 0.0f;
   if (pct >= 10) return (float)pct;
@@ -3105,6 +3135,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "hicon", g_hiConUser);
   nvs_set_i32(h, "alsth", g_alsTh);
   nvs_set_i32(h, "alsfull", g_alsBriTh);
+  nvs_set_i32(h, "xdim", g_extraDim);
   nvs_set_i32(h, "touch", g_touchHold);
   nvs_commit(h);
   nvs_close(h);
@@ -3125,6 +3156,7 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
   if (nvs_get_i32(h, "alsth", &v) == ESP_OK && v >= 0 && v <= 200) g_alsTh = v;
   if (nvs_get_i32(h, "alsfull", &v) == ESP_OK && v >= 0 && v <= 250) g_alsBriTh = v;
+  if (nvs_get_i32(h, "xdim", &v) == ESP_OK && v >= 0 && v <= 90) g_extraDim = v;
   else if (nvs_get_i32(h, "alsbt", &v) == ESP_OK && v >= 0 && v <= 200) g_alsBriTh = v ? v + 40 : 0;  // the old step's top
   if (nvs_get_i32(h, "touch", &v) == ESP_OK && v >= 0 && v <= 2) g_touchHold = v;
   // Charger 1 readings: always A now (confirmed on a unit); a choice made on
@@ -3328,6 +3360,13 @@ static void alsApply() {
     espp::M5StackTab5::get().brightness(briPhys(g_alsBri));
   }
   if (g_slept) shown = -1;  // set again on waking
+  // extra dim: from a quarter of the way down to darkness, more black the darker it is
+  int q = F > 0 ? (F / 4 > 0 ? F / 4 : 1) : 0;
+  int ovT = (F <= 0 || L >= q) ? 0 : g_extraDim * (q - L) / q;
+  static int ov = 0;
+  if (ovT > ov) ov += (ovT - ov > 2 ? 2 : ovT - ov);
+  else if (ovT < ov) ov -= (ov - ovT > 2 ? 2 : ov - ovT);
+  dimOverlay(ov);
   int want = g_alsDark ? 0 : (g_hiConUser == 0 ? 1 : g_hiConUser);
   if (want != g_hiCon) {
     g_hiCon = want;  // not saved: the sensor decides again next time
@@ -3342,6 +3381,8 @@ static void autoDimTick() {
   last = now;
   if (g_alsEnable) { alsApply(); return; }  // the light sensor takes over from the clock
   applyAutoDim(false);
+  int lvl = (g_dimEnable && g_dimActive) ? g_dimBright : g_brightness;
+  dimOverlay(lvl <= BRI_MIN ? g_extraDim : 0);  // no sensor: extra dim at the lowest level
 }
 
 // drag on the top status bar: map X (0..1280) to brightness, live.
@@ -4780,13 +4821,14 @@ static lv_obj_t *alsSlider(lv_obj_t *scr, int y, const char *title, int lo, int 
   lv_obj_set_style_bg_color(sl, TC(col), LV_PART_KNOB);
   char v[16];
   if (val == 0 && fmt0) snprintf(v, sizeof(v), "%s", fmt0);
-  else snprintf(v, sizeof(v), strcmp(title, "SCREEN LEVEL WHEN DARK") == 0 ? "%d%%" : "%d", val);
+  else snprintf(v, sizeof(v), (strcmp(title, "SCREEN LEVEL WHEN DARK") == 0 || strcmp(title, "EXTRA DIM WHEN DARK") == 0) ? "%d%%" : "%d", val);
   *valLbl = lbl(scr, v, C_LIGHT, &lv_font_montserrat_48, 920, y + 22);
   lv_obj_add_event_cb(sl, onChange, LV_EVENT_VALUE_CHANGED, nullptr);
   lv_obj_add_event_cb(sl, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
   return sl;
 }
 static lv_obj_t *g_alsBriLbl = nullptr;
+static lv_obj_t *g_xdimLbl = nullptr;
 static void showAlsTh() {
   g_pendingShow = showAlsTh;
   g_screen = 2;
@@ -4796,29 +4838,37 @@ static void showAlsTh() {
   lbl(scr, "LIGHT SWITCH", C_CYAN, &lv_font_montserrat_48, 250, 56);
   g_alsNowLbl = lbl(scr, "now: -", C_GREEN, &lv_font_montserrat_48, 700, 56);
   // 1) colour: dark look at this reading or below
-  alsSlider(scr, 130, "COLOUR: DARK LOOK AT", 0, 150, g_alsTh, C_CYAN, &g_alsThLbl, "off", [](lv_event_t *e) {
+  alsSlider(scr, 124, "COLOUR: DARK LOOK AT", 0, 150, g_alsTh, C_CYAN, &g_alsThLbl, "off", [](lv_event_t *e) {
     g_alsTh = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
     char t[16];
     if (g_alsTh) snprintf(t, sizeof(t), "%d", g_alsTh); else snprintf(t, sizeof(t), "off");
     setTxt(g_alsThLbl, t, &lv_font_montserrat_48);
   });
   // 2) level: the dark level at this reading or below, 100 % from +40
-  alsSlider(scr, 250, "LEVEL: NORMAL LEVEL FROM", 0, 250, g_alsBriTh, C_GREEN, &g_alsBriLbl, "off", [](lv_event_t *e) {
+  alsSlider(scr, 228, "LEVEL: NORMAL LEVEL FROM", 0, 250, g_alsBriTh, C_GREEN, &g_alsBriLbl, "off", [](lv_event_t *e) {
     g_alsBriTh = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
     char t[16];
     if (g_alsBriTh) snprintf(t, sizeof(t), "%d", g_alsBriTh); else snprintf(t, sizeof(t), "off");
     setTxt(g_alsBriLbl, t, &lv_font_montserrat_48);
   });
   // 3) the dark level itself
-  alsSlider(scr, 370, "SCREEN LEVEL WHEN DARK", BRI_MIN, 100, g_dimBright, C_AMBER, &g_alsDimLbl, nullptr, [](lv_event_t *e) {
+  alsSlider(scr, 332, "SCREEN LEVEL WHEN DARK", BRI_MIN, 100, g_dimBright, C_AMBER, &g_alsDimLbl, nullptr, [](lv_event_t *e) {
     g_dimBright = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
     char t[16];
     snprintf(t, sizeof(t), "%d%%", g_dimBright);
     setTxt(g_alsDimLbl, t, &lv_font_montserrat_48);
     g_alsBri = -1;  // the next reading goes straight to the new line (see it now)
   });
-  lbl(scr, "The level follows the room: the dark level at 0, the normal level at the value above and brighter.", C_DIM, &lv_font_montserrat_20, 250, 500);
-  lbl(scr, "0 = off.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_20, 250, 532);
+  // 4) extra dim: black over the screen at the dark end (the backlight has a floor)
+  alsSlider(scr, 436, "EXTRA DIM WHEN DARK", 0, 90, g_extraDim, C_AMBER, &g_xdimLbl, "off", [](lv_event_t *e) {
+    g_extraDim = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
+    char t[16];
+    if (g_extraDim) snprintf(t, sizeof(t), "%d%%", g_extraDim); else snprintf(t, sizeof(t), "off");
+    setTxt(g_xdimLbl, t, &lv_font_montserrat_48);
+    dimOverlay(g_extraDim);  // see it now (the sensor sets it again in a moment)
+  });
+  lbl(scr, "The level follows the room: the dark level at 0, the normal level at the value above and brighter.", C_DIM, &lv_font_montserrat_20, 250, 548);
+  lbl(scr, "0 = off.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_20, 250, 576);
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);

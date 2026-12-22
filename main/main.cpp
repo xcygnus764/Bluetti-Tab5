@@ -36,6 +36,7 @@
 #include "bluetti_sound.h"
 #include "bluetti_backup.h"
 #include "bluetti_ota.h"
+#include "bluetti_power.h"
 #include "bluetti_obd.h"
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
@@ -1155,6 +1156,7 @@ static const int TOUCH_HOLD_MS[3] = {0, 60, 120};
 static lv_indev_read_cb_t s_touchRead = nullptr;
 static void touchReadFiltered(lv_indev_t *in, lv_indev_data_t *d) {
   s_touchRead(in, d);
+  if (d->state == LV_INDEV_STATE_PRESSED) bluetti_power_touch();  // full speed before the touch is handled
   static uint32_t downAt = 0;
   static bool passed = false;
   if (d->state == LV_INDEV_STATE_PRESSED) {
@@ -4086,6 +4088,8 @@ static void showUpdate() {
              g_perf.wait, g_perf.draw, g_perf.waitMax, g_perf.drawMax, g_perf.otherMax, g_perf.rebuilds / mins, fk, mk,
              bluetti_relay_up() ? "on" : "off", bluetti_ble_relay_links());
     lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 250, 550);
+    snprintf(pf, sizeof(pf), "CPU %s  (power save %s)", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off");
+    lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 900, 570);
     char hp[96], hl[120];  // internal RAM in pieces: what an update can get
     bluetti_heap_text(hp, sizeof(hp));
     snprintf(hl, sizeof(hl), "RAM  %s", hp);
@@ -4562,6 +4566,12 @@ static void showSettings() {
   setSection(list, y, "POWER & UPDATE");
   setRow(list, y, "TAB5 CHARGING", g_qcEnable ? "on  -  hold to turn off" : "off  -  hold to turn on",
          g_qcEnable ? C_GREEN : C_LIGHT, false, onQuickCharge, LV_EVENT_LONG_PRESSED);
+  setRow(list, y, "POWER SAVE",
+         bluetti_power_enabled() ? "on  -  full speed while in use  -  tap: off" : "off  -  always full speed  -  tap: on",
+         bluetti_power_enabled() ? C_GREEN : C_LIGHT, false, [](lv_event_t *) {
+           bluetti_power_set_enabled(!bluetti_power_enabled());
+           showSettings();
+         });
   if (g_fwNew) snprintf(sub, sizeof(sub), "new version available");
   else snprintf(sub, sizeof(sub), "now %s", bluetti_ota_version());
   setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
@@ -8035,6 +8045,7 @@ static void uiMain(void *) {
              pmerr == ESP_OK ? "ok" : esp_err_to_name(pmerr));
     ESP_LOGI(TAG, "pm:%s max=360", pmInfo);
   }
+  bluetti_power_begin();  // full speed in use, slower when untouched, slowest with the screen off
 
   modbusSelfTest();
   cryptoSelfTest();
@@ -8248,6 +8259,7 @@ static void uiMain(void *) {
         g_slept = false;
       }
     }
+    bluetti_power_tick(lv_display_get_inactive_time(NULL), g_slept);
     bb_mark(BB_MAIN, 2);
     sdLogTick();  // CSV logging to SD, once a minute
     bb_mark(BB_MAIN, 3);

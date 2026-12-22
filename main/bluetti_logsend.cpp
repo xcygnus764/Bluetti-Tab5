@@ -1,3 +1,4 @@
+#include "bluetti_power.h"
 #include <time.h>
 // Logs to Discord: the same ZIP as the web page /logs.zip, posted to a channel
 // webhook with a short line saying who sent it (nickname), the firmware version,
@@ -249,7 +250,9 @@ static void task(void *) {
     s_state = 1;
     snprintf(s_msg, sizeof(s_msg), "sending...");
     s_inflight = INFLIGHT_MAGIC;
+    bluetti_power_job(true);  // full speed for the ZIP and the upload
     bool ok = send_once(s_why);
+    bluetti_power_job(false);
     s_inflight = 0;
     s_state = ok ? 2 : 3;
     s_want = false;

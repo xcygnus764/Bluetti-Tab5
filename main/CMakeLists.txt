@@ -18,6 +18,7 @@ idf_component_register(
         "bluetti_wifi.cpp"
         "bluetti_web.cpp"
         "bluetti_sound.cpp"
+        "bluetti_power.cpp"
         "bluetti_backup.cpp"
         "bluetti_ota.cpp"
         "bluetti_pcapp.cpp"

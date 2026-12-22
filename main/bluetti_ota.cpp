@@ -1,5 +1,6 @@
 #include "bluetti_camhold.h"
 #include "bluetti_ota.h"
+#include "bluetti_power.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -235,7 +236,14 @@ static void latest_leaf(char *out, size_t n) {
   else snprintf(out, n, "bluetti-tab5.bin");
 }
 static void heapNote(const char *what);
+static void prefetch_task_body(void);
 static void prefetch_task(void *) {
+  bluetti_power_job(true);  // full speed for the download
+  prefetch_task_body();
+  bluetti_power_job(false);
+  vTaskDelete(nullptr);
+}
+static void prefetch_task_body(void) {
   heapNote("at the background download start");
   char url[200], leaf[48];
   latest_leaf(leaf, sizeof(leaf));
@@ -288,7 +296,6 @@ static void prefetch_task(void *) {
     snprintf(m, sizeof(m), "update %s: background download stopped at %d of %d KB", s_preVer, got / 1024, total / 1024);
   }
   ui_event(-1, m, "");
-  vTaskDelete(nullptr);
 }
 static void prefetch_start(void) {
   if (s_pre == 1 || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) return;
@@ -301,6 +308,7 @@ static void prefetch_start(void) {
 
 // ---- download + write ----
 static void apply_task(void *) {
+  bluetti_power_job(true);  // full speed for the download and the write
   // the latest version, downloaded in the background already (or still coming)
   char lleaf[48];
   latest_leaf(lleaf, sizeof(lleaf));
@@ -477,6 +485,7 @@ static void apply_task(void *) {
   esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // back to the normal power save
   bluetti_ble_quiet(false);
   bluetti_camera_hold(false);
+  bluetti_power_job(false);
   vTaskDelete(nullptr);
 }
 

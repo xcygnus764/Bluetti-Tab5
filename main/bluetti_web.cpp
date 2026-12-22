@@ -1,3 +1,4 @@
+#include "bluetti_power.h"
 #include "esp_attr.h"
 #include "bluetti_web.h"
 #include "bluetti_sdpath.h"
@@ -898,7 +899,14 @@ static esp_err_t h_apicsv(httpd_req_t *req) {
 static bool zipToHttp(void *ctx, const void *p, size_t n) {
   return httpd_resp_send_chunk((httpd_req_t *)ctx, (const char *)p, n) == ESP_OK;
 }
-static esp_err_t h_logszip(httpd_req_t *req) {
+static esp_err_t h_logszip_body(httpd_req_t *req);
+static esp_err_t h_logszip(httpd_req_t *req) {  // full speed while the ZIP is made and sent
+  bluetti_power_job(true);
+  esp_err_t r = h_logszip_body(req);
+  bluetti_power_job(false);
+  return r;
+}
+static esp_err_t h_logszip_body(httpd_req_t *req) {
   char disp[96], stamp[24] = "logs";
   time_t now = time(nullptr);
   struct tm tn;

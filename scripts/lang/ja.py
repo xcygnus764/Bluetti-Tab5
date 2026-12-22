@@ -553,3 +553,7 @@ JA.update({"VOL %d": "音量 %d", "MUTE": "消音"})
 JA.update({"Set - read on the home Wi-Fi only": "設定済 - 家の Wi-Fi のときだけ取得します",
            "Home Wi-Fi: %.32s - tap: any Wi-Fi": "家の Wi-Fi：%.32s - タップでどの Wi-Fi でも",
            "Any Wi-Fi - tap: only this Wi-Fi": "どの Wi-Fi でも取得 - タップで今の Wi-Fi だけに"})
+JA.update({"USB cable": "USB ケーブル"})
+JA.update({"POWER SAVE": "省電力",
+           "on  -  full speed while in use  -  tap: off": "オン - 使っている間はフルパワー - タップでオフ",
+           "off  -  always full speed  -  tap: on": "オフ - いつもフルパワー - タップでオン"})

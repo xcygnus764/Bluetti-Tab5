@@ -493,3 +493,15 @@ JA.update({
 "standalone CoreS3": "CoreS3 単体版",
 })
 BIG.append("CORES3 PAIRING"); BIG.append("CORES3 UNITS")
+
+JA.update({
+"Registered as child %d (bluetti%d.local).": "子機 %d として登録しました（bluetti%d.local）。",
+"4 CoreS3s are registered. Forget one first (CORES3 >).": "CoreS3 は 4 台まで登録できます。先に 1 台削除してください（CoreS3 >）。",
+"The Tab5 links to it over Bluetooth. The CoreS3 keeps its own Wi-Fi and works on its own too.": "Tab5 とは Bluetooth でつながります。CoreS3 の Wi-Fi は CoreS3 の設定のままで、単体でも動きます。",
+"CoreS3 %d  (bluetti%d)": "子機 %d  （bluetti%d）",
+"pair it again (DEVICE > NEARBY)": "登録し直してください（機器 > 近くの号機）",
+"not in reach": "届きません",
+"registered - tap to register again": "登録済 - タップで登録し直す",
+"standalone CoreS3s, over Bluetooth (or the same Wi-Fi)": "CoreS3 単体版（Bluetooth、または同じ Wi-Fi）",
+"refused - pair the CoreS3 again": "断られました - CoreS3 を登録し直してください",
+})

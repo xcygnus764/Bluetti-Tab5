@@ -5578,14 +5578,19 @@ static void showDpcPair() {
   switch (st) {
     case DPC_PAIR_CONNECTING: msg = "Connecting over Bluetooth..."; break;
     case DPC_PAIR_ASKING: msg = "Press OK on the CoreS3 screen."; col = C_AMBER; break;
-    case DPC_PAIR_DONE: msg = "Registered. The CoreS3 joins this Tab5's Wi-Fi."; col = C_GREEN; break;
+    case DPC_PAIR_DONE:
+      snprintf(t, sizeof(t), "Registered as child %d (bluetti%d.local).", bluetti_dpc_pair_num(), bluetti_dpc_pair_num());
+      msg = t;
+      col = C_GREEN;
+      break;
     case DPC_PAIR_REFUSED: msg = "Refused on the CoreS3."; col = C_AMBER; break;
     case DPC_PAIR_FAILED: msg = "Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again."; col = C_AMBER; break;
-    case DPC_PAIR_NOWIFI: msg = "This Tab5 has no Wi-Fi saved. Set up Wi-Fi first."; col = C_AMBER; break;
+    case DPC_PAIR_FULL: msg = "4 CoreS3s are registered. Forget one first (CORES3 >)."; col = C_AMBER; break;
     default: msg = ""; break;
   }
   lbl(scr, msg, col, &lv_font_montserrat_28, 250, 200);
-  lbl(scr, "The Tab5 hands over its Wi-Fi settings (both networks). The CoreS3 keeps working on its own.", C_DIM,
+  (void)t;
+  lbl(scr, "The Tab5 links to it over Bluetooth. The CoreS3 keeps its own Wi-Fi and works on its own too.", C_DIM,
       &lv_font_montserrat_20, 250, 270);
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
@@ -5630,7 +5635,7 @@ static void showDpc() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "CORES3 UNITS", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  lbl(scr, "standalone CoreS3s on this Wi-Fi", C_DIM, &lv_font_montserrat_14, 250, 118);
+  lbl(scr, "standalone CoreS3s, over Bluetooth (or the same Wi-Fi)", C_DIM, &lv_font_montserrat_14, 250, 118);
   const char *sm = bluetti_dpc_switch_msg();
   if (sm[0]) lbl(scr, sm, C_DIM, &lv_font_montserrat_20, 760, 74);
   lv_obj_t *box = lv_obj_create(scr);
@@ -5646,23 +5651,28 @@ static void showDpc() {
     lbl(box, "No CoreS3 registered. On the CoreS3: Wi-Fi > TAB5, then tap it in DEVICE > NEARBY.", C_DIM,
         &lv_font_montserrat_20, 0, 10);
   int y = 0;
-  bool wifiOk = bluetti_wifi_state() == BW_CONNECTED;
   for (int k = 0; k < nc; k++) {
     dpc_net_t net = bluetti_dpc_net(k);
+    bool on = net == DPC_NET_BLE || net == DPC_NET_WIFI;
     char h[96];
-    snprintf(h, sizeof(h), "CoreS3 %s", bluetti_dpc_id(k));
+    if (bluetti_dpc_num(k) > 0) snprintf(h, sizeof(h), "CoreS3 %d  (bluetti%d)", bluetti_dpc_num(k), bluetti_dpc_num(k));
+    else snprintf(h, sizeof(h), "CoreS3 %s", bluetti_dpc_id(k));
     lbl(box, h, C_LIGHT, &lv_font_montserrat_28, 0, y + 6);
-    const char *ns = !wifiOk ? "Tab5 Wi-Fi is off" : net == DPC_NET_ONLINE ? bluetti_dpc_ip(k)
-                     : net == DPC_NET_UNSEEN ? "other network / not seen" : "looking...";
-    lbl(box, ns, net == DPC_NET_ONLINE ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 300, y + 12);
+    char ns[48];
+    if (net == DPC_NET_BLE) snprintf(ns, sizeof(ns), "Bluetooth");
+    else if (net == DPC_NET_WIFI) snprintf(ns, sizeof(ns), "Wi-Fi %s", bluetti_dpc_ip(k));
+    else if (net == DPC_NET_REPAIR) snprintf(ns, sizeof(ns), "pair it again (DEVICE > NEARBY)");
+    else if (net == DPC_NET_UNSEEN) snprintf(ns, sizeof(ns), "not in reach");
+    else snprintf(ns, sizeof(ns), "looking...");
+    lbl(box, ns, on ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 420, y + 12);
     lv_obj_t *fg = panel(box, 820, y, 170, 48, 0x0C141B, g_dpcForget == k ? C_AMBER : C_PANEL_BD);
     lv_obj_center(lbl(fg, g_dpcForget == k ? "TAP AGAIN" : "FORGET", g_dpcForget == k ? C_AMBER : C_DIM,
                       &lv_font_montserrat_20, 0, 0));
     clk(fg, onDpcForget, LV_EVENT_CLICKED, (void *)(intptr_t)k);
     y += 58;
     dpc_unit_t u[DPC_UNITS];
-    int nu = net == DPC_NET_ONLINE ? bluetti_dpc_units(k, u, DPC_UNITS) : 0;
-    if (net == DPC_NET_ONLINE && nu == 0) {
+    int nu = on ? bluetti_dpc_units(k, u, DPC_UNITS) : 0;
+    if (on && nu == 0) {
       lbl(box, "no units registered on this CoreS3", C_DIM, &lv_font_montserrat_20, 20, y);
       y += 40;
     }
@@ -5818,7 +5828,7 @@ static void showDevice() {
     char t[32];
     snprintf(t, sizeof(t), "CoreS3 %s", id);
     lbl(p, t, C_LIGHT, &lv_font_montserrat_28, 18, 10);
-    lbl(p, reg ? "registered - tap to send Wi-Fi again" : "standalone CoreS3", C_DIM, &lv_font_montserrat_20, 18, 52);
+    lbl(p, reg ? "registered - tap to register again" : "standalone CoreS3", C_DIM, &lv_font_montserrat_20, 18, 52);
     snprintf(t, sizeof(t), "%d dBm", rssi);
     lv_obj_t *rl = lbl(p, t, C_DIM, &lv_font_montserrat_20, 0, 0);
     lv_obj_align(rl, LV_ALIGN_BOTTOM_RIGHT, -18, -12);

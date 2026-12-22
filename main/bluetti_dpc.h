@@ -1,13 +1,15 @@
 // Standalone CoreS3s ("DPCoreS3-xxxxxx") looked after by the Tab5.
 //
-// Pairing (once, over Bluetooth): the CoreS3's Wi-Fi page > TAB5 advertises it
-// for 2 minutes. Tapping it here connects, writes this Tab5's Wi-Fi settings,
-// and waits for OK on the CoreS3's screen. Then its id is saved here.
+// Pairing (once): the CoreS3's Wi-Fi page > TAB5 advertises it for 2 minutes.
+// Tapping it here connects and writes a child number (the CoreS3 then calls
+// itself bluetti<N>.local) and a key shared by the two; the CoreS3 takes them
+// after OK on its screen. Its own Wi-Fi settings are not touched.
 //
-// After that (over Wi-Fi): registered CoreS3s on the same network are found by
-// mDNS (_dpcores3._tcp, TXT id=...), their units are read from /api/units and
-// switched with /api/ac and /api/dc. The CoreS3 keeps its own units and logs;
-// it uses none of the Tab5's unit slots or Bluetooth links.
+// Link (Bluetooth first): the Tab5 keeps a Bluetooth link to each registered
+// CoreS3 it hears and sends it the same requests as its web API (signed with
+// the key). Without that link, a CoreS3 on the same Wi-Fi is reached over HTTP
+// (mDNS _dpcores3._tcp). The CoreS3 keeps its own units and logs; it uses none
+// of the Tab5's unit slots (one Bluetooth link per CoreS3).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,6 +23,7 @@ struct ble_gap_disc_desc;
 bool bluetti_dpc_on_adv(const struct ble_gap_disc_desc *d);  // true if it was a CoreS3's
 int bluetti_dpc_near_count(void);
 bool bluetti_dpc_near_get(int i, char *id, int idn, int *rssi, bool *registered);
+int bluetti_dpc_links(void);  // Bluetooth links held to CoreS3s now
 
 // ---- pairing ----
 typedef enum {
@@ -30,24 +33,26 @@ typedef enum {
   DPC_PAIR_DONE,
   DPC_PAIR_REFUSED,
   DPC_PAIR_FAILED,      // no Bluetooth link, or no answer
-  DPC_PAIR_NOWIFI,      // this Tab5 has no Wi-Fi saved to hand over
+  DPC_PAIR_FULL,        // DPC_MAX CoreS3s registered already
 } dpc_pair_t;
 bool bluetti_dpc_pair(int nearIdx);
 dpc_pair_t bluetti_dpc_pair_state(void);
 const char *bluetti_dpc_pair_id(void);
+int bluetti_dpc_pair_num(void);  // child number given
 void bluetti_dpc_pair_clear(void);
 
-// ---- registered CoreS3s, over Wi-Fi ----
+// ---- registered CoreS3s ----
 typedef struct {
   int st;  // its unit number on the CoreS3 (1..)
   char model[24];
   bool connected;
   int soc, ac, dc, acIn, acOut, dcIn, dcOut;
 } dpc_unit_t;
-typedef enum { DPC_NET_LOOKING = 0, DPC_NET_ONLINE, DPC_NET_UNSEEN } dpc_net_t;
-void bluetti_dpc_begin(void);  // loads the list, starts the Wi-Fi task
+typedef enum { DPC_NET_LOOKING = 0, DPC_NET_BLE, DPC_NET_WIFI, DPC_NET_UNSEEN, DPC_NET_REPAIR } dpc_net_t;
+void bluetti_dpc_begin(void);  // loads the list, starts the task
 int bluetti_dpc_count(void);
 const char *bluetti_dpc_id(int k);
+int bluetti_dpc_num(int k);  // child number (bluetti<N>.local), 0 = from before numbers (pair again)
 void bluetti_dpc_forget(int k);
 dpc_net_t bluetti_dpc_net(int k);
 const char *bluetti_dpc_ip(int k);

@@ -629,6 +629,7 @@ static bool route_room(int i, bool relay) {
     else if (slots[k].valid && s_route[k] == fixed && s_route[i] != fixed) used++;
   }
   if (!relay) used += bluetti_obd_links();  // the OBD adapter (Prius page) holds one too
+  if (!relay) used += bluetti_dpc_links();  // and each linked standalone CoreS3
   return used < cap;
 }
 static bool route_allows(int i, bool relay, int64_t now) {

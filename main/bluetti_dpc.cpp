@@ -2,7 +2,6 @@
 #include "bluetti_dpc.h"
 #include "bluetti_ble.h"
 #include "bluetti_wifi.h"
-#include "bluetti_bb.h"
 
 #include <cstring>
 #include <cstdio>
@@ -10,12 +9,14 @@
 #include <cstdarg>
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_random.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/semphr.h"
 #include "nvs.h"
 #include "mdns.h"
+#include "mbedtls/md.h"
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
@@ -27,7 +28,7 @@ static const char *TAG = "dpc";
 bool bluetti_ble_ext_connect(const ble_addr_t *addr, ble_gap_event_fn *cb, void *arg);
 void bluetti_ble_ext_done(bool connecting_done);
 extern "C" void ui_event(int unit, const char *text, const char *src);
-static void bluetti_events_add(const char *fmt, ...) {
+static void evlog(const char *fmt, ...) {
   char b[160];
   va_list ap;
   va_start(ap, fmt);
@@ -40,54 +41,91 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile unsigned s_sig = 1;
 static void bump() { s_sig = s_sig + 1; }
 
-// 8c3e0001-5d2a-4b1e-9f6a-0d1f2e3c4b5a and its characteristics ...0002 / ...0003
-static const ble_uuid128_t U_SVC = BLE_UUID128_INIT(0x5a, 0x4b, 0x3c, 0x2e, 0x1f, 0x0d, 0x6a, 0x9f, 0x1e, 0x4b, 0x2a,
-                                                    0x5d, 0x01, 0x00, 0x3e, 0x8c);
-static const ble_uuid128_t U_DATA = BLE_UUID128_INIT(0x5a, 0x4b, 0x3c, 0x2e, 0x1f, 0x0d, 0x6a, 0x9f, 0x1e, 0x4b, 0x2a,
-                                                     0x5d, 0x02, 0x00, 0x3e, 0x8c);
-static const ble_uuid128_t U_STATE = BLE_UUID128_INIT(0x5a, 0x4b, 0x3c, 0x2e, 0x1f, 0x0d, 0x6a, 0x9f, 0x1e, 0x4b, 0x2a,
-                                                      0x5d, 0x03, 0x00, 0x3e, 0x8c);
+// 8c3e0001-5d2a-4b1e-9f6a-0d1f2e3c4b5a and its characteristics ...0002 to ...0005
+#define DPC_UUID(n) BLE_UUID128_INIT(0x5a, 0x4b, 0x3c, 0x2e, 0x1f, 0x0d, 0x6a, 0x9f, 0x1e, 0x4b, 0x2a, 0x5d, n, 0x00, 0x3e, 0x8c)
+static const ble_uuid128_t U_SVC = DPC_UUID(0x01);
+static const ble_uuid128_t U_DATA = DPC_UUID(0x02);
+static const ble_uuid128_t U_STATE = DPC_UUID(0x03);
+static const ble_uuid128_t U_REQ = DPC_UUID(0x04);
+static const ble_uuid128_t U_RSP = DPC_UUID(0x05);
 
-// ---------------- registered list (NVS "dpc" / "ids": "E483DC,A1B2C3") ----------------
+#define RX_MAX 4096
 struct Reg {
   char id[8];
+  int num;       // child number, 0 = registered before numbers existed
+  char key[33];  // 32 hex
+  // what is shown
   dpc_net_t net;
   char ip[20];
   char ver[24];
-  int64_t seenAt;  // last good answer
+  int64_t seenAt;  // last good answer (either way)
   int nu;
   dpc_unit_t u[DPC_UNITS];
+  // Bluetooth link
+  uint16_t conn;
+  bool linking;
+  int64_t lastTry;
+  uint16_t mtu, hReq, hRsp, s0, s1;
+  char nonce[20];
+  uint32_t seq;
+  bool waiting;
+  int kind;  // 0 units, 1 switch
+  int64_t sentAt, polledAt;
+  int rxn;
+  char rx[RX_MAX];
 };
-static Reg s_reg[DPC_MAX];
+static Reg *s_reg = nullptr;  // in PSRAM
 static int s_nreg = 0;
 
+static bool hasKey(const Reg &r) { return strlen(r.key) == 32 && r.num > 0; }
+
+// ---------------- the list (NVS "dpc" / "ids2": "E483DC:1:<key>,...") ----------------
 static void saveList() {
-  char b[DPC_MAX * 8 + 4] = {0};
+  char b[DPC_MAX * 48 + 4] = {0};
   for (int k = 0; k < s_nreg; k++) {
-    if (k) strcat(b, ",");
-    strcat(b, s_reg[k].id);
+    char e[48];
+    snprintf(e, sizeof(e), "%s%s:%d:%s", k ? "," : "", s_reg[k].id, s_reg[k].num, s_reg[k].key);
+    strcat(b, e);
   }
   nvs_handle_t h;
   if (nvs_open("dpc", NVS_READWRITE, &h) == ESP_OK) {
-    nvs_set_str(h, "ids", b);
+    nvs_set_str(h, "ids2", b);
     nvs_commit(h);
     nvs_close(h);
   }
 }
+static void resetReg(Reg &r) {
+  memset(&r, 0, sizeof(Reg));
+  r.conn = BLE_HS_CONN_HANDLE_NONE;
+  r.mtu = 23;
+}
 static void loadList() {
-  char b[DPC_MAX * 8 + 4] = {0};
+  char b[DPC_MAX * 48 + 4] = {0};
   size_t n = sizeof(b);
   nvs_handle_t h;
   if (nvs_open("dpc", NVS_READONLY, &h) != ESP_OK) return;
-  if (nvs_get_str(h, "ids", b, &n) != ESP_OK) b[0] = 0;
+  bool v2 = nvs_get_str(h, "ids2", b, &n) == ESP_OK;
+  if (!v2) {  // the first beta kept ids only: they need pairing again
+    n = sizeof(b);
+    if (nvs_get_str(h, "ids", b, &n) != ESP_OK) b[0] = 0;
+  }
   nvs_close(h);
   s_nreg = 0;
   for (char *p = b; *p && s_nreg < DPC_MAX;) {
     char *e = strchr(p, ',');
-    int l = e ? (int)(e - p) : (int)strlen(p);
-    if (l == 6) {
-      memset(&s_reg[s_nreg], 0, sizeof(Reg));
-      memcpy(s_reg[s_nreg].id, p, 6);
+    if (e) *e = 0;
+    Reg &r = s_reg[s_nreg];
+    resetReg(r);
+    char key[40] = {0};
+    int num = 0;
+    char id[8] = {0};
+    if (v2 && sscanf(p, "%6[0-9A-F]:%d:%39s", id, &num, key) >= 2) {
+      snprintf(r.id, sizeof(r.id), "%s", id);
+      r.num = num;
+      snprintf(r.key, sizeof(r.key), "%s", key);
+      s_nreg++;
+    } else if (!v2 && strlen(p) == 6) {
+      snprintf(r.id, sizeof(r.id), "%s", p);
       s_nreg++;
     }
     if (!e) break;
@@ -99,32 +137,15 @@ static int regOf(const char *id) {
     if (!strcmp(s_reg[k].id, id)) return k;
   return -1;
 }
-static void addReg(const char *id) {
-  taskENTER_CRITICAL(&s_mux);
-  bool added = false;
-  if (regOf(id) < 0 && s_nreg < DPC_MAX) {
-    memset(&s_reg[s_nreg], 0, sizeof(Reg));
-    snprintf(s_reg[s_nreg].id, sizeof(s_reg[0].id), "%s", id);
-    s_nreg++;
-    added = true;
-  }
-  taskEXIT_CRITICAL(&s_mux);
-  if (added) saveList();
-  bump();
-}
 
 int bluetti_dpc_count(void) { return s_nreg; }
 const char *bluetti_dpc_id(int k) { return (k >= 0 && k < s_nreg) ? s_reg[k].id : ""; }
-void bluetti_dpc_forget(int k) {
-  if (k < 0 || k >= s_nreg) return;
-  taskENTER_CRITICAL(&s_mux);
-  for (int j = k; j + 1 < s_nreg; j++) s_reg[j] = s_reg[j + 1];
-  s_nreg--;
-  taskEXIT_CRITICAL(&s_mux);
-  saveList();
-  bump();
+int bluetti_dpc_num(int k) { return (k >= 0 && k < s_nreg) ? s_reg[k].num : 0; }
+dpc_net_t bluetti_dpc_net(int k) {
+  if (k < 0 || k >= s_nreg) return DPC_NET_UNSEEN;
+  if (!hasKey(s_reg[k])) return DPC_NET_REPAIR;
+  return s_reg[k].net;
 }
-dpc_net_t bluetti_dpc_net(int k) { return (k >= 0 && k < s_nreg) ? s_reg[k].net : DPC_NET_UNSEEN; }
 const char *bluetti_dpc_ip(int k) { return (k >= 0 && k < s_nreg) ? s_reg[k].ip : ""; }
 const char *bluetti_dpc_version(int k) { return (k >= 0 && k < s_nreg) ? s_reg[k].ver : ""; }
 int bluetti_dpc_units(int k, dpc_unit_t *out, int max) {
@@ -136,6 +157,12 @@ int bluetti_dpc_units(int k, dpc_unit_t *out, int max) {
   return n;
 }
 unsigned bluetti_dpc_sig(void) { return s_sig; }
+int bluetti_dpc_links(void) {
+  int n = 0;
+  for (int k = 0; k < s_nreg; k++)
+    if (s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE || s_reg[k].linking) n++;
+  return n;
+}
 
 // ---------------- nearby CoreS3 adverts ----------------
 struct Near {
@@ -159,15 +186,20 @@ static bool has_svc(const ble_hs_adv_fields &f) {
 static volatile dpc_pair_t s_pair = DPC_PAIR_IDLE;
 static uint8_t s_pmac[6];
 static char s_pid[8];
-static volatile bool s_pwant = false;   // connect at its next advert
+static int s_pnum = 0;
+static char s_pkey[33];
+static volatile bool s_pwant = false;  // connect at its next advert
 static int64_t s_pwantAt = 0;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_hData = 0, s_hState = 0, s_svcStart = 0, s_svcEnd = 0;
 static int64_t s_askAt = 0;
-static char s_payload[260];
+static char s_payload[96];
 static esp_timer_handle_t s_poll = nullptr;
 
-static int gap_cb(struct ble_gap_event *event, void *arg);
+static int pair_gap(struct ble_gap_event *event, void *arg);
+static int link_gap(struct ble_gap_event *event, void *arg);
+
+static bool pairBusy() { return s_pair == DPC_PAIR_CONNECTING || s_pair == DPC_PAIR_ASKING; }
 
 bool bluetti_dpc_on_adv(const struct ble_gap_disc_desc *d) {
   struct ble_hs_adv_fields f;
@@ -204,20 +236,33 @@ bool bluetti_dpc_on_adv(const struct ble_gap_disc_desc *d) {
   e.type = d->addr.type;
   e.rssi = d->rssi;
   e.seen = now;
+  char id[8];
+  memcpy(id, e.id, sizeof(id));
   taskEXIT_CRITICAL(&s_mux);
   if (newId) bump();
+  if (d->event_type == BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP) return true;
 
-  if (s_pwant && !memcmp(s_pmac, d->addr.val, 6) && d->event_type != BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP) {
-    if (bluetti_ble_ext_connect(&d->addr, gap_cb, nullptr)) {
+  if (s_pwant && !memcmp(s_pmac, d->addr.val, 6)) {  // being paired
+    if (bluetti_ble_ext_connect(&d->addr, pair_gap, nullptr)) {
       s_pwant = false;
       ESP_LOGI(TAG, "pair: connecting to %s", s_pid);
+    }
+    return true;
+  }
+  // a registered one: keep a link to it
+  int r = (s_reg && id[0]) ? regOf(id) : -1;
+  if (r >= 0 && hasKey(s_reg[r]) && !pairBusy()) {
+    Reg &g = s_reg[r];
+    if (g.conn == BLE_HS_CONN_HANDLE_NONE && !g.linking && now - g.lastTry > 10000000LL) {
+      g.lastTry = now;
+      if (bluetti_ble_ext_connect(&d->addr, link_gap, (void *)(intptr_t)r)) g.linking = true;
     }
   }
   return true;
 }
 
 int bluetti_dpc_near_count(void) {
-  // gone quiet for 2.5 minutes: off the list (the CoreS3 advertises for 2)
+  // gone quiet for 2.5 minutes: off the list
   int64_t now = esp_timer_get_time();
   taskENTER_CRITICAL(&s_mux);
   for (int i = 0; i < s_nnear;) {
@@ -239,28 +284,46 @@ bool bluetti_dpc_near_get(int i, char *id, int idn, int *rssi, bool *registered)
   if (!e.id[0]) return false;  // name not heard yet
   snprintf(id, idn, "%s", e.id);
   if (rssi) *rssi = e.rssi;
-  if (registered) *registered = regOf(e.id) >= 0;
+  if (registered) {
+    int r = s_reg ? regOf(e.id) : -1;
+    *registered = r >= 0 && hasKey(s_reg[r]);
+  }
   return true;
 }
 
 // ---------------- pairing over Bluetooth ----------------
+static void pairDone() {  // the CoreS3 said OK: keep it
+  taskENTER_CRITICAL(&s_mux);
+  int k = regOf(s_pid);
+  if (k < 0 && s_nreg < DPC_MAX) {
+    k = s_nreg++;
+    resetReg(s_reg[k]);
+    snprintf(s_reg[k].id, sizeof(s_reg[k].id), "%s", s_pid);
+  }
+  if (k >= 0) {
+    s_reg[k].num = s_pnum;
+    snprintf(s_reg[k].key, sizeof(s_reg[k].key), "%s", s_pkey);
+    s_reg[k].lastTry = 0;
+  }
+  taskEXIT_CRITICAL(&s_mux);
+  saveList();
+}
 static void pairEnd(dpc_pair_t st) {
   if (s_poll) esp_timer_stop(s_poll);
   s_pair = st;
   s_pwant = false;
   if (s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
-  bluetti_events_add("CoreS3 %s pairing: %s", s_pid,
-                     st == DPC_PAIR_DONE ? "registered" : st == DPC_PAIR_REFUSED ? "refused on the CoreS3" : "failed");
+  evlog("CoreS3 %s pairing: %s", s_pid,
+        st == DPC_PAIR_DONE ? "registered" : st == DPC_PAIR_REFUSED ? "refused on the CoreS3" : "failed");
   bump();
 }
-
-static int on_state_read(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *) {
+static int on_state_read(uint16_t, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *) {
   if (s_pair != DPC_PAIR_ASKING) return 0;
   if (err->status != 0 || !attr) return 0;  // try again at the next tick
   char v = 0;
   if (OS_MBUF_PKTLEN(attr->om) > 0) os_mbuf_copydata(attr->om, 0, 1, &v);
   if (v == '1') {
-    addReg(s_pid);
+    pairDone();
     pairEnd(DPC_PAIR_DONE);
   } else if (v == '2') {
     pairEnd(DPC_PAIR_REFUSED);
@@ -275,8 +338,7 @@ static void poll_tick(void *) {
   }
   if (s_conn != BLE_HS_CONN_HANDLE_NONE && s_hState) ble_gattc_read(s_conn, s_hState, on_state_read, nullptr);
 }
-
-static int on_written(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *, void *) {
+static int on_written(uint16_t, const struct ble_gatt_error *err, struct ble_gatt_attr *, void *) {
   if (err->status != 0) {
     ESP_LOGW(TAG, "pair: write failed %d", err->status);
     pairEnd(DPC_PAIR_FAILED);
@@ -294,23 +356,18 @@ static int on_written(uint16_t conn, const struct ble_gatt_error *err, struct bl
   esp_timer_start_periodic(s_poll, 1000000);
   return 0;
 }
-static void writePayload() {
-  if (!s_hData || !s_hState) {
-    ESP_LOGW(TAG, "pair: service not complete");
-    pairEnd(DPC_PAIR_FAILED);
-    return;
-  }
-  struct os_mbuf *om = ble_hs_mbuf_from_flat(s_payload, strlen(s_payload));
-  if (!om || ble_gattc_write_long(s_conn, s_hData, 0, om, on_written, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
-}
 static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *chr, void *) {
   if (err->status == 0 && chr) {
     if (ble_uuid_cmp(&chr->uuid.u, &U_DATA.u) == 0) s_hData = chr->val_handle;
     if (ble_uuid_cmp(&chr->uuid.u, &U_STATE.u) == 0) s_hState = chr->val_handle;
     return 0;
   }
-  if (err->status == BLE_HS_EDONE) writePayload();
-  else pairEnd(DPC_PAIR_FAILED);
+  if (err->status == BLE_HS_EDONE && s_hData && s_hState) {
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(s_payload, strlen(s_payload));
+    if (!om || ble_gattc_write_long(conn, s_hData, 0, om, on_written, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
+  } else {
+    pairEnd(DPC_PAIR_FAILED);
+  }
   return 0;
 }
 static int on_svc(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_svc *svc, void *) {
@@ -326,22 +383,14 @@ static int on_svc(uint16_t conn, const struct ble_gatt_error *err, const struct 
   }
   return 0;
 }
-static int on_mtu(uint16_t conn, const struct ble_gatt_error *, uint16_t, void *) {
-  if (ble_gattc_disc_svc_by_uuid(conn, &U_SVC.u, on_svc, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
-  return 0;
-}
-
-static int gap_cb(struct ble_gap_event *event, void *) {
+static int pair_gap(struct ble_gap_event *event, void *) {
   switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
       if (event->connect.status == 0) {
         s_conn = event->connect.conn_handle;
         s_hData = s_hState = s_svcStart = s_svcEnd = 0;
-        if (s_pair != DPC_PAIR_CONNECTING) {
-          ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);  // cancelled meanwhile
-        } else if (ble_gattc_exchange_mtu(s_conn, on_mtu, nullptr) != 0) {
-          on_mtu(s_conn, nullptr, 0, nullptr);
-        }
+        if (s_pair != DPC_PAIR_CONNECTING) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+        else if (ble_gattc_disc_svc_by_uuid(s_conn, &U_SVC.u, on_svc, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
       } else if (s_pair == DPC_PAIR_CONNECTING) {
         s_pair = DPC_PAIR_FAILED;
         bump();
@@ -350,7 +399,7 @@ static int gap_cb(struct ble_gap_event *event, void *) {
       break;
     case BLE_GAP_EVENT_DISCONNECT:
       s_conn = BLE_HS_CONN_HANDLE_NONE;
-      if (s_pair == DPC_PAIR_CONNECTING || s_pair == DPC_PAIR_ASKING) {
+      if (pairBusy()) {
         if (s_poll) esp_timer_stop(s_poll);
         s_pair = DPC_PAIR_FAILED;
         bump();
@@ -364,17 +413,29 @@ static int gap_cb(struct ble_gap_event *event, void *) {
 }
 
 bool bluetti_dpc_pair(int i) {
-  if (s_pair == DPC_PAIR_CONNECTING || s_pair == DPC_PAIR_ASKING) return false;
+  if (pairBusy() || !s_reg) return false;
   if (i < 0 || i >= s_nnear || !s_near[i].id[0]) return false;
-  const char *ss1 = bluetti_wifi_saved(0), *ss2 = bluetti_wifi_saved(1);
   snprintf(s_pid, sizeof(s_pid), "%s", s_near[i].id);
-  if (!ss1[0] && !ss2[0]) {
-    s_pair = DPC_PAIR_NOWIFI;
+  int k = regOf(s_pid);
+  if (k < 0 && s_nreg >= DPC_MAX) {
+    s_pair = DPC_PAIR_FULL;
     bump();
     return false;
   }
-  snprintf(s_payload, sizeof(s_payload), "DP1\nTab5\n%s\n%s\n%s\n%s\n%d\n", ss1, bluetti_wifi_saved_pass(0), ss2,
-           bluetti_wifi_saved_pass(1), bluetti_wifi_mode());
+  // child number: the one it had, else the lowest free one
+  s_pnum = k >= 0 ? s_reg[k].num : 0;
+  for (int n = 1; s_pnum == 0 && n <= 9; n++) {
+    bool used = false;
+    for (int j = 0; j < s_nreg; j++)
+      if (s_reg[j].num == n) used = true;
+    if (!used) s_pnum = n;
+  }
+  uint8_t kb[16];
+  esp_fill_random(kb, sizeof(kb));
+  for (int j = 0; j < 16; j++) snprintf(s_pkey + j * 2, 3, "%02x", kb[j]);
+  if (k >= 0 && s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE)  // pairing again: drop the old link first
+    ble_gap_terminate(s_reg[k].conn, BLE_ERR_REM_USER_CONN_TERM);
+  snprintf(s_payload, sizeof(s_payload), "DP2\nTab5\n%d\n%s\n", s_pnum, s_pkey);
   memcpy(s_pmac, s_near[i].mac, 6);
   s_pair = DPC_PAIR_CONNECTING;
   s_pwantAt = esp_timer_get_time();
@@ -392,8 +453,9 @@ dpc_pair_t bluetti_dpc_pair_state(void) {
   return s_pair;
 }
 const char *bluetti_dpc_pair_id(void) { return s_pid; }
+int bluetti_dpc_pair_num(void) { return s_pnum; }
 void bluetti_dpc_pair_clear(void) {
-  if (s_pair == DPC_PAIR_CONNECTING || s_pair == DPC_PAIR_ASKING) {
+  if (pairBusy()) {
     s_pwant = false;
     if (s_poll) esp_timer_stop(s_poll);
     if (s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
@@ -402,30 +464,149 @@ void bluetti_dpc_pair_clear(void) {
   bump();
 }
 
-// ---------------- over Wi-Fi ----------------
-static int httpGet(const char *url, char *buf, int n) {
-  esp_http_client_config_t cfg = {};
-  cfg.url = url;
-  cfg.timeout_ms = 4000;
-  esp_http_client_handle_t c = esp_http_client_init(&cfg);
-  if (!c) return -1;
-  int got = -1;
-  if (esp_http_client_open(c, 0) == ESP_OK) {
-    esp_http_client_fetch_headers(c);
-    int status = esp_http_client_get_status_code(c);
-    int o = 0;
-    while (o < n - 1) {
-      int r = esp_http_client_read(c, buf + o, n - 1 - o);
-      if (r <= 0) break;
-      o += r;
-    }
-    buf[o] = 0;
-    got = status == 200 ? o : -1;
+// ---------------- the Bluetooth link ----------------
+static int regOfConn(uint16_t c) {
+  for (int k = 0; k < s_nreg; k++)
+    if (s_reg[k].conn == c) return k;
+  return -1;
+}
+static void hmac16(const char *keyHex, const char *msg, char out[17]) {
+  uint8_t k[16], h[32];
+  for (int i = 0; i < 16; i++) {
+    char b[3] = {keyHex[i * 2], keyHex[i * 2 + 1], 0};
+    k[i] = (uint8_t)strtol(b, nullptr, 16);
   }
-  esp_http_client_cleanup(c);
-  return got;
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), k, 16, (const uint8_t *)msg, strlen(msg), h);
+  for (int i = 0; i < 8; i++) snprintf(out + i * 2, 3, "%02x", h[i]);
+}
+static void linkDrop(int k, const char *why) {
+  Reg &g = s_reg[k];
+  if (g.conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(g.conn, BLE_ERR_REM_USER_CONN_TERM);
+  ESP_LOGW(TAG, "link %s: %s", g.id, why);
+}
+static int l_written(uint16_t, const struct ble_gatt_error *, struct ble_gatt_attr *, void *) { return 0; }
+static bool linkWrite(int k, const char *s) {
+  Reg &g = s_reg[k];
+  int n = strlen(s);
+  if (n <= g.mtu - 3) return ble_gattc_write_flat(g.conn, g.hReq, s, n, l_written, nullptr) == 0;
+  struct os_mbuf *om = ble_hs_mbuf_from_flat(s, n);
+  return om && ble_gattc_write_long(g.conn, g.hReq, 0, om, l_written, nullptr) == 0;
+}
+static int l_sub(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *, void *) {
+  int k = regOfConn(conn);
+  if (k < 0) return 0;
+  if (err->status != 0) {
+    linkDrop(k, "subscribe failed");
+    return 0;
+  }
+  s_reg[k].rxn = 0;
+  linkWrite(k, "HELLO");  // the answer "N <nonce>" makes the link usable
+  return 0;
+}
+static int l_chr(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *chr, void *) {
+  int k = regOfConn(conn);
+  if (k < 0) return 0;
+  Reg &g = s_reg[k];
+  if (err->status == 0 && chr) {
+    if (ble_uuid_cmp(&chr->uuid.u, &U_REQ.u) == 0) g.hReq = chr->val_handle;
+    if (ble_uuid_cmp(&chr->uuid.u, &U_RSP.u) == 0) g.hRsp = chr->val_handle;
+    return 0;
+  }
+  if (err->status == BLE_HS_EDONE && g.hReq && g.hRsp) {
+    static const uint8_t on[2] = {1, 0};  // notifications on (its descriptor follows the value)
+    if (ble_gattc_write_flat(conn, g.hRsp + 1, on, 2, l_sub, nullptr) != 0) linkDrop(k, "subscribe");
+  } else {
+    linkDrop(k, "an older CoreS3 program (no link service)");
+  }
+  return 0;
+}
+static int l_svc(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_svc *svc, void *) {
+  int k = regOfConn(conn);
+  if (k < 0) return 0;
+  Reg &g = s_reg[k];
+  if (err->status == 0 && svc) {
+    g.s0 = svc->start_handle;
+    g.s1 = svc->end_handle;
+    return 0;
+  }
+  if (err->status == BLE_HS_EDONE && g.s0) {
+    if (ble_gattc_disc_all_chrs(conn, g.s0, g.s1, l_chr, nullptr) != 0) linkDrop(k, "discovery");
+  } else {
+    linkDrop(k, "no service");
+  }
+  return 0;
+}
+static int l_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu, void *) {
+  int k = regOfConn(conn);
+  if (k < 0) return 0;
+  if (err && err->status == 0) s_reg[k].mtu = mtu;
+  if (ble_gattc_disc_svc_by_uuid(conn, &U_SVC.u, l_svc, nullptr) != 0) linkDrop(k, "discovery");
+  return 0;
+}
+static int link_gap(struct ble_gap_event *event, void *arg) {
+  switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT: {
+      int k = (int)(intptr_t)arg;
+      if (k >= 0 && k < s_nreg) {
+        Reg &g = s_reg[k];
+        g.linking = false;
+        if (event->connect.status == 0) {
+          g.conn = event->connect.conn_handle;
+          g.mtu = 23;
+          g.hReq = g.hRsp = g.s0 = g.s1 = 0;
+          g.nonce[0] = 0;
+          g.seq = 0;
+          g.waiting = false;
+          g.rxn = 0;
+          if (ble_gattc_exchange_mtu(g.conn, l_mtu, nullptr) != 0) l_mtu(g.conn, nullptr, 23, nullptr);
+        }
+      } else if (event->connect.status == 0) {
+        ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+      }
+      bluetti_ble_ext_done(true);
+      break;
+    }
+    case BLE_GAP_EVENT_DISCONNECT: {
+      int k = regOfConn(event->disconnect.conn.conn_handle);
+      if (k >= 0) {
+        Reg &g = s_reg[k];
+        bool was = g.nonce[0] != 0;
+        g.conn = BLE_HS_CONN_HANDLE_NONE;
+        g.nonce[0] = 0;
+        g.waiting = false;
+        if (g.net == DPC_NET_BLE) g.net = DPC_NET_LOOKING;
+        if (was) evlog("CoreS3 %d (%s): Bluetooth link lost (reason %d)", g.num, g.id, event->disconnect.reason);
+        bump();
+      }
+      bluetti_ble_ext_done(false);
+      break;
+    }
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+      int k = regOfConn(event->notify_rx.conn_handle);
+      if (k < 0 || event->notify_rx.attr_handle != s_reg[k].hRsp) return 0;
+      Reg &g = s_reg[k];
+      uint16_t len = OS_MBUF_PKTLEN(event->notify_rx.om);
+      taskENTER_CRITICAL(&s_mux);
+      if (g.rxn + len < RX_MAX - 1) {
+        os_mbuf_copydata(event->notify_rx.om, 0, len, g.rx + g.rxn);
+        g.rxn += len;
+        g.rx[g.rxn] = 0;
+      }
+      taskEXIT_CRITICAL(&s_mux);
+      return 0;
+    }
+    case BLE_GAP_EVENT_MTU: {
+      int k = regOfConn(event->mtu.conn_handle);
+      if (k >= 0) s_reg[k].mtu = event->mtu.value;
+      return 0;
+    }
+    default:
+      break;
+  }
+  return 0;
 }
 
+// ---------------- answers (same JSON over Bluetooth and Wi-Fi) ----------------
 static int jnum(const char *o, const char *key, int def) {
   char k[24];
   snprintf(k, sizeof(k), "\"%s\":", key);
@@ -447,12 +628,7 @@ static void jstr(const char *o, const char *key, char *out, int n) {
   for (; *p && *p != '"' && i < n - 1; p++) out[i++] = *p;
   out[i] = 0;
 }
-
-static bool readUnits(int k, const char *ip) {
-  static char body[4096];
-  char url[64];
-  snprintf(url, sizeof(url), "http://%s/api/units", ip);
-  if (httpGet(url, body, sizeof(body)) <= 0) return false;
+static bool takeUnits(int k, const char *body, dpc_net_t via) {
   char id[8];
   jstr(body, "id", id, sizeof(id));
   if (strcmp(id, s_reg[k].id) != 0) return false;  // another CoreS3 took that address
@@ -485,10 +661,10 @@ static bool readUnits(int k, const char *ip) {
   jstr(body, "version", ver, sizeof(ver));
   taskENTER_CRITICAL(&s_mux);
   Reg &r = s_reg[k];
-  bool changed = r.nu != nu || memcmp(r.u, u, nu * sizeof(dpc_unit_t)) != 0 || r.net != DPC_NET_ONLINE;
+  bool changed = r.nu != nu || memcmp(r.u, u, nu * sizeof(dpc_unit_t)) != 0 || r.net != via;
   memcpy(r.u, u, nu * sizeof(dpc_unit_t));
   r.nu = nu;
-  r.net = DPC_NET_ONLINE;
+  r.net = via;
   r.seenAt = esp_timer_get_time();
   snprintf(r.ver, sizeof(r.ver), "%s", ver);
   taskEXIT_CRITICAL(&s_mux);
@@ -496,6 +672,36 @@ static bool readUnits(int k, const char *ip) {
   return true;
 }
 
+// ---------------- over Wi-Fi ----------------
+static int httpGet(const char *url, char *buf, int n) {
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.timeout_ms = 4000;
+  esp_http_client_handle_t c = esp_http_client_init(&cfg);
+  if (!c) return -1;
+  int got = -1;
+  if (esp_http_client_open(c, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(c);
+    int status = esp_http_client_get_status_code(c);
+    int o = 0;
+    while (o < n - 1) {
+      int r = esp_http_client_read(c, buf + o, n - 1 - o);
+      if (r <= 0) break;
+      o += r;
+    }
+    buf[o] = 0;
+    got = status == 200 ? o : -1;
+  }
+  esp_http_client_cleanup(c);
+  return got;
+}
+static char s_body[RX_MAX];
+static bool wifiUnits(int k) {
+  char url[64];
+  snprintf(url, sizeof(url), "http://%s/api/units", s_reg[k].ip);
+  if (httpGet(url, s_body, sizeof(s_body)) <= 0) return false;
+  return takeUnits(k, s_body, DPC_NET_WIFI);
+}
 // mDNS: every CoreS3 answers _dpcores3._tcp with TXT id=<6 hex>
 static void lookUp() {
   mdns_result_t *res = nullptr;
@@ -514,7 +720,7 @@ static void lookUp() {
         taskENTER_CRITICAL(&s_mux);
         snprintf(s_reg[k].ip, sizeof(s_reg[k].ip), "%s", ip);
         taskEXIT_CRITICAL(&s_mux);
-        bluetti_events_add("CoreS3 %s found on Wi-Fi at %s", s_reg[k].id, ip);
+        evlog("CoreS3 %d (%s) found on Wi-Fi at %s", s_reg[k].num, s_reg[k].id, ip);
         bump();
       }
       break;
@@ -523,13 +729,15 @@ static void lookUp() {
   mdns_query_results_free(res);
 }
 
-// one switch request at a time
+// ---------------- requests ----------------
 static volatile bool s_swWant = false;
 static int s_swK, s_swSt;
 static bool s_swAc, s_swOn;
 static char s_swMsg[48] = "";
 bool bluetti_dpc_switch(int k, int st, bool ac, bool on) {
-  if (s_swWant || k < 0 || k >= s_nreg || s_reg[k].net != DPC_NET_ONLINE) return false;
+  if (s_swWant || k < 0 || k >= s_nreg) return false;
+  dpc_net_t n = s_reg[k].net;
+  if (n != DPC_NET_BLE && n != DPC_NET_WIFI) return false;
   s_swK = k;
   s_swSt = st;
   s_swAc = ac;
@@ -541,53 +749,174 @@ bool bluetti_dpc_switch(int k, int st, bool ac, bool on) {
 }
 const char *bluetti_dpc_switch_msg(void) { return s_swMsg; }
 
+static bool linkReady(const Reg &g) { return g.conn != BLE_HS_CONN_HANDLE_NONE && g.nonce[0] && hasKey(g); }
+static bool linkSend(int k, const char *path, int kind) {
+  Reg &g = s_reg[k];
+  char msg[160], mac[17], q[200];
+  g.seq++;
+  snprintf(msg, sizeof(msg), "%s %lu %s", g.nonce, (unsigned long)g.seq, path);
+  hmac16(g.key, msg, mac);
+  snprintf(q, sizeof(q), "Q %lu %s %s", (unsigned long)g.seq, mac, path);
+  taskENTER_CRITICAL(&s_mux);
+  g.rxn = 0;
+  g.rx[0] = 0;
+  taskEXIT_CRITICAL(&s_mux);
+  if (!linkWrite(k, q)) return false;
+  g.waiting = true;
+  g.kind = kind;
+  g.sentAt = esp_timer_get_time();
+  return true;
+}
+// what came in over the link: the nonce, or a whole answer
+static void linkRx(int k) {
+  Reg &g = s_reg[k];
+  taskENTER_CRITICAL(&s_mux);
+  int n = g.rxn;
+  taskEXIT_CRITICAL(&s_mux);
+  if (n < 3) return;
+  const char *nl = strchr(g.rx, '\n');
+  if (!nl) return;
+  if (g.rx[0] == 'N' && g.rx[1] == ' ') {
+    int l = (int)(nl - g.rx) - 2;
+    if (l > 0 && l < (int)sizeof(g.nonce)) {
+      memcpy(g.nonce, g.rx + 2, l);
+      g.nonce[l] = 0;
+      evlog("CoreS3 %d (%s): Bluetooth link up", g.num, g.id);
+    }
+    taskENTER_CRITICAL(&s_mux);
+    g.rxn = 0;
+    taskEXIT_CRITICAL(&s_mux);
+    g.polledAt = 0;  // ask for the units now
+    bump();
+    return;
+  }
+  if (g.rx[0] != 'R' || !g.waiting) {
+    taskENTER_CRITICAL(&s_mux);
+    g.rxn = 0;
+    taskEXIT_CRITICAL(&s_mux);
+    return;
+  }
+  unsigned long seq = 0, len = 0;
+  if (sscanf(g.rx, "R %lu %lu", &seq, &len) != 2) return;
+  int have = n - (int)(nl + 1 - g.rx);
+  if (have < (int)len) return;  // more to come
+  g.waiting = false;
+  if (len == 0) {  // refused: the key does not match (paired again elsewhere?)
+    evlog("CoreS3 %d (%s): request refused - pair it again", g.num, g.id);
+    snprintf(s_swMsg, sizeof(s_swMsg), "refused - pair the CoreS3 again");
+    taskENTER_CRITICAL(&s_mux);
+    g.key[0] = 0;  // stop using it
+    taskEXIT_CRITICAL(&s_mux);
+    saveList();
+    linkDrop(k, "refused");
+    bump();
+    return;
+  }
+  if (len >= sizeof(s_body)) len = sizeof(s_body) - 1;
+  memcpy(s_body, nl + 1, len);
+  s_body[len] = 0;
+  if (g.kind == 0) takeUnits(k, s_body, DPC_NET_BLE);
+  else {
+    snprintf(s_swMsg, sizeof(s_swMsg), "sent");
+    g.polledAt = esp_timer_get_time() - 1500000;  // read the units again soon
+    bump();
+  }
+}
+
 static void task(void *) {
-  int64_t lookAt = 0;
+  int64_t lookAt = 0, wifiAt = 0;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(s_swWant ? 50 : 3000));
-    if (bluetti_wifi_state() != BW_CONNECTED || s_nreg == 0) {
-      bool ch = false;
-      for (int k = 0; k < s_nreg; k++)
-        if (s_reg[k].net != DPC_NET_LOOKING) { s_reg[k].net = DPC_NET_LOOKING; ch = true; }
-      if (ch) bump();
-      continue;
-    }
-    if (s_swWant) {
-      char url[96], b[256];
-      int k = s_swK;
-      snprintf(url, sizeof(url), "http://%s/api/%s?st=%d&on=%d&confirm=1", s_reg[k].ip, s_swAc ? "ac" : "dc", s_swSt,
-               s_swOn ? 1 : 0);
-      int r = httpGet(url, b, sizeof(b));
-      snprintf(s_swMsg, sizeof(s_swMsg), r >= 0 ? "sent" : "no answer from the CoreS3");
-      bluetti_events_add("CoreS3 %s unit %d %s %s: %s", s_reg[k].id, s_swSt, s_swAc ? "AC" : "DC", s_swOn ? "on" : "off",
-                         r >= 0 ? "sent" : "no answer");
-      s_swWant = false;
-      vTaskDelay(pdMS_TO_TICKS(800));  // let the unit change before reading again
-      readUnits(k, s_reg[k].ip);
-      continue;
-    }
+    vTaskDelay(pdMS_TO_TICKS(100));
     int64_t now = esp_timer_get_time();
+    // ---- Bluetooth links ----
+    for (int k = 0; k < s_nreg; k++) {
+      Reg &g = s_reg[k];
+      if (g.conn == BLE_HS_CONN_HANDLE_NONE) continue;
+      linkRx(k);
+      if (!linkReady(g)) continue;
+      if (g.waiting) {
+        if (now - g.sentAt > 8000000LL) {
+          linkDrop(k, "no answer");
+          g.waiting = false;
+        }
+        continue;
+      }
+      if (s_swWant && s_swK == k) {
+        char path[64];
+        snprintf(path, sizeof(path), "/api/%s?st=%d&on=%d&confirm=1", s_swAc ? "ac" : "dc", s_swSt, s_swOn ? 1 : 0);
+        evlog("CoreS3 %d (%s) unit %d %s %s (Bluetooth)", g.num, g.id, s_swSt, s_swAc ? "AC" : "DC", s_swOn ? "on" : "off");
+        s_swWant = false;
+        linkSend(k, path, 1);
+        continue;
+      }
+      if (now - g.polledAt > 2000000LL) {
+        g.polledAt = now;
+        linkSend(k, "/api/units", 0);
+      }
+    }
+    // ---- Wi-Fi, for those without a Bluetooth link ----
+    if (!s_swWant && now - wifiAt < 3000000LL) continue;
+    wifiAt = now;
+    bool wifiOk = bluetti_wifi_state() == BW_CONNECTED;
     bool missing = false;
     for (int k = 0; k < s_nreg; k++) {
-      bool ok = s_reg[k].ip[0] && readUnits(k, s_reg[k].ip);
+      Reg &g = s_reg[k];
+      if (linkReady(g)) continue;
+      if (!wifiOk) {
+        if (g.net == DPC_NET_WIFI) { g.net = DPC_NET_LOOKING; bump(); }
+        continue;
+      }
+      if (s_swWant && s_swK == k && g.ip[0]) {
+        char url[96], b[256];
+        snprintf(url, sizeof(url), "http://%s/api/%s?st=%d&on=%d&confirm=1", g.ip, s_swAc ? "ac" : "dc", s_swSt,
+                 s_swOn ? 1 : 0);
+        int r = httpGet(url, b, sizeof(b));
+        snprintf(s_swMsg, sizeof(s_swMsg), r >= 0 ? "sent" : "no answer from the CoreS3");
+        evlog("CoreS3 %d (%s) unit %d %s %s (Wi-Fi): %s", g.num, g.id, s_swSt, s_swAc ? "AC" : "DC",
+              s_swOn ? "on" : "off", r >= 0 ? "sent" : "no answer");
+        s_swWant = false;
+        vTaskDelay(pdMS_TO_TICKS(800));
+      }
+      bool ok = g.ip[0] && wifiUnits(k);
       if (!ok) {
         missing = true;
-        // a minute without an answer (and not found by mDNS): another network
-        if (s_reg[k].net != DPC_NET_UNSEEN && now - s_reg[k].seenAt > 60000000LL && now - lookAt < 30000000LL &&
-            lookAt) {
-          s_reg[k].net = DPC_NET_UNSEEN;
+        if (g.net == DPC_NET_WIFI) { g.net = DPC_NET_LOOKING; bump(); }
+        // a minute without an answer either way: not here
+        if (g.net == DPC_NET_LOOKING && now - g.seenAt > 60000000LL && lookAt) {
+          g.net = DPC_NET_UNSEEN;
           bump();
         }
       }
     }
-    if (missing && now - lookAt > 15000000LL) {  // look again every 15 s while one is missing
+    if (s_swWant && s_swK < s_nreg && !linkReady(s_reg[s_swK]) && (!wifiOk || !s_reg[s_swK].ip[0])) {
+      snprintf(s_swMsg, sizeof(s_swMsg), "no answer from the CoreS3");
+      s_swWant = false;
+      bump();
+    }
+    if (missing && wifiOk && now - lookAt > 15000000LL) {  // look again every 15 s while one is missing
       lookAt = now;
       lookUp();
     }
   }
 }
 
+void bluetti_dpc_forget(int k) {
+  if (k < 0 || k >= s_nreg) return;
+  if (s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_reg[k].conn, BLE_ERR_REM_USER_CONN_TERM);
+  vTaskDelay(pdMS_TO_TICKS(300));  // let the link go before the slots move
+  taskENTER_CRITICAL(&s_mux);
+  for (int j = k; j + 1 < s_nreg; j++) memcpy(&s_reg[j], &s_reg[j + 1], sizeof(Reg));
+  s_nreg--;
+  resetReg(s_reg[s_nreg]);
+  taskEXIT_CRITICAL(&s_mux);
+  saveList();
+  bump();
+}
+
 void bluetti_dpc_begin(void) {
+  s_reg = (Reg *)heap_caps_calloc(DPC_MAX, sizeof(Reg), MALLOC_CAP_SPIRAM);
+  if (!s_reg) return;
+  for (int k = 0; k < DPC_MAX; k++) resetReg(s_reg[k]);
   loadList();
   int64_t now = esp_timer_get_time();
   for (int k = 0; k < s_nreg; k++) s_reg[k].seenAt = now;

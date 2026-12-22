@@ -1646,7 +1646,7 @@ static void onCsStep(lv_event_t *e) {
   static const int dv[4] = {-10, -1, 1, 10};
   static const int dw[6] = {-100, -10, -1, 1, 10, 100};
   if (k < 4) g_csV = LV_CLAMP(CG2_V_MIN_DV, g_csV + dv[k], CG2_V_MAX_DV);
-  else g_csW = LV_CLAMP(0, g_csW + dw[k - 4], CG2_W_MAX);
+  else g_csW = LV_CLAMP(CG2_W_MIN, g_csW + dw[k - 4], CG2_W_MAX);
   g_csMsg = "";
   showCgSet();
 }
@@ -1674,7 +1674,7 @@ static void onCsOpen(lv_event_t *) {
   bluetti_ble_get_live(cur, &L);
   if (!liveUnit(cur) || L.cgSetDV <= 0) { bluetti_sound_error(); return; }
   g_csV = LV_CLAMP(CG2_V_MIN_DV, L.cgSetDV, CG2_V_MAX_DV);
-  g_csW = LV_CLAMP(0, L.cgSetW, CG2_W_MAX);
+  g_csW = LV_CLAMP(CG2_W_MIN, L.cgSetW, CG2_W_MAX);
   g_csMsg = "";
   showCgSet();
 }
@@ -1695,7 +1695,7 @@ static void showCgSet() {
     lv_obj_t *p = panel(scr, mx, y, 1049, 184, C_TILE, C_CYAN);
     lbl(p, row ? "CHARGING POWER (max W)" : "CHARGING VOLTAGE", C_CYAN, &lv_font_montserrat_28, 16, 8);
     if (row == 0) snprintf(t, sizeof(t), "now %.1f V  (%.1f - %.1f V)", L.cgSetDV / 10.0f, CG2_V_MIN_DV / 10.0f, CG2_V_MAX_DV / 10.0f);
-    else snprintf(t, sizeof(t), "now %d W  (0 - %d W)", L.cgSetW, CG2_W_MAX);
+    else snprintf(t, sizeof(t), "now %d W  (%d - %d W)", L.cgSetW, CG2_W_MIN, CG2_W_MAX);
     lv_obj_t *nw = lbl(p, t, C_DIM, CG_SMALL, 0, 14);
     lv_obj_align(nw, LV_ALIGN_TOP_RIGHT, -16, 14);
     if (row == 0) snprintf(t, sizeof(t), "%.1f V", g_csV / 10.0f);

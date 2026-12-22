@@ -464,7 +464,7 @@ static int64_t s_cgSetAt[BLUETTI_MAX_UNITS];  // the app asks for 10 s between s
 void bluetti_ble_charger_setting(int idx, int which, int val) {
   if (idx < 0 || idx >= BLUETTI_MAX_UNITS || !L[idx].cmd_q || L[idx].charger != 2) return;
   if (which == 0 && (val < CG2_V_MIN_DV || val > CG2_V_MAX_DV)) return;
-  if (which == 1 && (val < 0 || val > CG2_W_MAX)) return;
+  if (which == 1 && (val < CG2_W_MIN || val > CG2_W_MAX)) return;
   Cmd c;
   c.reg = which ? CMD_CG_SETW : CMD_CG_SETV;
   c.val = (uint16_t)val;
@@ -1288,7 +1288,7 @@ static void cmd_run(Link &lk) {
       if (c.reg == CMD_CG_SETV || c.reg == CMD_CG_SETW) {
         int ui = &lk - L;
         uint16_t r = c.reg == CMD_CG_SETV ? 15603 : 15620;
-        bool okV = c.reg == CMD_CG_SETV ? (c.val >= CG2_V_MIN_DV && c.val <= CG2_V_MAX_DV) : c.val <= CG2_W_MAX;
+        bool okV = c.reg == CMD_CG_SETV ? (c.val >= CG2_V_MIN_DV && c.val <= CG2_V_MAX_DV) : (c.val >= CG2_W_MIN && c.val <= CG2_W_MAX);
         if (lk.charger != 2 || !okV) { conn_log("Charger 2: setting %u out of range - not sent", c.val); continue; }
         if (s_cgSetAt[ui] && esp_timer_get_time() - s_cgSetAt[ui] < 10000000) {
           conn_log("Charger 2: setting sent less than 10 s after the last one - not sent");

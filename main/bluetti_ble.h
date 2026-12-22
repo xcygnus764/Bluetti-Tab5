@@ -108,8 +108,9 @@ void bluetti_ble_set_reg(int idx, uint16_t reg, uint16_t val);
 void bluetti_ble_charger_set(int idx, int which, bool on);
 // Charger 2 charge settings: which 0 = charging voltage (0.1 V), 1 = charging power (W)
 #define CG2_V_MIN_DV 120
-#define CG2_V_MAX_DV 600  // TODO: the app's upper limit (asked the testers)
-#define CG2_W_MAX 1200
+#define CG2_V_MAX_DV 560  // the BLUETTI app allows 12.0 - 56.0 V
+#define CG2_W_MIN 1
+#define CG2_W_MAX 1200  // the app allows 1 - 1200 W
 void bluetti_ble_charger_setting(int idx, int which, int val);
 // Charger 1 readings the sources disagree on: bit0 15513 is the station power (A) or a voltage (B),
 // bit1 32-bit values low word first (A) or high word first (B), bit2 car on DC1 / station on DC3 (A)

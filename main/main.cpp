@@ -86,7 +86,8 @@ static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sens
 #define ALS_FEATURE 1
 static int g_alsEnable = ALS_FEATURE;  // camera light sensor (off for one boot after a freeze)
 static int g_alsTh = 30;     // colour: reading at or below = dark look (0 = never; saved as alsth)
-static int g_alsBriTh = 30;  // level: reading at or below = the dark level, 100 % from +40 (0 = always full; alsbt)
+static int g_alsBriTh = 70;  // level: the reading at which the screen is at its normal level; below it the level
+                             // goes down in a straight line to the dark level at 0 (0 = off: fixed level; alsfull)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
 #define C_BG 0x0A0E16
@@ -3095,7 +3096,7 @@ static void ui_settings_save() {
   nvs_set_i32(h, "lang", g_lang);
   nvs_set_i32(h, "hicon", g_hiConUser);
   nvs_set_i32(h, "alsth", g_alsTh);
-  nvs_set_i32(h, "alsbt", g_alsBriTh);
+  nvs_set_i32(h, "alsfull", g_alsBriTh);
   nvs_set_i32(h, "touch", g_touchHold);
   nvs_commit(h);
   nvs_close(h);
@@ -3115,7 +3116,8 @@ static void ui_settings_load() {
   if (nvs_get_i32(h, "lang", &v) == ESP_OK) g_lang = v ? 1 : 0;
   if (nvs_get_i32(h, "hicon", &v) == ESP_OK && v >= 0 && v <= 2) g_hiCon = g_hiConUser = v;
   if (nvs_get_i32(h, "alsth", &v) == ESP_OK && v >= 0 && v <= 200) g_alsTh = v;
-  if (nvs_get_i32(h, "alsbt", &v) == ESP_OK && v >= 0 && v <= 200) g_alsBriTh = v;
+  if (nvs_get_i32(h, "alsfull", &v) == ESP_OK && v >= 0 && v <= 250) g_alsBriTh = v;
+  else if (nvs_get_i32(h, "alsbt", &v) == ESP_OK && v >= 0 && v <= 200) g_alsBriTh = v ? v + 40 : 0;  // the old step's top
   if (nvs_get_i32(h, "touch", &v) == ESP_OK && v >= 0 && v <= 2) g_touchHold = v;
   // Charger 1 readings: always A now (confirmed on a unit); a choice made on
   // the raw-value screen lasts until the next restart only
@@ -3290,11 +3292,9 @@ static void alsTask(void *) {
     ui_event(-1, slow ? "light sensor: camera on, 2 fps" : "light sensor: on, 2 fps FAILED", "");
   }
 }
-// Apply a reading (UI task). Two thresholds (SETUP > LIGHT SWITCH):
+// Apply a reading (UI task), SETUP > LIGHT SWITCH:
 // colour: at g_alsTh or below the standard dark look, back at +10;
-// level: at g_alsBriTh or below the dark level, back at +10, then rising to
-// 100 % at g_alsBriTh + 40. Brighter than that: the look chosen in SETUP
-// (bright text if standard was chosen).
+// level: follows the room in a straight line (see alsApply).
 static int g_alsBri = -1;
 static bool g_alsDark = false;  // colour side: dark look now
 static bool g_alsDim = false;   // level side: dark level now
@@ -3303,16 +3303,23 @@ static void alsApply() {
   int L = g_alsLuma;
   if (!g_alsDark && g_alsTh > 0 && L <= g_alsTh) g_alsDark = true;
   else if (g_alsDark && (g_alsTh == 0 || L >= g_alsTh + 10)) g_alsDark = false;
-  int T = g_alsBriTh;
-  if (!g_alsDim && T > 0 && L <= T) g_alsDim = true;
-  else if (g_alsDim && (T == 0 || L >= T + 10)) g_alsDim = false;
+  // Level like a phone: a straight line from the dark level (reading 0) up to the
+  // normal level (reading g_alsBriTh and brighter). It moves at most 2 % a
+  // second, so a passing shadow or a lamp switched on never makes it jump.
   int lo = g_dimBright < BRI_MIN ? BRI_MIN : g_dimBright;
-  int b = g_alsDim ? lo : L >= T + 40 ? 100 : L <= T ? lo : lo + (100 - lo) * (L - T) / 40;
-  if (b < lo) b = lo;
-  if (!g_slept && (g_alsBri < 0 || abs(b - g_alsBri) >= 3 || (b == lo) != (g_alsBri == lo))) {
-    g_alsBri = b;
-    espp::M5StackTab5::get().brightness((float)b);
+  int hi = g_brightness < lo ? lo : g_brightness;
+  int F = g_alsBriTh;
+  int target = F <= 0 ? hi : L >= F ? hi : lo + (hi - lo) * L / F;
+  g_alsDim = target <= lo + 2;
+  if (g_alsBri < 0) g_alsBri = target;  // first reading: straight there
+  else if (target > g_alsBri) g_alsBri = g_alsBri + (target - g_alsBri > 2 ? 2 : target - g_alsBri);
+  else if (target < g_alsBri) g_alsBri = g_alsBri - (g_alsBri - target > 2 ? 2 : g_alsBri - target);
+  static int shown = -1;
+  if (!g_slept && g_alsBri != shown) {
+    shown = g_alsBri;
+    espp::M5StackTab5::get().brightness((float)g_alsBri);
   }
+  if (g_slept) shown = -1;  // set again on waking
   int want = g_alsDark ? 0 : (g_hiConUser == 0 ? 1 : g_hiConUser);
   if (want != g_hiCon) {
     g_hiCon = want;  // not saved: the sensor decides again next time
@@ -4513,7 +4520,7 @@ static void showSettings() {
     char als[64];
     if (g_alsCrashed) snprintf(als, sizeof(als), "camera stopped this boot (froze)");
     else if (g_alsErr) snprintf(als, sizeof(als), "camera not available");
-    else snprintf(als, sizeof(als), "colour %d / level %d  -  now %d", g_alsTh, g_alsBriTh, (int)g_alsLuma);
+    else snprintf(als, sizeof(als), "colour %d / normal from %d  -  now %d", g_alsTh, g_alsBriTh, (int)g_alsLuma);
     setRow(list, y, "LIGHT SWITCH", als, C_LIGHT, true, [](lv_event_t *) { showAlsTh(); });
   }
   setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
@@ -4788,7 +4795,7 @@ static void showAlsTh() {
     setTxt(g_alsThLbl, t, &lv_font_montserrat_48);
   });
   // 2) level: the dark level at this reading or below, 100 % from +40
-  alsSlider(scr, 250, "LEVEL: DARK LEVEL AT", 0, 150, g_alsBriTh, C_GREEN, &g_alsBriLbl, "off", [](lv_event_t *e) {
+  alsSlider(scr, 250, "LEVEL: NORMAL LEVEL FROM", 0, 250, g_alsBriTh, C_GREEN, &g_alsBriLbl, "off", [](lv_event_t *e) {
     g_alsBriTh = lv_slider_get_value((lv_obj_t *)lv_event_get_target(e));
     char t[16];
     if (g_alsBriTh) snprintf(t, sizeof(t), "%d", g_alsBriTh); else snprintf(t, sizeof(t), "off");
@@ -4800,9 +4807,9 @@ static void showAlsTh() {
     char t[16];
     snprintf(t, sizeof(t), "%d%%", g_dimBright);
     setTxt(g_alsDimLbl, t, &lv_font_montserrat_48);
-    if (g_alsDim) { g_alsBri = g_dimBright; espp::M5StackTab5::get().brightness((float)g_dimBright); }  // see it now
+    g_alsBri = -1;  // the next reading goes straight to the new line (see it now)
   });
-  lbl(scr, "Each switches back at +10. Full brightness at the level value + 40.", C_DIM, &lv_font_montserrat_20, 250, 500);
+  lbl(scr, "The level follows the room: the dark level at 0, the normal level at the value above and brighter.", C_DIM, &lv_font_montserrat_20, 250, 500);
   lbl(scr, "0 = off.  Cover the camera to see the dark reading.", C_DIM, &lv_font_montserrat_20, 250, 532);
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);

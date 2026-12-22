@@ -574,3 +574,6 @@ JA.update({
 })
 JA.update({"EXT 5V (GROVE / HEADER)": "外部 5V（Grove・拡張端子）",
            "on  -  tap: off until the next start (a Grove light goes off)": "オン - タップで次の起動までオフ（Grove のライトも消えます）"})
+JA.update({"LEVEL: NORMAL LEVEL FROM": "明るさ：この値から通常の明るさ",
+           "The level follows the room: the dark level at 0, the normal level at the value above and brighter.": "明るさは周りに合わせて少しずつ変わります。0 で暗いときの明るさ、上の値以上で通常の明るさ。",
+           "colour %d / normal from %d  -  now %d": "色 %d ／ 通常 %d から  -  いま %d"})

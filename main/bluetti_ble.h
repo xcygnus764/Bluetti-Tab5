@@ -236,7 +236,8 @@ void bluetti_ble_framelog_stop(void);
 // returns 1 while logging, 0 off, 2 SD error; *count = frames captured so far.
 int bluetti_ble_framelog_state(int *count);
 
-void bluetti_ble_quiet(bool on);  // firmware download: no scan, keepalives only
+void bluetti_ble_quiet(bool on);
+bool bluetti_ble_is_quiet(void);  // a firmware download has the radio  // firmware download: no scan, keepalives only
 
 // other brands heard (EcoFlow), for NEARBY.TXT only
 int bluetti_ble_other_count(void);

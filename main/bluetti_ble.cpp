@@ -813,6 +813,7 @@ static void maybe_scan(void) {
   // keep scanning to refresh the nearby list and reconnect registered slots
   if (!s_scanning && !s_connecting && !s_quiet) start_scan();
 }
+bool bluetti_ble_is_quiet(void) { return s_quiet; }
 void bluetti_ble_quiet(bool on) {
   s_quiet = on;
   if (on && s_scanning) {

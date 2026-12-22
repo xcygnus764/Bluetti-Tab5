@@ -962,6 +962,17 @@ static void task(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(100));
     int64_t now = esp_timer_get_time();
+    // Firmware download: the C6 carries both Wi-Fi and Bluetooth. Let the
+    // children go and stay off the air until it is done (they link again after).
+    if (bluetti_ble_is_quiet()) {
+      static int64_t dropAt = 0;
+      if (now - dropAt > 5000000LL) {
+        dropAt = now;
+        for (int k = 0; k < s_nreg; k++)
+          if (s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE) linkDrop(k, "firmware download");
+      }
+      continue;
+    }
     // ---- Bluetooth links ----
     for (int k = 0; k < s_nreg; k++) {
       Reg &g = s_reg[k];

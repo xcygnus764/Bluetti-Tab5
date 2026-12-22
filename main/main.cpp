@@ -2199,7 +2199,7 @@ static void showDashboard() {
     if (okd) {
       snprintf(s_ru.model, sizeof(s_ru.model), "%s", rd.model);
       s_ru.soc = rd.soc;
-      s_ru.tempC = rd.temp;
+      s_ru.tempC = rd.temp > -100 ? rd.temp : 0;  // unknown: shown as for the Tab5's own units
       s_ru.acInW = rd.acIn;
       s_ru.acOutW = rd.acOut;
       s_ru.dcInW = rd.dcIn;
@@ -2220,7 +2220,7 @@ static void showDashboard() {
     } else if (oku) {  // the first moment: the list's values
       snprintf(s_ru.model, sizeof(s_ru.model), "%s", ru.model);
       s_ru.soc = ru.soc;
-      s_ru.tempC = -100;
+      s_ru.tempC = 0;
       s_ru.acInW = ru.acIn;
       s_ru.acOutW = ru.acOut;
       s_ru.dcInW = ru.dcIn;
@@ -2232,7 +2232,7 @@ static void showDashboard() {
     } else {
       snprintf(s_ru.model, sizeof(s_ru.model), "---");
       s_ru.soc = 0;
-      s_ru.tempC = -100;
+      s_ru.tempC = 0;
     }
   }
   if (!remote) {

@@ -4,11 +4,8 @@
 #include "bluetti_relay.h"
 
 #include <cstdio>
-#include <cstring>
 
 #include "bluetti_ble.h"
-#include "bluetti_dpc.h"
-#include "mbedtls/base64.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -78,52 +75,6 @@ bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t le
   xSemaphoreGive(s_tx_lock);
   return ok;
 }
-
-bool bluetti_relay_send_raw(const uint8_t *data, size_t len) {
-  if (!s_tx_lock) return false;
-  xSemaphoreTake(s_tx_lock, portMAX_DELAY);
-  bool ok = s_dev && !s_gone && cdc_acm_host_data_tx_blocking(s_dev, data, len, 500) == ESP_OK;
-  xSemaphoreGive(s_tx_lock);
-  return ok;
-}
-
-// A standalone CoreS3 (not the sub unit) on the cable speaks lines: "@DPID <id>
-// <paired>" when asked "@DP?", then "@DP <base64>" carrying the Bluetooth link's
-// messages. Everything else on the port (its boot text) is ignored.
-static int64_t s_dpcAt = 0;  // last "@DP" line
-static void dpcLine(const char *ln) {
-  if (strncmp(ln, "@DPID ", 6) == 0) {
-    char id[8] = "";
-    sscanf(ln + 6, "%7s", id);
-    s_dpcAt = esp_timer_get_time();
-    if (id[0]) bluetti_dpc_usb_id(id);
-    return;
-  }
-  if (strncmp(ln, "@DP ", 4) != 0) return;
-  static uint8_t raw[640];
-  size_t n = 0;
-  if (mbedtls_base64_decode(raw, sizeof(raw), &n, (const uint8_t *)ln + 4, strlen(ln + 4)) != 0) return;
-  s_dpcAt = esp_timer_get_time();
-  bluetti_dpc_usb_data(raw, n);
-}
-static void dpcFeed(const uint8_t *d, size_t n) {
-  static char ln[900];
-  static int k = 0;
-  for (size_t i = 0; i < n; i++) {
-    char c = (char)d[i];
-    if (c == '\n') {
-      ln[k] = 0;
-      if (k && ln[k - 1] == '\r') ln[k - 1] = 0;
-      if (k >= 4 && ln[0] == '@') dpcLine(ln);
-      k = 0;
-    } else if (k < (int)sizeof(ln) - 1) {
-      ln[k++] = c;
-    } else {
-      k = 0;  // too long: not ours
-    }
-  }
-}
-static bool dpcAlive() { return s_dpcAt && esp_timer_get_time() - s_dpcAt < 8000000LL; }
 
 static bool on_rx(const uint8_t *data, size_t len, void *) {
   s_rx_bytes = s_rx_bytes + len;
@@ -267,7 +218,6 @@ static void relay_task(void *) {
     while (!s_gone && !s_retry && !s_fl_req) {
       uint8_t buf[256];
       size_t n = xStreamBufferReceive(s_rx, buf, sizeof(buf), pdMS_TO_TICKS(100));
-      if (n) dpcFeed(buf, n);
       if (n)
         parser.feed(buf, n, [&](uint8_t type, uint8_t ch, const uint8_t *d, size_t len) {
           last_rx = esp_timer_get_time();
@@ -285,25 +235,16 @@ static void relay_task(void *) {
         });
       int64_t now = esp_timer_get_time();
       if (s_up && now - last_rx > 4000000) set_up(false);
-      if (s_up || s_mismatch || dpcAlive()) down_since = now;
-      else if (now - down_since > 6000000) break;  // no answer: start over
+      if (s_up || s_mismatch) down_since = now;
+      else if (now - down_since > 5000000) break;  // no answer: start over
       if (now - last_tx >= 1000000) {
         last_tx = now;
-        if (!dpcAlive()) {  // the sub unit answers HELLO, a standalone CoreS3 answers "@DP?"
-          uint8_t v = s_up ? (uint8_t)bluetti_ble_unit_count() : relay::PROTO_VER;
-          bluetti_relay_send(s_up ? relay::H_PING : relay::H_HELLO, 0, &v, 1);
-        }
-        static int64_t askAt = 0;
-        if (!s_up && now - askAt >= 3000000) {  // who is there (and keeps the standalone link alive)
-          askAt = now;
-          bluetti_relay_send_raw((const uint8_t *)"\n@DP?\n", 7);
-        }
+        uint8_t v = s_up ? (uint8_t)bluetti_ble_unit_count() : relay::PROTO_VER;
+        bluetti_relay_send(s_up ? relay::H_PING : relay::H_HELLO, 0, &v, 1);
       }
     }
     set_up(false);
     s_mismatch = false;
-    s_dpcAt = 0;
-    bluetti_dpc_usb_gone();
     xSemaphoreTake(s_tx_lock, portMAX_DELAY);
     s_dev = nullptr;
     xSemaphoreGive(s_tx_lock);

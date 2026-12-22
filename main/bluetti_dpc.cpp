@@ -20,8 +20,6 @@
 #include "nvs.h"
 #include "mdns.h"
 #include "mbedtls/md.h"
-#include "mbedtls/base64.h"
-#include "bluetti_relay.h"
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
@@ -66,7 +64,6 @@ struct Reg {
   int64_t seenAt;  // last good answer (either way)
   int nu;
   dpc_unit_t u[DPC_UNITS];
-  bool usb;  // linked over the USB cable (instead of Bluetooth)
   // Bluetooth link
   uint16_t conn;
   bool linking;
@@ -165,11 +162,6 @@ int bluetti_dpc_units(int k, dpc_unit_t *out, int max) {
   return n;
 }
 unsigned bluetti_dpc_sig(void) { return s_sig; }
-int bluetti_dpc_usb_links(void) {
-  for (int k = 0; k < s_nreg; k++)
-    if (s_reg[k].usb && s_reg[k].nonce[0]) return 1;
-  return 0;
-}
 int bluetti_dpc_links(void) {
   int n = 0;
   for (int k = 0; k < s_nreg; k++)
@@ -266,7 +258,7 @@ bool bluetti_dpc_on_adv(const struct ble_gap_disc_desc *d) {
   int r = (s_reg && id[0]) ? regOf(id) : -1;
   if (r >= 0 && hasKey(s_reg[r]) && !pairBusy()) {
     Reg &g = s_reg[r];
-    if (!g.usb && g.conn == BLE_HS_CONN_HANDLE_NONE && !g.linking && now - g.lastTry > 10000000LL) {
+    if (g.conn == BLE_HS_CONN_HANDLE_NONE && !g.linking && now - g.lastTry > 10000000LL) {
       g.lastTry = now;
       if (bluetti_ble_ext_connect(&d->addr, link_gap, (void *)(intptr_t)r)) g.linking = true;
     }
@@ -501,16 +493,8 @@ static void hmac16(const char *keyHex, const char *msg, char out[17]) {
   mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), k, 16, (const uint8_t *)msg, strlen(msg), h);
   for (int i = 0; i < 8; i++) snprintf(out + i * 2, 3, "%02x", h[i]);
 }
-static volatile bool s_usbHello = false;  // say HELLO over USB again (after no answer)
 static void linkDrop(int k, const char *why) {
   Reg &g = s_reg[k];
-  if (g.usb) {  // the cable stays: start the link over on it
-    g.nonce[0] = 0;
-    g.waiting = false;
-    s_usbHello = true;
-    ESP_LOGW(TAG, "usb link %s: %s", g.id, why);
-    return;
-  }
   if (g.conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(g.conn, BLE_ERR_REM_USER_CONN_TERM);
   ESP_LOGW(TAG, "link %s: %s", g.id, why);
 }
@@ -518,14 +502,6 @@ static int l_written(uint16_t, const struct ble_gatt_error *, struct ble_gatt_at
 static bool linkWrite(int k, const char *s) {
   Reg &g = s_reg[k];
   int n = strlen(s);
-  if (g.usb) {  // "@DP <base64>\n" on the USB cable
-    static unsigned char line[620];
-    size_t m = 0;
-    memcpy(line, "@DP ", 4);
-    if (n > 440 || mbedtls_base64_encode(line + 4, sizeof(line) - 6, &m, (const unsigned char *)s, n) != 0) return false;
-    line[4 + m] = '\n';
-    return bluetti_relay_send_raw(line, 5 + m);
-  }
   if (n <= g.mtu - 3) return ble_gattc_write_flat(g.conn, g.hReq, s, n, l_written, nullptr) == 0;
   struct os_mbuf *om = ble_hs_mbuf_from_flat(s, n);
   return om && ble_gattc_write_long(g.conn, g.hReq, 0, om, l_written, nullptr) == 0;
@@ -1136,7 +1112,7 @@ bool bluetti_dpc_led(int k, int st, int mode) {
 }
 const char *bluetti_dpc_switch_msg(void) { return s_swMsg; }
 
-static bool linkReady(const Reg &g) { return (g.usb || g.conn != BLE_HS_CONN_HANDLE_NONE) && g.nonce[0] && hasKey(g); }
+static bool linkReady(const Reg &g) { return g.conn != BLE_HS_CONN_HANDLE_NONE && g.nonce[0] && hasKey(g); }
 static bool linkSend(int k, const char *path, int kind) {
   Reg &g = s_reg[k];
   char msg[400], mac[17], q[400];
@@ -1168,7 +1144,7 @@ static void linkRx(int k) {
     if (l > 0 && l < (int)sizeof(g.nonce)) {
       memcpy(g.nonce, g.rx + 2, l);
       g.nonce[l] = 0;
-      evlog("CoreS3 %d (%s): %s link up", g.num, g.id, g.usb ? "USB cable" : "Bluetooth");
+      evlog("CoreS3 %d (%s): Bluetooth link up", g.num, g.id);
     }
     taskENTER_CRITICAL(&s_mux);
     g.rxn = 0;
@@ -1202,7 +1178,7 @@ static void linkRx(int k) {
   if (len >= RX_MAX) len = RX_MAX - 1;
   memcpy(s_body, nl + 1, len);
   s_body[len] = 0;
-  if (g.kind == 0) takeUnits(k, s_body, g.usb ? DPC_NET_USB : DPC_NET_BLE);
+  if (g.kind == 0) takeUnits(k, s_body, DPC_NET_BLE);
   else if (g.kind == 2) takeCells(k, s_body);
   else if (g.kind == 3) takeDetail(k, s_body);
   else if (g.kind == 5) takeStats(s_body);
@@ -1217,83 +1193,6 @@ static void linkRx(int k) {
     g.polledAt = esp_timer_get_time() - 1500000;  // read the units again soon
     s_detAt = 0;
     bump();
-  }
-}
-
-// ---- the USB cable: the relay task hands over what it hears ----
-static char s_usbId[8] = "";
-static volatile bool s_usbIdNew = false, s_usbGone = false;
-static volatile int s_usbK = -1;
-void bluetti_dpc_usb_id(const char *id) {
-  if (s_usbK >= 0) return;  // linked already
-  taskENTER_CRITICAL(&s_mux);
-  snprintf(s_usbId, sizeof(s_usbId), "%s", id);
-  taskEXIT_CRITICAL(&s_mux);
-  s_usbIdNew = true;
-}
-void bluetti_dpc_usb_data(const uint8_t *d, size_t n) {
-  int k = s_usbK;
-  if (k < 0 || k >= s_nreg || !s_reg) return;
-  Reg &g = s_reg[k];
-  taskENTER_CRITICAL(&s_mux);
-  if (g.rxn + (int)n < RX_MAX - 1) {
-    memcpy(g.rx + g.rxn, d, n);
-    g.rxn += n;
-    g.rx[g.rxn] = 0;
-  }
-  taskEXIT_CRITICAL(&s_mux);
-}
-void bluetti_dpc_usb_gone(void) { if (s_usbK >= 0 || s_usbIdNew) s_usbGone = true; }
-static void usbTick() {
-  if (s_usbGone) {
-    s_usbGone = false;
-    s_usbIdNew = false;
-    int k = s_usbK;
-    s_usbK = -1;
-    if (k >= 0 && k < s_nreg) {
-      Reg &g = s_reg[k];
-      g.usb = false;
-      g.nonce[0] = 0;
-      g.waiting = false;
-      g.lastTry = 0;  // back to Bluetooth at its next advert
-      if (g.net == DPC_NET_USB) g.net = DPC_NET_LOOKING;
-      evlog("CoreS3 %d (%s): USB cable link ended", g.num, g.id);
-      bump();
-    }
-  }
-  if (s_usbIdNew && s_usbK < 0) {
-    s_usbIdNew = false;
-    char id[8];
-    taskENTER_CRITICAL(&s_mux);
-    snprintf(id, sizeof(id), "%s", s_usbId);
-    taskEXIT_CRITICAL(&s_mux);
-    int k = regOf(id);
-    if (k < 0 || !hasKey(s_reg[k])) return;  // not paired with this Tab5: pairing stays on Bluetooth
-    Reg &g = s_reg[k];
-    if (g.conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(g.conn, BLE_ERR_REM_USER_CONN_TERM);  // the cable instead
-    g.usb = true;
-    g.nonce[0] = 0;
-    g.seq = 0;
-    g.waiting = false;
-    g.toldUrl = false;
-    taskENTER_CRITICAL(&s_mux);
-    g.rxn = 0;
-    taskEXIT_CRITICAL(&s_mux);
-    s_usbK = k;
-    s_usbHello = true;
-  }
-  if (s_usbHello && s_usbK >= 0) {
-    static int64_t at = 0;
-    int64_t now = esp_timer_get_time();
-    if (now - at < 2000000LL) return;
-    at = now;
-    s_usbHello = false;
-    Reg &g = s_reg[s_usbK];
-    taskENTER_CRITICAL(&s_mux);
-    g.rxn = 0;
-    taskEXIT_CRITICAL(&s_mux);
-    g.seq = 0;
-    if (!linkWrite(s_usbK, "HELLO")) s_usbHello = true;
   }
 }
 
@@ -1313,11 +1212,10 @@ static void task(void *) {
       }
       continue;
     }
-    usbTick();
-    // ---- Bluetooth (and USB cable) links ----
+    // ---- Bluetooth links ----
     for (int k = 0; k < s_nreg; k++) {
       Reg &g = s_reg[k];
-      if (g.conn == BLE_HS_CONN_HANDLE_NONE && !g.usb) continue;
+      if (g.conn == BLE_HS_CONN_HANDLE_NONE) continue;
       linkRx(k);
       if (!linkReady(g)) continue;
       if (g.waiting) {
@@ -1342,7 +1240,7 @@ static void task(void *) {
             char *qm = strchr(what, '?');
             if (qm) *qm = 0;
           }
-          evlog("CoreS3 %d (%s): %s (%s)", g.num, g.id, what, g.usb ? "USB" : "Bluetooth");
+          evlog("CoreS3 %d (%s): %s (Bluetooth)", g.num, g.id, what);
         }
         s_swWant = false;
         linkSend(k, s_swPath, s_swKind);

@@ -424,7 +424,7 @@ static esp_err_t h_root(httpd_req_t *req) {
     dpc_net_t net = bluetti_dpc_net(c);
     const char *ip = bluetti_dpc_ip(c);
     h += "<h3>子機" + std::to_string(num) + "（bluetti" + std::to_string(num) + "）</h3>";
-    if (!dpc_net_linked(net) && net != DPC_NET_WIFI) {
+    if (net != DPC_NET_BLE && net != DPC_NET_WIFI) {
       h += std::string("<p class=s>") + (net == DPC_NET_REPAIR ? "登録し直してください（Tab5 の 機器 > 近くの号機）" : "届いていません") +
            "</p>";
     } else {

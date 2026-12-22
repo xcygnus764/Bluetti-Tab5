@@ -12,7 +12,6 @@
 // of the Tab5's unit slots (one Bluetooth link per CoreS3).
 #pragma once
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 
 struct ble_gap_disc_desc;
@@ -49,15 +48,7 @@ typedef struct {
   bool connected;
   int soc, ac, dc, acIn, acOut, dcIn, dcOut;
 } dpc_unit_t;
-typedef enum { DPC_NET_LOOKING = 0, DPC_NET_BLE, DPC_NET_WIFI, DPC_NET_UNSEEN, DPC_NET_REPAIR, DPC_NET_USB } dpc_net_t;
-// the signed link (Bluetooth, or the USB cable on the USB-A jack): settings may go over it
-static inline bool dpc_net_linked(dpc_net_t n) { return n == DPC_NET_BLE || n == DPC_NET_USB; }
-// ---- a standalone CoreS3 on the Tab5's USB-A jack (called by the USB relay task) ----
-void bluetti_dpc_usb_id(const char *id);                  // "@DPID <id> ..." seen
-void bluetti_dpc_usb_data(const uint8_t *d, size_t n);    // a decoded "@DP <base64>" line
-void bluetti_dpc_usb_gone(void);                          // the cable was pulled / the port closed
-int bluetti_dpc_usb_links(void);                          // 1 while a child is linked over USB
-
+typedef enum { DPC_NET_LOOKING = 0, DPC_NET_BLE, DPC_NET_WIFI, DPC_NET_UNSEEN, DPC_NET_REPAIR } dpc_net_t;
 void bluetti_dpc_begin(void);  // loads the list, starts the task
 void bluetti_dpc_tick(void);   // call from the UI loop (writes the list when the task asks)
 int bluetti_dpc_count(void);

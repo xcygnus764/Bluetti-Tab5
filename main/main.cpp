@@ -1368,7 +1368,7 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
     bluetti_ble_get_live(i, &L);
     (L.connected ? on : busy)[via - 1]++;
   }
-  on[0] += bluetti_dpc_links() + bluetti_dpc_usb_links();  // each linked CoreS3 child (Bluetooth or USB cable)
+  on[0] += bluetti_dpc_links();  // each linked CoreS3 child holds one of the Tab5's links too
   for (int s = 0; s < 2; s++) {
     bool show = s == 0 || bluetti_relay_up();
     if (lv_obj_has_flag(g_bleTag[s], LV_OBJ_FLAG_HIDDEN) == show) {
@@ -2135,7 +2135,7 @@ static void showCg1Type() {
 static bool remoteUnit(int code, dpc_unit_t *out) {  // the unit's last values, false if not reachable now
   int k = code / 100, st = code % 100;
   dpc_net_t n = bluetti_dpc_net(k);
-  if (!dpc_net_linked(n) && n != DPC_NET_WIFI) return false;
+  if (n != DPC_NET_BLE && n != DPC_NET_WIFI) return false;
   dpc_unit_t u[DPC_UNITS];
   int nu = bluetti_dpc_units(k, u, DPC_UNITS);
   for (int j = 0; j < nu; j++)
@@ -2150,7 +2150,7 @@ static int remoteList(int *codes, int max) {
   int n = 0;
   for (int k = 0; k < bluetti_dpc_count(); k++) {
     dpc_net_t net = bluetti_dpc_net(k);
-    if (!dpc_net_linked(net) && net != DPC_NET_WIFI) continue;
+    if (net != DPC_NET_BLE && net != DPC_NET_WIFI) continue;
     dpc_unit_t u[DPC_UNITS];
     int nu = bluetti_dpc_units(k, u, DPC_UNITS);
     for (int j = 0; j < nu && n < max; j++) codes[n++] = k * 100 + u[j].st;
@@ -2856,7 +2856,7 @@ static void showOverview() {
       char t[64];
       snprintf(t, sizeof(t), "Child %d-%d  %.16s", bluetti_dpc_num(code / 100), code % 100, ru.model);
       lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
-      lv_obj_t *vl = lbl(c, bluetti_dpc_net(code / 100) == DPC_NET_BLE ? "BT" : bluetti_dpc_net(code / 100) == DPC_NET_USB ? "USB" : "WIFI", C_SKY, &lv_font_montserrat_14, 0, 0);
+      lv_obj_t *vl = lbl(c, bluetti_dpc_net(code / 100) == DPC_NET_BLE ? "BT" : "WIFI", C_SKY, &lv_font_montserrat_14, 0, 0);
       lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -24, 28);
       if (!ru.connected) {
         lbl(c, "CONNECTING", C_AMBER, &lv_font_montserrat_28, 24, 80);
@@ -5982,20 +5982,19 @@ static void showDpc() {
   int y = 0;
   for (int k = 0; k < nc; k++) {
     dpc_net_t net = bluetti_dpc_net(k);
-    bool on = dpc_net_linked(net) || net == DPC_NET_WIFI;
+    bool on = net == DPC_NET_BLE || net == DPC_NET_WIFI;
     char h[96];
     if (bluetti_dpc_num(k) > 0) snprintf(h, sizeof(h), "CoreS3 %d  (bluetti%d)", bluetti_dpc_num(k), bluetti_dpc_num(k));
     else snprintf(h, sizeof(h), "CoreS3 %s", bluetti_dpc_id(k));
     lbl(box, h, C_LIGHT, &lv_font_montserrat_28, 0, y + 6);
     char ns[48];
     if (net == DPC_NET_BLE) snprintf(ns, sizeof(ns), "Bluetooth");
-    else if (net == DPC_NET_USB) snprintf(ns, sizeof(ns), "USB cable");
     else if (net == DPC_NET_WIFI) snprintf(ns, sizeof(ns), "Wi-Fi %s", bluetti_dpc_ip(k));
     else if (net == DPC_NET_REPAIR) snprintf(ns, sizeof(ns), "pair it again (DEVICE > NEARBY)");
     else if (net == DPC_NET_UNSEEN) snprintf(ns, sizeof(ns), "not in reach");
     else snprintf(ns, sizeof(ns), "looking...");
     lbl(box, ns, on ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 420, y + 12);
-    if (dpc_net_linked(net)) {  // its own settings, over the link
+    if (net == DPC_NET_BLE) {  // its own settings, over the link
       lv_obj_t *sb = panel(box, 640, y, 170, 48, 0x082630, C_CYAN);
       lv_obj_center(lbl(sb, "SETTINGS >", C_CYAN, &lv_font_montserrat_20, 0, 0));
       clk(sb, onChildSetOpen, LV_EVENT_CLICKED, (void *)(intptr_t)k);
@@ -6152,7 +6151,7 @@ static void showChildSet() {
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, onCsBack, nullptr);
   dpc_cfg_t c;
-  if (!dpc_net_linked(bluetti_dpc_net(k))) {
+  if (bluetti_dpc_net(k) != DPC_NET_BLE) {
     lbl(scr, "Needs the Bluetooth link to the child (CORES3 UNITS shows it).", C_AMBER, &lv_font_montserrat_28, 250, 160);
     return;
   }
@@ -6390,7 +6389,7 @@ static void showDevice() {
       for (int k = 0; k < bluetti_dpc_count(); k++)
         if (strcmp(bluetti_dpc_id(k), id) == 0) {
           dpc_net_t nt = bluetti_dpc_net(k);
-          working = dpc_net_linked(nt) || nt == DPC_NET_WIFI;
+          working = nt == DPC_NET_BLE || nt == DPC_NET_WIFI;
         }
       if (working) continue;
     }

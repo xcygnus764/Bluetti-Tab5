@@ -67,6 +67,7 @@ typedef struct {
   // the raw values are kept so the TYPE screen can show both readings side by side.
   int cgKind;          // 0 not a charger, 1 Charger 1, 2 Charger 2
   int cgCarDV;         // 15510 car battery voltage, 0.1 V
+  int cgDplus;         // Charger 2: R15514 bit 5 = D+ seen (engine running); -1 unknown
   int cgFlow;          // 15514 bit0 car -> charger, bit1 charger -> station
   int cgBatType;       // 15515 1 = 12 V lead-acid, 2 = 24 V lead-acid
   int cgState;         // 15526 bit0 working, bit1 no fault, bit2 PV online, bits3-6 mode

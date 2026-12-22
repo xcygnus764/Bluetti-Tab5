@@ -1530,7 +1530,8 @@ static int cgSig(const bluetti_live_t &L) {
   const int f[] = {L.cgSolarDV, L.cgSolarW, L.cgOutDV, L.cgOutW, L.cgBatDV, L.cgBatW, L.cgAltDV, L.cgAltW,
                    L.cgSetDV, L.cgSetW, cgState(L, 0), cgState(L, 1), L.cgRev, L.cgRevMode, L.cgTopUpW, L.soc,
                    (int)L.connected, L.cgKind, L.cgCarDV, L.cgFlow, L.cgState, L.cgFault, L.cgBatType,
-                   L.cgEnIn, L.cgEnOut, bluetti_ble_cg1_type_get(), L.cgPortW[4], L.cgPortW[5], L.cgPortDV[4], L.cgPortDV[5]};
+                   L.cgEnIn, L.cgEnOut, bluetti_ble_cg1_type_get(), L.cgPortW[4], L.cgPortW[5], L.cgPortDV[4], L.cgPortDV[5],
+                   L.cgDplus, L.cgAltCA};
   for (int v : f) h = h * 31 + v;
   return h;
 }
@@ -1581,9 +1582,17 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(big, sizeof(big), "%d W", L.cgSolarW);
   snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgSolarDV / 10.0f, L.cgSolarCA / 100.0f);
   cgBox(scr, mx, 134, 320, 150, C_AMBER, "SOLAR", big, sub);
-  snprintf(big, sizeof(big), "%d W", abs(L.cgAltW));  // the arrow shows the direction, as in the app
-  snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgAltDV / 10.0f, fabsf(L.cgAltCA / 100.0f));
+  // the car side: its voltage large (the D+ / alternator level the owners watch),
+  // watts below, and whether the charger sees D+ (engine running)
+  snprintf(big, sizeof(big), "%.1f V", L.cgAltDV / 10.0f);
+  snprintf(sub, sizeof(sub), "%d W  %.2f A", abs(L.cgAltW), fabsf(L.cgAltCA / 100.0f));  // the arrow shows the direction
   cgBox(scr, mx, 300, 320, 150, C_AMBER, "CAR BATTERY", big, sub);
+  if (L.cgDplus >= 0) {
+    lv_obj_t *dp = lbl(scr, L.cgDplus ? "D+ ON" : "D+ OFF", L.cgDplus ? C_GREEN : C_GRAYTX, CG_SMALL, 0, 0);
+    lv_obj_set_pos(dp, mx + 320 - 16 - 90, 300 + 16);
+    lv_obj_set_width(dp, 90);
+    lv_obj_set_style_text_align(dp, LV_TEXT_ALIGN_RIGHT, 0);
+  }
   // middle: the charger and its settings (set in the BLUETTI app)
   lv_obj_t *c = panel(scr, 618, 200, 250, 184, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(c, 3, 0);

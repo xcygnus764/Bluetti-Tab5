@@ -249,6 +249,7 @@ void bluetti_c6_check(void) { s_file = "latest.txt"; start(JOB_CHECK, C6FW_CHECK
 void bluetti_c6_install(void) { s_file = "latest.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 void bluetti_c6_install_std(void) { s_file = "std.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 void bluetti_c6_install_mid(void) { s_file = "mid.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
+void bluetti_c6_install_test8(void) { s_file = "test8.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 
 // ---- the C6's RAM ----
 extern "C" void ui_event(int unit, const char *what, const char *src);

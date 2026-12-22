@@ -4261,12 +4261,14 @@ static void onC6FwCheck(lv_event_t *) { bluetti_c6_check(); showC6Fw(); }
 static void onC6FwAsk(lv_event_t *) { g_c6Ask = 1; showC6Fw(); }
 static void onC6FwAskStd(lv_event_t *) { g_c6Ask = 2; showC6Fw(); }
 static void onC6FwAskMid(lv_event_t *) { g_c6Ask = 3; showC6Fw(); }
+static void onC6FwAskTest8(lv_event_t *) { g_c6Ask = 4; showC6Fw(); }
 static void onC6FwNo(lv_event_t *) { g_c6Ask = 0; showC6Fw(); }
 static void onC6FwYes(lv_event_t *) {
   int which = g_c6Ask;
   g_c6Ask = 0;
   if (which == 2) bluetti_c6_install_std();
   else if (which == 3) bluetti_c6_install_mid();
+  else if (which == 4) bluetti_c6_install_test8();
   else bluetti_c6_install();
   showC6Fw();
 }
@@ -4331,6 +4333,7 @@ static void showC6Fw() {
   if (g_c6Ask) {
     lbl(scr, g_c6Ask == 2   ? "Write the standard C6 firmware (3 units)? Units 4-8 on the Tab5 stop connecting."
              : g_c6Ask == 3 ? "Write the 5-unit C6 firmware (faster Wi-Fi)? Units 6-8 on the Tab5 stop connecting."
+             : g_c6Ask == 4 ? "Write the 8-unit TEST C6 firmware (2.13.81)? If it misbehaves, write 2.13.50 again."
                             : "Write the C6 firmware? Keep a USB downloader at hand the first time.",
         C_AMBER, &lv_font_montserrat_28, 250, 250);
     button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);
@@ -4345,6 +4348,12 @@ static void showC6Fw() {
     // it left the C6 too little RAM for Wi-Fi; GitHub's latest is the 5-unit one.)
     button(980, 260, "STANDARD (3)", C_SKY, wconn ? onC6FwAskStd : nullptr);
     (void)onC6FwAskMid;
+    if (strcmp(bluetti_ota_channel(), "beta") == 0) {  // beta only: the 8-unit test build
+      lv_obj_t *tb = panel(scr, 580, 610, 380, 64, 0x0C141B, wconn ? C_AMBER : C_GRAY);
+      lv_obj_set_style_border_width(tb, 2, 0);
+      lv_obj_center(lbl(tb, "8 UNITS (TEST)", wconn ? C_AMBER : C_DIM, &lv_font_montserrat_28, 0, 0));
+      if (wconn) clk(tb, onC6FwAskTest8, LV_EVENT_CLICKED, nullptr);
+    }
   }
   static const char *const help[] = {
       "The C6 chip carries Wi-Fi and Bluetooth. Standard: 3 units, latest (2.13.50): 5 units.",

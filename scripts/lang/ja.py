@@ -580,3 +580,5 @@ JA.update({"LEVEL: NORMAL LEVEL FROM": "明るさ：この値から通常の明�
 JA.update({"EXTRA DIM WHEN DARK": "暗いときにさらに暗く（画面に黒を重ねる）"})
 JA.update({"DEFAULTS  (30 / 60 / 1 / 70)": "初期値に戻す（30／60／1／70）"})
 JA.update({"DEFAULTS": "初期値に戻す"})
+JA.update({"8 UNITS (TEST)": "8台版（試験）",
+           "Write the 8-unit TEST C6 firmware (2.13.81)? If it misbehaves, write 2.13.50 again.": "8台版（試験、2.13.81）の C6 ファームを書き込みますか？ おかしいときは 2.13.50 を書き直してください。"})

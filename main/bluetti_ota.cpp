@@ -15,6 +15,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_wifi.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 extern "C" void ui_event(int unit, const char *text, const char *src);
 #include "nvs.h"
 
@@ -214,52 +215,96 @@ static void apply_task(void *) {
   http.buffer_size = 32768;
   http.buffer_size_tx = 2048;
 
-  esp_https_ota_config_t ota = {};
-  ota.http_config = &http;
-  ota.bulk_flash_erase = true;  // erase the slot once up front, not sector by sector while downloading
 
   // Wi-Fi power save (min modem) slows a long download down; full power while updating.
   esp_wifi_set_ps(WIFI_PS_NONE);
   bluetti_ble_quiet(true);  // the C6 radio is shared: give the air to Wi-Fi
 
-  // Network trouble (begin / download) is retried from the start; a single
-  // dropped packet used to end the update. A verify failure is not retried.
-  for (int attempt = 1; attempt <= OTA_TRIES; attempt++) {
+  // Download the whole image into PSRAM first, then write the flash. Writing the
+  // flash while downloading stalled Wi-Fi: during each erase / write the cache is
+  // off and the C6 link (SDIO) waits, so TCP kept backing off (the CoreS3 image,
+  // fetched into memory first, came in many times faster).
+  // Network trouble is retried from the start; a verify failure is not retried.
+  const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
+  const int cap = part ? (int)part->size : 0;
+  uint8_t *img = cap > 0 ? (uint8_t *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM) : nullptr;
+  if (!img) {  // not enough memory free: the old way, writing while downloading
+    ESP_LOGW(T, "no PSRAM for the whole image: writing while downloading");
+    esp_https_ota_config_t ota = {};
+    ota.http_config = &http;
+    ota.bulk_flash_erase = true;
+    for (int attempt = 1; attempt <= OTA_TRIES; attempt++) {
+      esp_err_t e = esp_https_ota(&ota);
+      if (e == ESP_OK) {
+        s_progress = 100;
+        s_state = OTA_DONE;
+        ui_event(-1, "update written (streamed)", "");
+        bluetti_ble_prepare_reboot();
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        esp_restart();
+      }
+      snprintf(s_error, sizeof(s_error), "update: %s", esp_err_to_name(e));
+      vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+  }
+  for (int attempt = 1; img && attempt <= OTA_TRIES; attempt++) {
     if (attempt > 1) {
       ESP_LOGW(T, "%s - retry %d/%d", s_error, attempt, OTA_TRIES);
       vTaskDelay(pdMS_TO_TICKS(3000));
       s_progress = 0;
       url_for(url, sizeof(url), s_apply_leaf);
     }
-    esp_https_ota_handle_t h = nullptr;
-    esp_err_t err = esp_https_ota_begin(&ota, &h);
-    if (err != ESP_OK || !h) {
-      snprintf(s_error, sizeof(s_error), "begin: %s", esp_err_to_name(err));
-      continue;
-    }
-    int total = esp_https_ota_get_image_size(h);  // -1 if unknown
+    // ---- download (0-80 %) ----
     int64_t t0 = esp_timer_get_time();
-    while (true) {
-      err = esp_https_ota_perform(h);
-      if (err != ESP_ERR_HTTPS_OTA_IN_PROGRESS) break;
-      int done = esp_https_ota_get_image_len_read(h);
-      if (total > 0) {
-        int pct = (int)((int64_t)done * 100 / total);
-        s_progress = pct < 0 ? 0 : pct > 99 ? 99 : pct;
+    esp_http_client_handle_t c = esp_http_client_init(&http);
+    int lenRead = -1, total = -1;
+    if (!c || esp_http_client_open(c, 0) != ESP_OK) {
+      snprintf(s_error, sizeof(s_error), "download: no connection");
+    } else {
+      total = (int)esp_http_client_fetch_headers(c);
+      int st = esp_http_client_get_status_code(c);
+      if (st != 200) {
+        snprintf(s_error, sizeof(s_error), "download: server %d", st);
+      } else if (total > cap) {
+        snprintf(s_error, sizeof(s_error), "download: size %d", total);
+      } else {
+        // no length given (chunked): read to the end, at most the slot's size
+        int want = total > 0 ? total : cap, got = 0;
+        while (got < want) {
+          int k = esp_http_client_read(c, (char *)img + got, want - got < 65536 ? want - got : 65536);
+          if (k <= 0) break;
+          got += k;
+          s_progress = (int)((int64_t)got * 80 / (total > 0 ? total : 5000000));
+          if (s_progress > 80) s_progress = 80;
+        }
+        if (total <= 0 && got > 0 && esp_http_client_is_complete_data_received(c)) total = got;
+        if (got == total) lenRead = got;
+        else snprintf(s_error, sizeof(s_error), "download: incomplete (%d of %d)", got, total);
       }
     }
-    if (err != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
-      esp_https_ota_abort(h);
-      snprintf(s_error, sizeof(s_error), "download: %s", err == ESP_OK ? "incomplete" : esp_err_to_name(err));
-      continue;
+    if (c) {
+      esp_http_client_close(c);
+      esp_http_client_cleanup(c);
     }
-    int lenRead = esp_https_ota_get_image_len_read(h);
+    if (lenRead < 0) continue;
     int64_t dlUs = esp_timer_get_time() - t0;
-    err = esp_https_ota_finish(h);  // verifies and sets the boot partition
+    // ---- write the other slot (80-99 %) and check it ----
+    esp_ota_handle_t oh = 0;
+    esp_err_t err = esp_ota_begin(part, lenRead, &oh);  // erases what the image needs
+    for (int o = 0; err == ESP_OK && o < lenRead; o += 65536) {
+      int n = lenRead - o < 65536 ? lenRead - o : 65536;
+      err = esp_ota_write(oh, img + o, n);
+      s_progress = 80 + (int)((int64_t)(o + n) * 19 / lenRead);
+    }
+    if (err == ESP_OK) err = esp_ota_end(oh);  // verifies the image
+    else if (oh) esp_ota_abort(oh);
+    if (err == ESP_OK) err = esp_ota_set_boot_partition(part);
     if (err != ESP_OK) {
       snprintf(s_error, sizeof(s_error), "verify: %s", esp_err_to_name(err));
       break;
     }
+    free(img);
+    img = nullptr;
     const esp_partition_t *next = esp_ota_get_boot_partition();
     if (next) target_save(next->label);  // lets the next boot notice a rollback
     s_progress = 100;
@@ -281,6 +326,7 @@ static void apply_task(void *) {
     vTaskDelay(pdMS_TO_TICKS(1500));  // let the UI show DONE and the terminates go out
     esp_restart();
   }
+  if (img) free(img);
   if (bluetti_camera_stopped()) {
     // The camera was stopped for the download: it (and maybe the SD card) only
     // comes back with a restart. Show the error for a while, then restart.

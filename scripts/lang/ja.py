@@ -505,3 +505,12 @@ JA.update({
 "standalone CoreS3s, over Bluetooth (or the same Wi-Fi)": "CoreS3 単体版（Bluetooth、または同じ Wi-Fi）",
 "refused - pair the CoreS3 again": "断られました - CoreS3 を登録し直してください",
 })
+
+JA.update({
+"Child %d-%d  %.16s": "子機%d-%d  %.16s",
+"Child %d-%d  %.14s": "子機%d-%d  %.14s",
+"not connected to the CoreS3": "CoreS3 と号機がつながっていません",
+"CoreS3 not in reach": "CoreS3 に届きません",
+"via CoreS3 %d (%s)": "子機 %d 経由（%s）",
+"TOTAL IN": "入力合計", "TOTAL OUT": "出力合計",
+})

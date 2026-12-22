@@ -982,14 +982,30 @@ static void showSiri();
 static void showZip();
 
 // event handlers
+// g_remote: -1 = a Tab5 unit (cur) is on screen, else CoreS3 k and its unit st as k * 100 + st.
+static int g_remote = -1;
+static int remoteList(int *codes, int max);
 static void onStationTap(lv_event_t *) {
   // On the dashboard the station button cycles to the next unit. From a
   // sub-screen it is "back to this unit", so return without advancing.
-  if (g_screen == 0)
-    for (int n = 1; n <= numUnits; n++) {
-      int i = (cur + n) % numUnits;
-      if (bluetti_ble_slot_valid(i)) { cur = i; break; }
+  if (g_screen == 0) {
+    // order: the Tab5's units, then the CoreS3s' units
+    int order[BLUETTI_MAX_UNITS + DPC_MAX * DPC_UNITS];
+    int n = 0;
+    for (int i = 0; i < numUnits; i++)
+      if (bluetti_ble_slot_valid(i)) order[n++] = i;
+    int rc[DPC_MAX * DPC_UNITS];
+    int nr = remoteList(rc, DPC_MAX * DPC_UNITS);
+    for (int j = 0; j < nr; j++) order[n++] = 1000 + rc[j];
+    int here = g_remote >= 0 ? 1000 + g_remote : cur, pos = -1;
+    for (int j = 0; j < n; j++)
+      if (order[j] == here) pos = j;
+    if (n > 0) {
+      int nx = order[(pos + 1) % n];
+      if (nx >= 1000) g_remote = nx - 1000;
+      else { g_remote = -1; cur = nx; }
     }
+  }
   showDashboard();
 }
 static void onStationLong(lv_event_t *) { showOverview(); }
@@ -1084,6 +1100,7 @@ static void onNav(lv_event_t *e) {
 static void onBack(lv_event_t *) { showDashboard(); }
 static void onPickUnit(lv_event_t *e) {
   cur = (int)(intptr_t)lv_event_get_user_data(e);
+  g_remote = -1;
   showDashboard();
 }
 
@@ -1431,9 +1448,14 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   lv_obj_t *stbtn = panel(side, 16, 18, 178, 112, 0x082630, C_CYAN);
   lv_obj_set_style_border_width(stbtn, 2, 0);
   char num[12];
-  snprintf(num, sizeof(num), "%d", cur + 1);
-  lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 18, 12);
-  lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_28, 58, 34);  // bigger, like the nav tabs
+  if (g_remote >= 0) {  // a CoreS3's unit: "C1-2"
+    snprintf(num, sizeof(num), "C%d-%d", bluetti_dpc_num(g_remote / 100), g_remote % 100);
+    lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 18, 12);
+  } else {
+    snprintf(num, sizeof(num), "%d", cur + 1);
+    lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 18, 12);
+    lbl(stbtn, "UNIT", C_CYAN, &lv_font_montserrat_28, 58, 34);  // bigger, like the nav tabs
+  }
   lbl(stbtn, ">", C_CYAN, &lv_font_montserrat_28, 138, 34);
   // count dots (tighter spacing when more than 4 units so 8 fit the tile)
   int dstep = numUnits > 4 ? 20 : 22;
@@ -2075,12 +2097,122 @@ static void showCg1Type() {
   g_screenTick = cg1TypeTick;
 }
 
+
+// ---- units on registered standalone CoreS3s, shown after the Tab5's own ----
+static unsigned g_remoteSig = 0;
+static bool remoteUnit(int code, dpc_unit_t *out) {  // the unit's last values, false if not reachable now
+  int k = code / 100, st = code % 100;
+  dpc_net_t n = bluetti_dpc_net(k);
+  if (n != DPC_NET_BLE && n != DPC_NET_WIFI) return false;
+  dpc_unit_t u[DPC_UNITS];
+  int nu = bluetti_dpc_units(k, u, DPC_UNITS);
+  for (int j = 0; j < nu; j++)
+    if (u[j].st == st) {
+      *out = u[j];
+      return true;
+    }
+  return false;
+}
+// all reachable CoreS3 units, in order (k * 100 + st)
+static int remoteList(int *codes, int max) {
+  int n = 0;
+  for (int k = 0; k < bluetti_dpc_count(); k++) {
+    dpc_net_t net = bluetti_dpc_net(k);
+    if (net != DPC_NET_BLE && net != DPC_NET_WIFI) continue;
+    dpc_unit_t u[DPC_UNITS];
+    int nu = bluetti_dpc_units(k, u, DPC_UNITS);
+    for (int j = 0; j < nu && n < max; j++) codes[n++] = k * 100 + u[j].st;
+  }
+  return n;
+}
+static void remoteSwitch(int code, bool ac) {
+  dpc_unit_t u;
+  if (!remoteUnit(code, &u) || !u.connected) {
+    bluetti_sound_error();
+    return;
+  }
+  bool nv = ac ? !(u.ac > 0) : !(u.dc > 0);
+  if (!bluetti_dpc_switch(code / 100, code % 100, ac, nv)) {
+    bluetti_sound_error();
+    return;
+  }
+  if (ac) bluetti_sound_ac();
+  else bluetti_sound_dc();
+  char t[48];
+  snprintf(t, sizeof(t), "CoreS3 %d unit %d %s %s", bluetti_dpc_num(code / 100), code % 100, ac ? "AC" : "DC", nv ? "ON" : "OFF");
+  ui_event(-1, t, "screen");
+}
+static void onRemoteAc(lv_event_t *e) { remoteSwitch((int)(intptr_t)lv_event_get_user_data(e), true); }
+static void onRemoteDc(lv_event_t *e) { remoteSwitch((int)(intptr_t)lv_event_get_user_data(e), false); }
+static void showDashboard();
+static void onPickRemote(lv_event_t *e) {
+  g_remote = (int)(intptr_t)lv_event_get_user_data(e);
+  showDashboard();
+}
+static const char *remoteVia(int k) { return bluetti_dpc_net(k) == DPC_NET_BLE ? "Bluetooth" : "Wi-Fi"; }
+static void remoteBtn(lv_obj_t *scr, int x, int y, int w, int h, const char *txt, bool on, lv_event_cb_t cb, int code) {
+  bool lt = g_hiCon == 2;
+  lv_obj_t *b = panel(scr, x, y, w, h, lt ? (on ? RAW(0x26A86B) : RAW(0x5E8FE8)) : (on ? 0x0E2A1C : C_TILE),
+                      lt ? (on ? RAW(0x16804F) : RAW(0x3F6FCB)) : (on ? C_GREEN : C_TILE_BD));
+  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_center(lbl(b, txt, lt ? RAW(0xFFFFFF) : (on ? C_GREEN : C_GRAYTX), &lv_font_montserrat_48, 0, 0));
+  clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)code);
+}
+// the single-unit screen for a CoreS3's unit
+static void showRemoteDash(lv_obj_t *scr) {
+  g_remoteSig = bluetti_dpc_sig();
+  const int mx = 228;
+  int k = g_remote / 100, st = g_remote % 100;
+  dpc_unit_t u;
+  bool ok = remoteUnit(g_remote, &u);
+  char t[64];
+  snprintf(t, sizeof(t), "Child %d-%d  %.14s", bluetti_dpc_num(k), st, ok ? u.model : "");
+  lv_obj_t *hl = lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
+  lv_obj_update_layout(hl);
+  int hx = mx + lv_obj_get_width(hl) + 28;
+  if (!ok || !u.connected) {
+    lbl(scr, ok ? "not connected to the CoreS3" : "CoreS3 not in reach", C_AMBER, &lv_font_montserrat_28, mx, 180);
+    return;
+  }
+  uint32_t socCol = u.soc <= 15 ? C_AMBER : (u.soc <= 40 ? C_SKY : C_GREEN);
+  snprintf(t, sizeof(t), "%d%%", u.soc);
+  lbl(scr, t, socCol, &lv_font_montserrat_48, hx, 71);
+  int in = u.acIn + u.dcIn, out = u.acOut + u.dcOut;
+  const char *state = in > 0 ? "CHG" : out > 0 ? "DISCHG" : "IDLE";
+  lv_obj_t *sl = lbl(scr, state, in > 0 ? C_GREEN : out > 0 ? C_SKY : C_DIM, &lv_font_montserrat_48, 0, 0);
+  lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -30, 71);
+  snprintf(t, sizeof(t), "via CoreS3 %d (%s)", bluetti_dpc_num(k), remoteVia(k));
+  lbl(scr, t, C_DIM, &lv_font_montserrat_20, mx, 128);
+  const int gx = 22, tw = 335, th = 104;
+  char v[24];
+  snprintf(v, sizeof(v), "%d W", u.acIn);
+  tile(scr, mx, 162, tw, th, "AC IN", v, C_GREEN);
+  snprintf(v, sizeof(v), "%d W", u.dcIn);
+  tile(scr, mx + tw + gx, 162, tw, th, "DC IN", v, C_GREEN);
+  snprintf(v, sizeof(v), "%d W", in);
+  tile(scr, mx + 2 * (tw + gx), 162, tw, th, "TOTAL IN", v, C_GREEN);
+  snprintf(v, sizeof(v), "%d W", u.acOut);
+  tile(scr, mx, 162 + th + gx, tw, th, "AC OUT", v, C_SKY);
+  snprintf(v, sizeof(v), "%d W", u.dcOut);
+  tile(scr, mx + tw + gx, 162 + th + gx, tw, th, "DC OUT", v, C_SKY);
+  snprintf(v, sizeof(v), "%d W", out);
+  tile(scr, mx + 2 * (tw + gx), 162 + th + gx, tw, th, "TOTAL OUT", v, C_SKY);
+  int by = 162 + 2 * (th + gx) + 10;
+  if (u.ac >= 0) remoteBtn(scr, mx, by, 520, 150, u.ac > 0 ? "AC ON" : "AC OFF", u.ac > 0, onRemoteAc, g_remote);
+  if (u.dc >= 0) remoteBtn(scr, mx + 532, by, 520, 150, u.dc > 0 ? "DC ON" : "DC OFF", u.dc > 0, onRemoteDc, g_remote);
+  const char *m = bluetti_dpc_switch_msg();
+  if (m[0]) lbl(scr, m, C_DIM, &lv_font_montserrat_20, mx, by + 162);
+}
 static void showDashboard() {
   g_pendingShow = showDashboard;
   g_screen = 0;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, false);
+  if (g_remote >= 0) {
+    showRemoteDash(scr);
+    return;
+  }
   {
     bluetti_live_t Lg;
     bluetti_ble_get_live(cur, &Lg);
@@ -2274,7 +2406,8 @@ static void ovBtn(lv_obj_t *card, int x, int y, int w, int h, const char *txt, b
   clkq(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)unit);  // overview AC/DC play their own sound
 }
 // Overview: 2 pages of 4 units, side by side in one box that scrolls sideways.
-static const int OV_W = 1050, OV_PAGES = (BLUETTI_MAX_UNITS + 3) / 4;
+static const int OV_W = 1050;
+static int OV_PAGES = (BLUETTI_MAX_UNITS + 3) / 4;  // grows with the CoreS3s' units
 static int g_ovPage = 0, g_ovBuilt = -1;  // page on screen / page whose cards exist
 static lv_obj_t *g_ovBox = nullptr, *g_ovPageLbl = nullptr;
 static void ovPageText() {
@@ -2544,6 +2677,8 @@ static uint32_t overviewSig() {
   add(bluetti_wifi_state() == BW_CONNECTED);
   add(cur);
   add(roomForUnit());
+  add((int)bluetti_dpc_sig());
+  add(g_remote);
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     const Unit &u = units[i];
     add(bluetti_ble_slot_valid(i) * 8 + liveUnit(i) * 4 + bluetti_ble_slot_via(i));
@@ -2594,7 +2729,23 @@ static void showOverview() {
   lv_obj_set_scroll_snap_x(box, LV_SCROLL_SNAP_START);  // always stops on a whole page
   lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLL_ONE);
   lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_t *pageObj[OV_PAGES];
+  // cards: the Tab5's units, then the CoreS3s' units (1000 + code), then the empty slots
+  int cards[BLUETTI_MAX_UNITS + DPC_MAX * DPC_UNITS];
+  int ncard = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+    if (bluetti_ble_slot_valid(i)) cards[ncard++] = i;
+  {
+    int rc[DPC_MAX * DPC_UNITS];
+    int nr = remoteList(rc, DPC_MAX * DPC_UNITS);
+    for (int j = 0; j < nr; j++) cards[ncard++] = 1000 + rc[j];
+  }
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+    if (!bluetti_ble_slot_valid(i)) cards[ncard++] = i;
+  OV_PAGES = (ncard + 3) / 4;
+  if (OV_PAGES > 16) OV_PAGES = 16;
+  if (g_ovPage >= OV_PAGES) g_ovPage = OV_PAGES - 1;
+  ovPageText();
+  lv_obj_t *pageObj[16];
   for (int g = 0; g < OV_PAGES; g++) {
     pageObj[g] = panel(box, g * OV_W, 0, OV_W, 590, C_BG, C_BG);
     lv_obj_set_style_border_width(pageObj[g], 0, 0);
@@ -2604,17 +2755,50 @@ static void showOverview() {
   const int ow = 497, oh = 274, og = 20;
   const bool room = roomForUnit();
   g_ovBuilt = g_ovPage;
-  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+  for (int ci = 0; ci < ncard && ci < OV_PAGES * 4; ci++) {
     // Only the cards of the page on screen are built (13 units = 4 pages would
     // fill LVGL's memory); the loop rebuilds when the page changes.
-    if (i / 4 != g_ovPage) continue;
-    lv_obj_t *pg = pageObj[i / 4];
-    int k = i % 4;
+    if (ci / 4 != g_ovPage) continue;
+    lv_obj_t *pg = pageObj[ci / 4];
+    int k = ci % 4;
     int cx = 20 + (k % 2) * (ow + og);
     int cy = 6 + (k / 2) * (oh + og);
+    int i = cards[ci];
+    if (i >= 1000) {  // a unit on a standalone CoreS3
+      int code = i - 1000;
+      dpc_unit_t ru;
+      if (!remoteUnit(code, &ru)) continue;
+      bool sel = g_remote == code;
+      lv_obj_t *c = panel(pg, cx, cy, ow, oh, C_TILE, sel ? C_CYAN : C_SKY);
+      lv_obj_set_style_border_width(c, sel ? 3 : 1, 0);
+      clk(c, onPickRemote, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)code);
+      char t[64];
+      snprintf(t, sizeof(t), "Child %d-%d  %.16s", bluetti_dpc_num(code / 100), code % 100, ru.model);
+      lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
+      lv_obj_t *vl = lbl(c, bluetti_dpc_net(code / 100) == DPC_NET_BLE ? "BT" : "WIFI", C_SKY, &lv_font_montserrat_14, 0, 0);
+      lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -24, 28);
+      if (!ru.connected) {
+        lbl(c, "CONNECTING", C_AMBER, &lv_font_montserrat_28, 24, 80);
+        continue;
+      }
+      char soc[16];
+      snprintf(soc, sizeof(soc), "%d%%", ru.soc);
+      int in = ru.acIn + ru.dcIn, out = ru.acOut + ru.dcOut;
+      lbl(c, soc, in > 0 ? C_GREEN : (ru.soc <= 15 ? C_AMBER : C_LIGHT), &lv_font_montserrat_48, 24, 66);
+      lv_obj_t *sl = lbl(c, in > 0 ? "CHG" : out > 0 ? "DISCHG" : "STANDBY", in > 0 ? C_GREEN : out > 0 ? C_AMBER : C_DIM,
+                         &lv_font_montserrat_28, 0, 0);
+      lv_obj_align(sl, LV_ALIGN_TOP_RIGHT, -24, 72);
+      char pw[24] = "", w[16];
+      if (in > 0) { wattStr(in, w, sizeof(w)); snprintf(pw, sizeof(pw), "IN %s", w); }
+      else if (out > 0) { wattStr(out, w, sizeof(w)); snprintf(pw, sizeof(pw), "OUT %s", w); }
+      if (pw[0]) { lv_obj_t *pl = lbl(c, pw, C_DIM, &lv_font_montserrat_28, 0, 0); lv_obj_align(pl, LV_ALIGN_TOP_RIGHT, -24, 114); }
+      if (ru.ac >= 0) ovBtn(c, 24, oh - 98, 215, 78, ru.ac > 0 ? "AC ON" : "AC OFF", ru.ac > 0, onRemoteAc, code);
+      if (ru.dc >= 0) ovBtn(c, 258, oh - 98, 215, 78, ru.dc > 0 ? "DC ON" : "DC OFF", ru.dc > 0, onRemoteDc, code);
+      continue;
+    }
     if (!bluetti_ble_slot_valid(i)) {  // empty slot
       lv_obj_t *c = panel(pg, cx, cy, ow, oh, 0x070C11, C_PANEL_BD);
-      char n[16];
+      char n[24];
       snprintf(n, sizeof(n), "Unit %d", i + 1);
       lbl(c, n, C_DIM, &lv_font_montserrat_28, 24, 20);
       lv_obj_t *p = lbl(c, room ? "+ ADD UNIT" : "(empty)", C_DIM, &lv_font_montserrat_28, 0, 0);
@@ -7717,6 +7901,14 @@ static void uiMain(void *) {
     }
     // ALL UNITS: another page was scrolled to: build its cards once it has settled
     if (g_screen == 1 && g_ovBuilt != g_ovPage && !uiBusy()) showOverview();
+    // a CoreS3's unit on the single-unit screen: redraw when its values change
+    if (g_screen == 0 && g_remote >= 0 && bluetti_dpc_sig() != g_remoteSig && !uiBusy()) showDashboard();
+    // ALL UNITS with CoreS3 cards: their values come from the CoreS3s, not from the live BLE data
+    static uint32_t s_ovDpcAt = 0;
+    if (g_screen == 1 && bluetti_dpc_count() > 0 && !uiBusy() && lv_tick_elaps(s_ovDpcAt) >= 1000) {
+      s_ovDpcAt = lv_tick_get();
+      if (overviewSig() != g_ovSig) showOverview();
+    }
     // auto-refresh the DEVICE / slot screen when link status or nearby changes
     if (g_liveSub) {
       unsigned sig = bluetti_ble_nearby_count() * 8 + (bluetti_relay_up() ? 1 : 0) + (bluetti_relay_mismatch() ? 2 : 0);

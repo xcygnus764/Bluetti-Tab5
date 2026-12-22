@@ -28,3 +28,8 @@ bool bluetti_c6_busy(void);
 int bluetti_c6_progress(void);        // 0-100 in DOWNLOAD and WRITE
 const char *bluetti_c6_latest(void);  // "" = not known
 const char *bluetti_c6_error(void);
+// The C6's own RAM (its Wi-Fi and Bluetooth live there; it has no PSRAM), read
+// every 30 s over the link (esp-hosted memory monitor). False if the C6 program
+// cannot tell (built without it) or nothing was read yet.
+void bluetti_c6_mem_start(void);
+bool bluetti_c6_mem(int *freeKB, int *largestKB, int *minFreeKB);

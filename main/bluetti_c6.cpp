@@ -249,3 +249,40 @@ void bluetti_c6_check(void) { s_file = "latest.txt"; start(JOB_CHECK, C6FW_CHECK
 void bluetti_c6_install(void) { s_file = "latest.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 void bluetti_c6_install_std(void) { s_file = "std.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 void bluetti_c6_install_mid(void) { s_file = "mid.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
+
+// ---- the C6's RAM ----
+#include "esp_hosted_misc.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/idf_additions.h"
+static volatile int s_c6Free = -1, s_c6Large = -1, s_c6Min = -1;
+static void c6mem_task(void *) {
+  vTaskDelay(pdMS_TO_TICKS(20000));  // after the start-up
+  int fails = 0;
+  for (;;) {
+    esp_hosted_config_mem_monitor_t cfg = {};
+    cfg.config = ESP_HOSTED_MEMMONITOR_NO_CHANGE;  // only read the current values
+    esp_hosted_curr_mem_info_t cur = {};
+    if (esp_hosted_set_mem_monitor(&cfg, &cur) == ESP_OK && cur.curr_internal.cap_8bit.free_size) {
+      int f = (int)(cur.curr_internal.cap_8bit.free_size / 1024);
+      s_c6Free = f;
+      s_c6Large = (int)(cur.curr_internal.cap_8bit.largest_free_block / 1024);
+      if (s_c6Min < 0 || f < s_c6Min) s_c6Min = f;
+      fails = 0;
+    } else if (++fails >= 3) {
+      break;  // this C6 program cannot tell: stop asking
+    }
+    vTaskDelay(pdMS_TO_TICKS(30000));
+  }
+  vTaskDelete(nullptr);
+}
+void bluetti_c6_mem_start(void) {
+  xTaskCreateWithCaps(c6mem_task, "c6mem", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+bool bluetti_c6_mem(int *freeKB, int *largestKB, int *minFreeKB) {
+  if (s_c6Free < 0) return false;
+  if (freeKB) *freeKB = s_c6Free;
+  if (largestKB) *largestKB = s_c6Large;
+  if (minFreeKB) *minFreeKB = s_c6Min;
+  return true;
+}

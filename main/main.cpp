@@ -4188,9 +4188,11 @@ static void showUpdate() {
     lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 250, 550);
     cpuText(pf, sizeof(pf));
     g_cpuLbl = lbl(scr, pf, C_DIM, &lv_font_montserrat_14, 900, 570);
-    char hp[96], hl[120];  // internal RAM in pieces: what an update can get
+    char hp[96], hl[180];  // internal RAM in pieces: what an update can get
     bluetti_heap_text(hp, sizeof(hp));
-    snprintf(hl, sizeof(hl), "RAM  %s", hp);
+    int cf, cl, cm;
+    if (bluetti_c6_mem(&cf, &cl, &cm)) snprintf(hl, sizeof(hl), "RAM  %s   C6: free %dK (lowest %dK), largest %dK", hp, cf, cm, cl);
+    else snprintf(hl, sizeof(hl), "RAM  %s   C6: -", hp);
     lbl(scr, hl, C_DIM, &lv_font_montserrat_14, 250, 570);
   }
 
@@ -8329,6 +8331,7 @@ static void uiMain(void *) {
   // keeps running even if the radio path isn't ready.
   if (updBoot) bluetti_ble_quiet(true);  // the radio path comes up as usual, but no scan and no stations
   bluetti_ble_start();
+  if (!updBoot) bluetti_c6_mem_start();  // the radio chip's own RAM, for the FIRMWARE screen
   if (!updBoot) bluetti_dpc_begin();
 
   // Wi-Fi on the C6 over the same esp-hosted link. Brought up after BLE so the

@@ -141,6 +141,11 @@ struct Link {
   int64_t cells_us;     // last per-cell read (R6300 / R105) — throttled when not on the CELL screen
   int64_t cfg_us;       // last CONFIG-block read (R2014 / R2067) — rarely changes
   int64_t pmodel_us;    // last V1 pack-model read (R206)
+  // Fewer requests per poll: R100-147 in one read, R2007-2023 in one read. A model
+  // that refuses a merged read (0 not known yet, 1 works, -1 refused) keeps the
+  // separate reads. light_n counts the short polls of a unit that is not shown.
+  int8_t merge_a, merge_c;
+  uint8_t mfail_a, mfail_c, light_n;
 };
 
 EXT_RAM_BSS_ATTR static Link L[BLUETTI_MAX_UNITS];  // PSRAM: keeps internal RAM for Wi-Fi / TLS / OTA
@@ -1287,6 +1292,7 @@ static bool write_reg(Link &lk, uint16_t addr, uint16_t value) {
 }
 // ---- queued commands (AC, DC, light, settings) ----
 static volatile bool s_recheck[BLUETTI_MAX_UNITS];  // a command was sent: read this unit next
+static volatile bool s_force_full[BLUETTI_MAX_UNITS];  // that read takes the switches too (not the short poll)
 // Chargers, register 15600: 2-bit switches, 1 = ON, 2 = OFF. bits 1-0 output
 // (system) on/off, bits 3-2 silent charging; the other bits are left as they
 // are. The four words bluetti-bt-lib saw on a Charger 2 (0x5529, 0xAA2A,
@@ -2089,7 +2095,26 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     if (s_req21000[fi] > 0) { write_reg(lk, 21000, 1); s_req21000[fi]--; } }
 
   Bytes a, b, e, d;
-  bool okA = read_regs(lk, 100, 20, a);
+  // R100-119 and R140-147 in one request (R120-139 come along, unused).
+  bool okA = false, okB = false;
+  if (lk.merge_a >= 0) {
+    Bytes ab;
+    if (read_regs(lk, 100, 48, ab) && ab.size() >= 96) {
+      a.assign(ab.begin(), ab.begin() + 40);
+      b.assign(ab.begin() + 80, ab.begin() + 96);
+      okA = okB = true;
+      lk.merge_a = 1;
+      lk.mfail_a = 0;
+    }
+  }
+  const bool mergedA = okA;
+  if (!okA) {
+    okA = read_regs(lk, 100, 20, a);
+    if (okA && lk.merge_a >= 0 && ++lk.mfail_a >= 2) {  // the short read works, the long one does not
+      lk.merge_a = -1;
+      conn_log("R100-147 in one read refused — separate reads for this unit");
+    }
+  }
   // R102 is the SOC here, so > 100 means this is not the AORA layout (AC240 read
   // "396%"). If the old layout answers with a model name and a sane SOC, switch
   // to it for the rest of the connection.
@@ -2106,8 +2131,7 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
     }
     return;  // never show an impossible SOC
   }
-  bool okB = okA && read_regs(lk, 140, 8, b);
-  bool okC = okA && read_regs(lk, REG_LED, 6, e);
+  if (okA && !mergedA) okB = read_regs(lk, 140, 8, b);
   // V2 (AORA/Elite, encrypted) charge settings: R2020 mode, R2021 power lifting,
   // R2022 discharge floor %, R2023 charge limit %. Not read on AC60 (plaintext)
   // or V1 units, so the CONFIG screen stays hidden for those.
@@ -2118,9 +2142,33 @@ static void poll_one(Link &lk, TickType_t &pack_at) {
   // while the CELL screen is open.
   int64_t pnow = esp_timer_get_time();
   int fidx = (int)(&lk - L);
+  // A unit that is not on the screen gets the short poll (the values above: SOC,
+  // W, pack V / A - all the CSV and the Wh sums need); its switches (LED / AC /
+  // DC) and CONFIG come with every third poll, or at once after a command.
+  bool full = s_focus == fidx || s_force_full[fidx] || !lk.live.model[0] || (lk.light_n++ % 3) == 0;
+  s_force_full[fidx] = false;
   bool cfgDue   = pnow - lk.cfg_us   > 10000000;  // CONFIG block at most every 10 s
   bool cellsDue = (s_focus == fidx && s_focus_cells);  // per-cell data is used only on the CELL screen
-  bool okCf = okA && !lk.layout_v1 && lk.encrypted && cfgDue && read_regs(lk, 2014, 10, cf);  // R2014-2023
+  bool wantCf = okA && full && !lk.layout_v1 && lk.encrypted && cfgDue;
+  bool okC = false, okCf = false;
+  if (okA && full && wantCf && lk.merge_c >= 0) {  // R2007-2012 and R2014-2023 in one request
+    Bytes ec;
+    if (read_regs(lk, REG_LED, 17, ec) && ec.size() >= 34) {
+      e.assign(ec.begin(), ec.begin() + 12);
+      cf.assign(ec.begin() + 14, ec.begin() + 34);
+      okC = okCf = true;
+      lk.merge_c = 1;
+      lk.mfail_c = 0;
+    }
+  }
+  if (okA && full && !okC) {
+    okC = read_regs(lk, REG_LED, 6, e);
+    if (okC && wantCf && lk.merge_c >= 0 && ++lk.mfail_c >= 2) {
+      lk.merge_c = -1;
+      conn_log("R2007-2023 in one read refused — separate reads for this unit");
+    }
+    if (wantCf) okCf = read_regs(lk, 2014, 10, cf);  // R2014-2023
+  }
   if (okCf) lk.cfg_us = pnow;
   // AC60 / AC60P (plaintext, AORA-style layout): R6115 temp, R6116 / R6117
   // lowest / highest cell (mV), R6120 / R6121 further temperatures.
@@ -2542,6 +2590,27 @@ static bool try_plain_v1(Link &lk) {
 // One of these runs per radio (arg 0 = the Tab5's own C6, 1 = the CoreS3 sub unit),
 // so slow units on one radio (old AC200-type models) do not hold up the other.
 static portMUX_TYPE s_dump_mux = portMUX_INITIALIZER_UNLOCKED;
+// How often a unit that is not shown gets read (the round time), averaged, to
+// EVENTS: one line a minute after the number of connected units changed.
+extern "C" void ui_event(int unit, const char *what, const char *src);
+static void cycle_note(int sd, int64_t us) {
+  static int64_t avg[2] = {0, 0}, changedAt = 0;
+  static int lastN = -1;
+  static bool told = true;
+  if (us > 60000000LL) return;
+  avg[sd] = avg[sd] ? (avg[sd] * 7 + us) / 8 : us;
+  int n = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
+    if (L[i].in_use && L[i].handshake_done && L[i].conn != BLE_HS_CONN_HANDLE_NONE && !L[i].relay) n++;
+  int64_t now = esp_timer_get_time();
+  if (n != lastN) { lastN = n; changedAt = now; told = false; }
+  if (!told && sd == 0 && now - changedAt > 60000000LL && n >= 2) {
+    told = true;
+    char m[96];
+    snprintf(m, sizeof(m), "poll: %d units on the Tab5, each read every %d.%d s", n, (int)(avg[0] / 1000000), (int)(avg[0] / 100000 % 10));
+    ui_event(-1, m, "");
+  }
+}
 // Every ~2 s: should the scan listen hard (something to find) or lightly?
 static void scan_tune(void) {
   static int64_t at = 0, missSince[BLUETTI_MAX_UNITS] = {0}, childMiss = 0;
@@ -2624,9 +2693,11 @@ static void poll_task(void *arg) {
       if (age >= best) { best = age; full_i = i; }
     }
     if (full_i >= 0) {  // one full poll this tick
+      if (s_recheck[full_i]) s_force_full[full_i] = true;
       s_recheck[full_i] = false;
       poll_one(L[full_i], pack_at[full_i]);
       int64_t t = esp_timer_get_time();
+      if (last_full[full_i] && full_i != s_focus) cycle_note(sd, t - last_full[full_i]);
       last_full[full_i] = t;
       last_any[full_i] = t;
     }
@@ -2640,8 +2711,9 @@ static void poll_task(void *arg) {
         last_any[i] = esp_timer_get_time();
       }
     }
-    if (s_wake[sd]) xSemaphoreTake(s_wake[sd], pdMS_TO_TICKS(any ? 300 : 500));
-    else vTaskDelay(pdMS_TO_TICKS(any ? 300 : 500));
+    // 100 ms between units (was 300): with 8 units the round took 5-6 s
+    if (s_wake[sd]) xSemaphoreTake(s_wake[sd], pdMS_TO_TICKS(any ? 100 : 500));
+    else vTaskDelay(pdMS_TO_TICKS(any ? 100 : 500));
   }
 }
 

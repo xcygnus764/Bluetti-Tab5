@@ -195,7 +195,7 @@ static int64_t s_pwantAt = 0;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_hData = 0, s_hState = 0, s_svcStart = 0, s_svcEnd = 0;
 static int64_t s_askAt = 0;
-static char s_payload[96];
+static char s_payload[320];
 static esp_timer_handle_t s_poll = nullptr;
 
 static int pair_gap(struct ble_gap_event *event, void *arg);
@@ -437,7 +437,10 @@ bool bluetti_dpc_pair(int i) {
   for (int j = 0; j < 16; j++) snprintf(s_pkey + j * 2, 3, "%02x", kb[j]);
   if (k >= 0 && s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE)  // pairing again: drop the old link first
     ble_gap_terminate(s_reg[k].conn, BLE_ERR_REM_USER_CONN_TERM);
-  snprintf(s_payload, sizeof(s_payload), "DP2\nTab5\n%d\n%s\n", s_pnum, s_pkey);
+  // + this Tab5's Wi-Fi, copied once so the two share a network (the PC app collects
+  // from both); the CoreS3 keeps its own Wi-Fi settings after that
+  snprintf(s_payload, sizeof(s_payload), "DP2\nTab5\n%d\n%s\n%s\n%s\n%s\n%s\n%d\n", s_pnum, s_pkey, bluetti_wifi_saved(0),
+           bluetti_wifi_saved_pass(0), bluetti_wifi_saved(1), bluetti_wifi_saved_pass(1), bluetti_wifi_mode());
   memcpy(s_pmac, s_near[i].mac, 6);
   s_pair = DPC_PAIR_CONNECTING;
   s_pwantAt = esp_timer_get_time();

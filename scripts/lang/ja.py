@@ -516,3 +516,5 @@ JA.update({
 })
 
 JA.update({"Update the CoreS3 to 2026-12-22g or later for all values": "すべての値を出すには CoreS3 を 2026-12-22g 以降に更新してください"})
+
+JA.update({"The Tab5 links to it over Bluetooth and copies its Wi-Fi to it once. The CoreS3 works on its own too.": "Tab5 とは Bluetooth でつながり、Tab5 の Wi-Fi 設定を一度だけ写します。CoreS3 は単体でも動きます。"})

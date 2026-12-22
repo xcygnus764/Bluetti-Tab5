@@ -5857,7 +5857,7 @@ static void showDpcPair() {
   }
   lbl(scr, msg, col, &lv_font_montserrat_28, 250, 200);
   (void)t;
-  lbl(scr, "The Tab5 links to it over Bluetooth. The CoreS3 keeps its own Wi-Fi and works on its own too.", C_DIM,
+  lbl(scr, "The Tab5 links to it over Bluetooth and copies its Wi-Fi to it once. The CoreS3 works on its own too.", C_DIM,
       &lv_font_montserrat_20, 250, 270);
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));

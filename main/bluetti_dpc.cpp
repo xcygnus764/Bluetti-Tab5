@@ -665,8 +665,19 @@ static bool takeUnits(int k, const char *body, dpc_net_t via) {
   }
   char ver[24];
   jstr(body, "version", ver, sizeof(ver));
+  // its address on its Wi-Fi (CoreS3 2026-12-22k on): kept when it is on this
+  // Tab5's network (same first three numbers), for its pages and the PC app
+  char ip[20];
+  jstr(body, "ip", ip, sizeof(ip));
+  bool ipNew = false;
+  if (ip[0] && strcmp(ip, s_reg[k].ip) != 0) {
+    const char *me = bluetti_wifi_ip();
+    const char *a = strrchr(ip, '.'), *b = strrchr(me, '.');
+    if (a && b && a - ip == b - me && strncmp(ip, me, a - ip) == 0) ipNew = true;
+  }
   taskENTER_CRITICAL(&s_mux);
   Reg &r = s_reg[k];
+  if (ipNew) snprintf(r.ip, sizeof(r.ip), "%s", ip);
   bool changed = r.nu != nu || memcmp(r.u, u, nu * sizeof(dpc_unit_t)) != 0 || r.net != via;
   memcpy(r.u, u, nu * sizeof(dpc_unit_t));
   r.nu = nu;
@@ -674,7 +685,8 @@ static bool takeUnits(int k, const char *body, dpc_net_t via) {
   r.seenAt = esp_timer_get_time();
   snprintf(r.ver, sizeof(r.ver), "%s", ver);
   taskEXIT_CRITICAL(&s_mux);
-  if (changed) bump();
+  if (changed || ipNew) bump();
+  if (ipNew) evlog("CoreS3 %d (%s) is on this Wi-Fi at %s", r.num, r.id, ip);
   return true;
 }
 
@@ -718,6 +730,17 @@ static void lookUp() {
       if (r->txt[t].key && !strcmp(r->txt[t].key, "id") && r->txt[t].value) snprintf(id, sizeof(id), "%s", r->txt[t].value);
     int k = regOf(id);
     if (k < 0) continue;
+    if (!r->addr && r->hostname) {  // no address in the answer: ask for the name
+      esp_ip4_addr_t a4 = {};
+      if (mdns_query_a(r->hostname, 1500, &a4) == ESP_OK && a4.addr) {
+        char ip[20];
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&a4));
+        taskENTER_CRITICAL(&s_mux);
+        snprintf(s_reg[k].ip, sizeof(s_reg[k].ip), "%s", ip);
+        taskEXIT_CRITICAL(&s_mux);
+        bump();
+      }
+    }
     for (mdns_ip_addr_t *a = r->addr; a; a = a->next) {
       if (a->addr.type != ESP_IPADDR_TYPE_V4) continue;
       char ip[20];

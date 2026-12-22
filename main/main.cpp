@@ -4638,21 +4638,6 @@ static void showZip() {
   else if (bluetti_weather_away()) snprintf(st, sizeof(st), "Set - read on the home Wi-Fi only");
   else snprintf(st, sizeof(st), "Set - waiting for the first reading");
   lbl(scr, st, has ? (bluetti_weather_away() ? C_AMBER : C_GREEN) : C_DIM, &lv_font_montserrat_28, 250, 290);
-  if (has) {  // tap: read on any Wi-Fi <-> only on the Wi-Fi joined now
-    char hw[80];
-    if (ss[0]) snprintf(hw, sizeof(hw), "Home Wi-Fi: %.32s - tap: any Wi-Fi", ss);
-    else snprintf(hw, sizeof(hw), "Any Wi-Fi - tap: only this Wi-Fi");
-    lv_obj_t *hl = lbl(scr, hw, C_SKY, &lv_font_montserrat_20, 250, 334);
-    lv_obj_add_flag(hl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(hl, 12);
-    clk(hl, [](lv_event_t *) {
-      char s2[33] = "";
-      bluetti_weather_home(nullptr, nullptr, s2, sizeof(s2));
-      bluetti_weather_set_any(s2[0] != 0);
-      bluetti_sound_tap();
-      showZip();
-    }, LV_EVENT_CLICKED, nullptr);
-  }
   if (g_zipMsg[0]) lbl(scr, g_zipMsg, C_AMBER, &lv_font_montserrat_28, 250, 370);
 
   static const char *keys[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "DEL"};

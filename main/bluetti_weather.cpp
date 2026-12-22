@@ -95,9 +95,8 @@ void bluetti_weather_set_any(bool any) {
   s_kick = true;
 }
 
-bool bluetti_weather_away(void) {
-  return s_has_home && s_ssid[0] && bluetti_wifi_state() == BW_CONNECTED && strcmp(bluetti_wifi_ssid(), s_ssid) != 0;
-}
+// The weather at home is read on any Wi-Fi (the owner's choice): never "away".
+bool bluetti_weather_away(void) { return false; }
 
 void bluetti_weather_clear(void) {
   nvs_handle_t h;
@@ -263,7 +262,6 @@ static void task(void *) {
     }
     if (!s_has_home) continue;  // nothing set: no requests at all
     if (bluetti_wifi_state() != BW_CONNECTED) continue;
-    if (s_ssid[0] && strcmp(bluetti_wifi_ssid(), s_ssid) != 0) continue;  // not at home
     int64_t now = esp_timer_get_time();
     if (!s_kick && now < next) continue;
     s_kick = false;

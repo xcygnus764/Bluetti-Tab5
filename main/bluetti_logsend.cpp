@@ -1,3 +1,4 @@
+#include <time.h>
 // Logs to Discord: the same ZIP as the web page /logs.zip, posted to a channel
 // webhook with a short line saying who sent it (nickname), the firmware version,
 // the registered units and why it was sent.
@@ -199,7 +200,12 @@ static bool send_once(const char *why) {
     }
     esp_http_client_cleanup(c);
   }
-  if (ok) snprintf(s_msg, sizeof(s_msg), "sent (%u KB)", (unsigned)(mb.n / 1024));
+  if (ok) {  // with the time, so a fresh send is told from an old one
+    time_t now = time(nullptr);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    snprintf(s_msg, sizeof(s_msg), "sent at %02d:%02d (%u KB)", tmv.tm_hour, tmv.tm_min, (unsigned)(mb.n / 1024));
+  }
   ESP_LOGI(T, "%s: %s", why, s_msg);
   free(mb.p);
   return ok;

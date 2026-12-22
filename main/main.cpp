@@ -6641,6 +6641,11 @@ static int diagSig() {
   return a * 1000003 + p * 101 + b * 31 + c + bluetti_logsend_state(nullptr, 0) * 7919;
 }
 static void diagTick() {  // the states change in the background: redraw on a change
+  static int lastLs = -1;
+  int ls = bluetti_logsend_state(nullptr, 0);
+  if (lastLs == 1 && ls == 2) bluetti_sound_ac();     // sent: a short chime
+  if (lastLs == 1 && ls == 3) bluetti_sound_error();  // did not go
+  lastLs = ls;
   if (diagSig() != g_diagSig) showDiag();
 }
 static void diagFixUnit() {
@@ -6699,7 +6704,14 @@ static void showLogQr() {
   lbl(scr, "Inside: restart / operation history, connection log, OBD log,", C_DIM, &lv_font_montserrat_20, 640, 450);
   lbl(scr, "register surveys, frame logs, the last 3 days. No passwords.", C_DIM, &lv_font_montserrat_20, 640, 478);
 }
+// The list is redrawn when a state changes (sending, sent, survey progress):
+// it keeps its scroll position, so SEND LOGS NOW stays in view with its result.
+static lv_obj_t *g_diagList = nullptr;
+static int g_diagScroll = 0;
 static void showDiag() {
+  const bool again = g_screen == 2 && g_pendingShow == showDiag && g_diagList;
+  g_diagScroll = again ? (int)lv_obj_get_scroll_y(g_diagList) : 0;
+  g_diagList = nullptr;
   g_pendingShow = showDiag;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
@@ -6778,9 +6790,14 @@ static void showDiag() {
   else snprintf(url, sizeof(url), "Wi-Fi off");
   setRowR(list, y, "SD CARD FILES", "open on a phone / PC on the same Wi-Fi", url, wconn ? C_GREEN : C_DIM, nullptr);
   setRowR(list, y, "OR", "if the address above does not open", "http://bluetti.local/sd", C_LIGHT, nullptr);
+  if (g_diagScroll > 0) {
+    lv_obj_update_layout(list);
+    lv_obj_scroll_to_y(list, g_diagScroll, LV_ANIM_OFF);
+  }
+  g_diagList = list;
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+  clkFast(back, [](lv_event_t *) { g_diagList = nullptr; showSettings(); }, nullptr);
 }
 
 // ---- SD CARD files (SETTINGS > SD CARD): look through the card, read a file,

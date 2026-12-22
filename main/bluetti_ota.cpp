@@ -7,6 +7,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
@@ -140,6 +141,7 @@ void bluetti_ota_begin(void) {
   if (!s_rolled_back) target_save(nullptr);  // started fine: forget the pending target
 }
 
+static void prefetch_start(void);
 // ---- version check ----
 static void check_task(void *) {
   s_state = OTA_CHECKING;
@@ -186,6 +188,7 @@ static void check_task(void *) {
     bool cross = strcmp(s_chan, FW_CHANNEL) != 0;
     bool newer = cross ? strcmp(body, fw_version()) != 0 : strcmp(body, fw_version()) > 0;
     s_state = newer ? OTA_AVAILABLE : OTA_UPTODATE;
+    if (newer) prefetch_start();
     ESP_LOGI(T, "latest=%s current=%s -> %s", body, fw_version(), newer ? (cross ? "switch" : "update") : "up-to-date");
   } else {
     if (!s_error[0]) snprintf(s_error, sizeof(s_error), "read failed");
@@ -195,8 +198,100 @@ static void check_task(void *) {
   vTaskDelete(nullptr);
 }
 
+// ---- background download ----
+// A newer version found by a check is downloaded at once in the background and
+// written to the other slot (slowly, a piece at a time, while the Tab5 runs on).
+// UPDATE then only switches the boot slot and restarts: a few seconds instead
+// of minutes. Nothing changes until UPDATE is pressed.
+static volatile int s_pre = 0;  // 0 none, 1 downloading, 2 ready, 3 failed
+static volatile int s_prePct = 0;
+static char s_preVer[32] = "";
+static const esp_partition_t *s_prePart = nullptr;
+int bluetti_ota_prefetch(int *pct) {
+  if (pct) *pct = s_prePct;
+  return s_pre;
+}
+static void prefetch_task(void *) {
+  char url[200];
+  url_for(url, sizeof(url), "bluetti-tab5.bin");
+  const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
+  esp_http_client_config_t http = {};
+  http.url = url;
+  http.crt_bundle_attach = esp_crt_bundle_attach;
+  http.timeout_ms = 30000;
+  http.buffer_size = 20480;  // over the internal-RAM threshold: PSRAM
+  http.buffer_size_tx = 2048;
+  uint8_t *buf = (uint8_t *)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+  esp_http_client_handle_t c = buf && part ? esp_http_client_init(&http) : nullptr;
+  bool ok = false;
+  int64_t t0 = esp_timer_get_time();
+  int total = -1, got = 0;
+  if (c && esp_http_client_open(c, 0) == ESP_OK) {
+    total = (int)esp_http_client_fetch_headers(c);
+    if (esp_http_client_get_status_code(c) == 200 && total > 0 && total <= (int)part->size) {
+      esp_ota_handle_t oh = 0;
+      if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &oh) == ESP_OK) {
+        esp_err_t err = ESP_OK;
+        while (got < total && err == ESP_OK) {
+          if (s_state == OTA_UPDATING && s_pre != 1) break;
+          int k = esp_http_client_read(c, (char *)buf, total - got < 16384 ? total - got : 16384);
+          if (k <= 0) break;
+          err = esp_ota_write(oh, buf, k);
+          got += k;
+          s_prePct = (int)((int64_t)got * 100 / total);
+          vTaskDelay(pdMS_TO_TICKS(2));  // the screen and the radio come first
+        }
+        if (err == ESP_OK && got == total) ok = esp_ota_end(oh) == ESP_OK;  // verifies the image
+        else esp_ota_abort(oh);
+      }
+    }
+  }
+  if (c) {
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+  }
+  free(buf);
+  char m[96];
+  if (ok) {
+    s_prePart = part;
+    s_pre = 2;
+    snprintf(m, sizeof(m), "update %s downloaded in the background (%d KB, %d s)", s_preVer, got / 1024,
+             (int)((esp_timer_get_time() - t0) / 1000000));
+  } else {
+    s_pre = 3;
+    snprintf(m, sizeof(m), "update %s: background download stopped at %d of %d KB", s_preVer, got / 1024, total / 1024);
+  }
+  ui_event(-1, m, "");
+  vTaskDelete(nullptr);
+}
+static void prefetch_start(void) {
+  if (s_pre == 1 || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) return;
+  snprintf(s_preVer, sizeof(s_preVer), "%s", s_latest);
+  s_pre = 1;
+  s_prePct = 0;
+  if (xTaskCreateWithCaps(prefetch_task, "ota_pre", 8192, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM) != pdPASS) s_pre = 3;
+}
+
 // ---- download + write ----
 static void apply_task(void *) {
+  // the latest version, downloaded in the background already (or still coming)
+  if (strcmp(s_apply_leaf, "bluetti-tab5.bin") == 0 && s_pre != 0 && strcmp(s_preVer, s_latest) == 0) {
+    while (s_pre == 1) {  // show its progress and wait for it
+      s_progress = s_prePct * 99 / 100;
+      vTaskDelay(pdMS_TO_TICKS(300));
+    }
+    if (s_pre == 2 && s_prePart && esp_ota_set_boot_partition(s_prePart) == ESP_OK) {
+      target_save(s_prePart->label);
+      s_progress = 100;
+      s_state = OTA_DONE;
+      ui_event(-1, "update: installed the background download", "");
+      bluetti_ble_prepare_reboot();
+      vTaskDelay(pdMS_TO_TICKS(1500));
+      esp_restart();
+    }
+  }
+  while (s_pre == 1) vTaskDelay(pdMS_TO_TICKS(300));  // never two writers on the same slot
+  s_pre = 0;  // the slot is overwritten below
   bluetti_camera_hold(true);  // free internal RAM for TLS
   s_state = OTA_UPDATING;
   s_progress = 0;

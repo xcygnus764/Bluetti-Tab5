@@ -3937,7 +3937,13 @@ static int g_otaLastProg = -1;
 static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
   ota_state_t st = bluetti_ota_state();
   int pr = bluetti_ota_progress();
-  if (st != g_otaLastState || pr != g_otaLastProg) showUpdate();  // state moved -> redraw
+  static int lastPre = -1;
+  int pp = 0, ps = bluetti_ota_prefetch(&pp);
+  int pre = ps * 1000 + pp / 5;  // the background download: redraw every 5 %
+  if (st != g_otaLastState || pr != g_otaLastProg || pre != lastPre) {
+    lastPre = pre;
+    showUpdate();  // state moved -> redraw
+  }
 }
 static void onC6FwOpen(lv_event_t *);
 static void onUpdCheck(lv_event_t *) { bluetti_ota_check(); showUpdate(); }
@@ -4013,6 +4019,14 @@ static void showUpdate() {
   else if (st == OTA_ERROR) { snprintf(line, sizeof(line), "Error: %s", bluetti_ota_error()); lc = C_AMBER; }
   else { snprintf(line, sizeof(line), "Press CHECK to look for a new version."); }
   lbl(scr, line, lc, &lv_font_montserrat_28, 250, 210);
+  if (st == OTA_AVAILABLE) {  // downloaded in the background already?
+    int pp = 0, ps = bluetti_ota_prefetch(&pp);
+    char pl[80];
+    if (ps == 1) snprintf(pl, sizeof(pl), "downloading in the background: %d%%", pp);
+    else if (ps == 2) snprintf(pl, sizeof(pl), "downloaded - UPDATE takes a few seconds");
+    else pl[0] = 0;
+    if (pl[0]) lbl(scr, pl, ps == 2 ? C_GREEN : C_DIM, &lv_font_montserrat_20, 250, 248);
+  }
 
   if (bluetti_ota_rolled_back() && st != OTA_UPDATING && st != OTA_DONE)
     lbl(scr, "Last update failed to start and was undone. Please try again.", C_AMBER, &lv_font_montserrat_28, 250, 270);
@@ -6069,14 +6083,6 @@ static void onCsCopyWifi(lv_event_t *) {
   if (n >= (int)sizeof(path) || (!s1[0] && !s2[0])) { bluetti_sound_error(); return; }
   csSend(path);
 }
-static void onCsCopyWx(lv_event_t *) {
-  int la, lo;
-  char ss[34];
-  char p[64];
-  if (bluetti_weather_home(&la, &lo, ss, sizeof(ss))) snprintf(p, sizeof(p), "/api/setwx?lat=%d&lon=%d", la, lo);
-  else snprintf(p, sizeof(p), "/api/setwx?clear=1");
-  csSend(p);
-}
 static void onCsCopyLog(lv_event_t *) {
   char nick[32] = "", enc[100];
   bluetti_logsend_nick(nick, sizeof(nick));
@@ -6159,9 +6165,8 @@ static void showChildSet() {
   csBtn(scr, 988, 152, 236, 56, BRIGHT[c.bright % 3], C_SKY, onCsUi, 3 * 10 + (c.bright + 1) % 3);
   // copy from this Tab5
   lbl(scr, "COPY FROM THIS TAB5", C_DIM, &lv_font_montserrat_20, 250, 222);
-  csBtn(scr, 250, 250, 316, 56, "WI-FI", C_GREEN, onCsCopyWifi, 0);
-  csBtn(scr, 578, 250, 316, 56, "WEATHER PLACE", C_GREEN, onCsCopyWx, 0);
-  csBtn(scr, 906, 250, 318, 56, "LOG NAME / AUTO SEND", C_GREEN, onCsCopyLog, 0);
+  csBtn(scr, 250, 250, 480, 56, "WI-FI", C_GREEN, onCsCopyWifi, 0);
+  csBtn(scr, 744, 250, 480, 56, "LOG NAME / AUTO SEND", C_GREEN, onCsCopyLog, 0);
   snprintf(t, sizeof(t), "now: %s%s%s   log: %s%s", c.ssid1[0] ? c.ssid1 : "-", c.ssid2[0] ? " / " : "", c.ssid2,
            c.nick[0] ? c.nick : "-", c.autoSend ? " (auto)" : "");
   lbl(scr, t, C_DIM, &lv_font_montserrat_14, 250, 312);

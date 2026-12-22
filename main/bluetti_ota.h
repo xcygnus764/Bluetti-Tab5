@@ -59,6 +59,8 @@ ota_state_t bluetti_ota_state(void);
 int bluetti_ota_progress(void);         // 0-100 while OTA_UPDATING
 const char *bluetti_ota_latest(void);   // remote version string (valid when AVAILABLE)
 const char *bluetti_ota_error(void);    // short error text (valid when OTA_ERROR)
+// Background download of the version found: 0 none, 1 downloading (*pct), 2 ready, 3 failed.
+int bluetti_ota_prefetch(int *pct);
 
 #ifdef __cplusplus
 }

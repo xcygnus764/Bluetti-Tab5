@@ -16,6 +16,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "relay_proto.h"
+#include "mbedtls/md5.h"
 #include "rom_flash.h"
 #include "usb/cdc_acm_host.h"
 #include "usb/usb_host.h"
@@ -34,8 +35,9 @@ static volatile int s_errs, s_open_err;
 static volatile uint32_t s_rx_bytes;  // since the port was opened
 static struct {  // firmware to write, handed to the relay task (it owns the port)
   const uint8_t *img;
-  size_t len, errn;
-  const char *md5;
+  size_t errn;
+  romflash::Part part[2];
+  int parts;
   void (*on_stage)(int, int);
   char *err;
   bool ok;
@@ -155,7 +157,7 @@ static bool flash_now(void) {
     cfg.connection_timeout_ms = 2000;
     if (cdc_acm_host_open(0x303A, 0x1001, 0, &cfg, &io.dev) != ESP_OK) continue;
     seen = true;
-    r = fl.run(s_fl.img, s_fl.len, s_fl.md5);
+    r = fl.run(s_fl.img, s_fl.part, s_fl.parts);
     ESP_LOGI(T, "flash try %d: result %d, last %04X", t + 1, r, fl.last_error());
     cdc_acm_host_close(io.dev);
     if (r == romflash::OK || r == romflash::WRONG_CHIP) break;
@@ -168,13 +170,32 @@ static bool flash_now(void) {
   else snprintf(s_fl.err, s_fl.errn, "writing failed (%04X)", fl.last_error());
   return false;
 }
-bool bluetti_relay_flash(const uint8_t *img, size_t len, const char *md5hex, void (*on_stage)(int, int), char *err,
-                         size_t errn) {
+static void part_set(romflash::Part &p, const uint8_t *img, size_t off, size_t end) {
+  uint8_t h[16];
+  p.off = off;
+  p.len = end - off;
+  mbedtls_md5(img + off, p.len, h);
+  for (int i = 0; i < 16; i++) snprintf(p.md5 + 2 * i, 3, "%02x", h[i]);
+}
+bool bluetti_relay_flash(const uint8_t *img, size_t len, size_t keep_from, size_t keep_to, void (*on_stage)(int, int),
+                         char *err, size_t errn) {
   if (!s_host_ok || !s_fl_done) {
     snprintf(err, errn, "USB is not available - restart the Tab5");
     return false;
   }
-  s_fl = {img, len, errn, md5hex, on_stage, err, false};
+  s_fl.img = img;
+  s_fl.errn = errn;
+  s_fl.on_stage = on_stage;
+  s_fl.err = err;
+  s_fl.ok = false;
+  s_fl.parts = 1;
+  if (keep_to > keep_from && keep_to < len) {
+    part_set(s_fl.part[0], img, 0, keep_from);
+    part_set(s_fl.part[1], img, keep_to, len);
+    s_fl.parts = 2;
+  } else {
+    part_set(s_fl.part[0], img, 0, len);
+  }
   s_fl_req = true;
   xSemaphoreTake(s_fl_done, portMAX_DELAY);
   return s_fl.ok;

@@ -583,3 +583,5 @@ JA.update({"DEFAULTS": "初期値に戻す"})
 JA.update({"8 UNITS (TEST)": "8台版（試験）",
            "Write the 8-unit TEST C6 firmware (2.13.81)? If it misbehaves, write 2.13.50 again.": "8台版（試験、2.13.81）の C6 ファームを書き込みますか？ おかしいときは 2.13.50 を書き直してください。"})
 JA.update({"DOWNLOAD %d%%": "ダウンロード %d%%", "WRITE %d%%": "書き込み %d%%"})
+
+JA.update({"WIDE": "大きい", "Write the standalone program? Its settings on the CoreS3 stay.": "単体版を書き込みますか？ CoreS3 の設定（号機・Wi-Fi・登録）は残ります。"})

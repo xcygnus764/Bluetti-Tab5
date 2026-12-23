@@ -16,7 +16,8 @@ int bluetti_relay_max_links(void);   // 0 while not up
 int bluetti_relay_status(char *buf, int n);  // why it is not up (text; buf may be NULL)
 // Write firmware to the device on the USB-A port (blocks, takes about half a
 // minute). img: complete image for address 0, must stay valid until it returns.
+// keep_from..keep_to: flash that is left as it is (settings), 0,0 = write it all.
 // on_stage(romflash::ST_*, percent). False: err holds a short English reason.
-bool bluetti_relay_flash(const uint8_t *img, size_t len, const char *md5hex, void (*on_stage)(int st, int pct),
-                         char *err, size_t errn);
+bool bluetti_relay_flash(const uint8_t *img, size_t len, size_t keep_from, size_t keep_to,
+                         void (*on_stage)(int st, int pct), char *err, size_t errn);
 bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);

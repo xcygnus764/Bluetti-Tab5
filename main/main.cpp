@@ -2665,11 +2665,13 @@ static void showCell() {
       int mv = L.cellMv[i];
       bool isMax = (i + 1 == L.cellMaxNo), isMin = (i + 1 == L.cellMinNo);
       uint32_t col = isMax ? C_GREEN : isMin ? C_AMBER : C_CYAN;
+      // a normal spread (under 30 mV): all bars alike, only the figures are marked
+      uint32_t bcol = L.cellMaxMv - L.cellMinMv < 30 ? C_CYAN : col;
       int cx = gx0 + slot * i + slot / 2;
       int top = ymap(mv);
       if (top > gy0 - 4) top = gy0 - 4;
       if (top < gy1) top = gy1;
-      lv_obj_t *bar = panel(lp, cx - bw / 2, top, bw, gy0 - top, col, col);
+      lv_obj_t *bar = panel(lp, cx - bw / 2, top, bw, gy0 - top, bcol, bcol);
       lv_obj_set_style_radius(bar, 4, 0);
       snprintf(b, sizeof(b), "%d.%03d", mv / 1000, mv % 1000);
       int ly = 52 + ((i & 1) ? CELL_FONT_H + 2 : 0);
@@ -2712,7 +2714,7 @@ static void showCell() {
     int sp = L.cellMaxMv - L.cellMinMv;
     // under 30 mV fine, 30-50 worth watching, over 50 high
     uint32_t sc = sp < 30 ? C_GREEN : sp <= 50 ? C_AMBER : C_RED;
-    const char *tag = sp < 30 ? "OK" : sp <= 50 ? "CHECK" : "HIGH";
+    const char *tag = sp < 30 ? "OK" : sp <= 50 ? "CHECK" : "WIDE";
     snprintf(b, sizeof(b), "%d mV", sp);
     lbl(st, b, sc, &lv_font_montserrat_48, 16, 50);
     lv_obj_t *bd = panel(st, rw - 140, 56, 120, 48, 0x0A1A14, sc);
@@ -5789,7 +5791,7 @@ static void showSubFw() {
     if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
   };
   if (g_subAsk) {
-    lbl(scr, solo ? "Erases everything on the CoreS3. Write the standalone program?"
+    lbl(scr, solo ? "Write the standalone program? Its settings on the CoreS3 stay."
                   : "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
     button(250, 360, "YES, WRITE", C_AMBER, onSubFwYes);
     button(640, 300, "CANCEL", C_SKY, onSubFwNo);

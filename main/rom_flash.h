@@ -22,13 +22,16 @@ struct Io {
 enum { ST_CONNECT, ST_ERASE, ST_WRITE, ST_VERIFY };
 enum Result { OK = 0, NO_CONNECT, WRONG_CHIP, WRITE_FAILED, BAD_MD5 };
 
+struct Part { uint32_t off, len; char md5[33]; };
+
 class Flasher {
  public:
   explicit Flasher(Io &io) : io_(io) {}
   int last_error() const { return err_; }  // command << 8 | ROM reason (0xFF = no answer)
 
-  // img goes to flash address 0. len must be a multiple of 4, md5 = 32 hex digits.
-  Result run(const uint8_t *img, size_t len, const char *md5) {
+  // The parts of img (offset in img = flash address, 4 KB steps) that are written;
+  // what lies between them stays as it is. len: multiple of 4, md5 = 32 hex digits.
+  Result run(const uint8_t *img, const Part *parts, int nparts) {
     io_.stage(ST_CONNECT, 0);
     if (!connect()) return NO_CONNECT;
     uint32_t magic = 0;
@@ -46,30 +49,37 @@ class Flasher {
     if (!cmd(0x0D, attach, 8, 0, 3000)) return WRITE_FAILED;
     if (!cmd32(0x0B, spi, 6, 3000)) return WRITE_FAILED;
 
-    io_.stage(ST_ERASE, 0);
-    const uint32_t blocks = (len + BLOCK - 1) / BLOCK;
-    const uint32_t begin[5] = {(uint32_t)len, blocks, BLOCK, 0, 0};
-    if (!cmd32(0x02, begin, 5, 15000 + len / 25)) return WRITE_FAILED;  // erases everything first
-
     static_assert(sizeof(pl_) >= 16 + BLOCK, "payload buffer");
-    for (uint32_t i = 0; i < blocks; i++) {
-      io_.stage(ST_WRITE, (int)(i * 100 / blocks));
-      size_t at = (size_t)i * BLOCK, n = len - at < BLOCK ? len - at : BLOCK;
-      memset(pl_, 0, 16);
-      put32(pl_, BLOCK);
-      put32(pl_ + 4, i);
-      memcpy(pl_ + 16, img + at, n);
-      memset(pl_ + 16 + n, 0xFF, BLOCK - n);
-      uint8_t chk = 0xEF;
-      for (size_t k = 0; k < BLOCK; k++) chk ^= pl_[16 + k];
-      int t = 0;
-      while (!cmd(0x03, pl_, 16 + BLOCK, chk, 3000))
-        if (++t == 3) return WRITE_FAILED;
+    size_t total = 0, done = 0;
+    for (int p = 0; p < nparts; p++) total += parts[p].len;
+    for (int p = 0; p < nparts; p++) {
+      const uint32_t off = parts[p].off, len = parts[p].len;
+      if (p == 0) io_.stage(ST_ERASE, 0);
+      const uint32_t blocks = (len + BLOCK - 1) / BLOCK;
+      const uint32_t begin[5] = {len, blocks, BLOCK, off, 0};
+      if (!cmd32(0x02, begin, 5, 15000 + len / 25)) return WRITE_FAILED;  // erases this part first
+      for (uint32_t i = 0; i < blocks; i++) {
+        io_.stage(ST_WRITE, (int)((uint64_t)done * 100 / total));
+        size_t at = (size_t)i * BLOCK, n = len - at < BLOCK ? len - at : BLOCK;
+        memset(pl_, 0, 16);
+        put32(pl_, BLOCK);
+        put32(pl_ + 4, i);
+        memcpy(pl_ + 16, img + off + at, n);
+        memset(pl_ + 16 + n, 0xFF, BLOCK - n);
+        uint8_t chk = 0xEF;
+        for (size_t k = 0; k < BLOCK; k++) chk ^= pl_[16 + k];
+        int t = 0;
+        while (!cmd(0x03, pl_, 16 + BLOCK, chk, 3000))
+          if (++t == 3) return WRITE_FAILED;
+        done += n;
+      }
     }
     io_.stage(ST_VERIFY, 0);
-    const uint32_t m[4] = {0, (uint32_t)len, 0, 0};
-    if (!cmd32(0x13, m, 4, 10000 + len / 100)) return WRITE_FAILED;
-    if (rlen_ < 32 || memcmp(rd_, md5, 32) != 0) return BAD_MD5;
+    for (int p = 0; p < nparts; p++) {
+      const uint32_t m[4] = {parts[p].off, parts[p].len, 0, 0};
+      if (!cmd32(0x13, m, 4, 10000 + parts[p].len / 100)) return WRITE_FAILED;
+      if (rlen_ < 32 || memcmp(rd_, parts[p].md5, 32) != 0) return BAD_MD5;
+    }
     write_reg(0x6000812C, 0, 1);  // do not come back in download mode
     restart();
     return OK;

@@ -148,7 +148,16 @@ static void install(void) {
     s_state = SUBFW_ERROR;
   } else {
     char err[sizeof(s_error)] = "";
-    if (bluetti_relay_flash(img, size, s_md5, on_stage, err, sizeof(err))) s_state = SUBFW_DONE;
+    // The standalone program keeps its settings (units, Wi-Fi, the pairing with
+    // this Tab5): they are in its nvs partition, empty (0xFF) in the image.
+    size_t from = 0, to = 0;
+    if (s_kind && size > 0xE000) {
+      from = 0x9000;
+      to = 0xE000;
+      for (size_t i = from; i < to; i++)
+        if (img[i] != 0xFF) from = to = 0;
+    }
+    if (bluetti_relay_flash(img, size, from, to, on_stage, err, sizeof(err))) s_state = SUBFW_DONE;
     else fail(err);
   }
   heap_caps_free(img);

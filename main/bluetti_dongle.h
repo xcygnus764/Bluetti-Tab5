@@ -45,6 +45,12 @@ typedef struct {
   uint8_t ip[4];          // given by the iPhone
   char trace[320];        // what went over the last link
   int upSec, answers;     // how long it is up, answers of the iPhone since then
+  bool le;                // it can do BLE too
+  uint16_t leLen, leNum;  // its buffers for that (0 = shared with the above)
+  bool leOn;              // carries BLUETTI units (kept over a restart)
+  bool leUp;              // does so now
+  int leLinks, leMax, leErr;
+  uint32_t leAdv;         // adverts heard, all makes
   char err[48];
   unsigned sig;           // changes with any of the above
 } dongle_info_t;
@@ -54,6 +60,7 @@ void bluetti_dongle_boot(void);    // at start-up: starts it if it is switched o
 bool bluetti_dongle_is_on(void);
 void bluetti_dongle_bye(void);     // before a restart: hang up properly, or the iPhone takes no call for 20 s
 void bluetti_dongle_set_on(bool on);
+void bluetti_dongle_le_set_on(bool on);  // more BLUETTI links, over the dongle
 void bluetti_dongle_pair(void);    // listen for phones for 2 min
 void bluetti_dongle_pick(int k);   // pair with that one
 void bluetti_dongle_answer(bool yes);

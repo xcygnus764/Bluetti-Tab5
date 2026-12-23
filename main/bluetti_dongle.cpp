@@ -1,6 +1,9 @@
 #include "bluetti_dongle.h"
 
+#include "bluetti_ble.h"
+#include "bluetti_relay.h"
 #include "bluetti_wifi.h"
+#include "bt_le.h"
 #include "bt_pan.h"
 
 #include <cstdarg>
@@ -35,6 +38,8 @@ static volatile bool s_on = false;
 static volatile int64_t s_forceUntil = 0;
 static volatile bool s_bye = false;
 static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
+static LeCore *s_le = nullptr;        // the BLE side, the same way
+static volatile bool s_leOn = false;
 static bool s_run = false;            // the set-up is through: events go to s_pan
 
 static usb_host_client_handle_t s_cl;
@@ -77,6 +82,8 @@ static void failed(const char *what, int code) {
 }
 
 // ---------------- HCI events ----------------
+static bool s_cmdOut = false;  // a command of the cores is not answered yet
+static int64_t s_cmdAt = 0;
 static uint8_t s_rx[260];
 static int s_rxn = 0;
 static volatile uint16_t s_waitOp = 0;
@@ -102,7 +109,8 @@ static void on_event(const uint8_t *e, int n) {  // code, length, parameters
       s_done = true;
     }
   }
-  if (s_run) s_pan->onEvent(e);
+  if ((code == 0x0E && len >= 1 && p[0]) || (code == 0x0F && len >= 2 && p[1])) s_cmdOut = false;  // room for the next command
+  if (s_run) { s_pan->onEvent(e); s_le->onEvent(e); }
 }
 static void rx(const uint8_t *d, int n) {
   while (n > 0) {
@@ -144,7 +152,7 @@ static void in_cb(usb_transfer_t *t) {
     const int l = 4 + (s_acl[2] | s_acl[3] << 8);
     if (l > 1100) { s_acln = 0; break; }  // out of step
     if (s_acln < l) break;
-    if (s_run) s_pan->onAcl(s_acl, l);
+    if (s_run) { s_pan->onAcl(s_acl, l); s_le->onAcl(s_acl, l); }  // each takes its own
     memmove(s_acl, s_acl + l, s_acln - l);
     s_acln -= l;
   }
@@ -203,31 +211,37 @@ static int hci(uint16_t op, const uint8_t *par, int n, int ms) {
   }
   return -1;
 }
-// The core's commands: their answers come as events, nobody waits here.
-static uint8_t s_pend[40];
-static int s_pendn = 0;
+// The cores' commands, one after the other: the answers come as events, nobody waits here.
+static struct Pend { uint8_t n, d[43]; } s_pq[24];
+static int s_pqh = 0, s_pqt = 0;
 static void ctl_send() {
-  if (s_ctlBusy || !s_pendn || s_gone) return;
+  if (s_ctlBusy || s_pqh == s_pqt || s_gone) return;
+  if (s_cmdOut && esp_timer_get_time() - s_cmdAt < 2000000) return;
+  const Pend &c = s_pq[s_pqh];
   uint8_t *b = s_ctl->data_buffer;
   b[0] = 0x20;
   b[1] = b[2] = b[3] = b[4] = b[5] = b[7] = 0;
-  b[6] = (uint8_t)s_pendn;
-  memcpy(b + 8, s_pend, s_pendn);
+  b[6] = c.n;
+  memcpy(b + 8, c.d, c.n);
   s_ctl->device_handle = s_dev;
   s_ctl->bEndpointAddress = 0;
   s_ctl->callback = ctl_cb;
-  s_ctl->num_bytes = 8 + s_pendn;
-  s_pendn = 0;
+  s_ctl->num_bytes = 8 + c.n;
+  s_pqh = (s_pqh + 1) % 24;
+  s_cmdOut = true;
+  s_cmdAt = esp_timer_get_time();
   s_ctlBusy = true;
   if (usb_host_transfer_submit_control(s_cl, s_ctl) != ESP_OK) s_ctlBusy = false;
 }
 static void send_cmd(uint16_t op, const uint8_t *p, int n) {
-  if (n > (int)sizeof(s_pend) - 3) return;
-  s_pend[0] = (uint8_t)op;
-  s_pend[1] = (uint8_t)(op >> 8);
-  s_pend[2] = (uint8_t)n;
-  if (n) memcpy(s_pend + 3, p, n);
-  s_pendn = 3 + n;
+  Pend &c = s_pq[s_pqt];
+  if (n > (int)sizeof(c.d) - 3 || (s_pqt + 1) % 24 == s_pqh) return;
+  c.d[0] = (uint8_t)op;
+  c.d[1] = (uint8_t)(op >> 8);
+  c.d[2] = (uint8_t)n;
+  if (n) memcpy(c.d + 3, p, n);
+  c.n = (uint8_t)(3 + n);
+  s_pqt = (s_pqt + 1) % 24;
   ctl_send();
 }
 static void close_dev() {
@@ -302,7 +316,8 @@ static bool open_dev(uint8_t addr) {
   s_evBusy = true;
   e = usb_host_transfer_submit(s_ev);
   if (e != ESP_OK) { s_evBusy = false; failed("the dongle's events did not start", e); return true; }
-  s_acln = s_pendn = 0;
+  s_acln = s_pqh = s_pqt = 0;
+  s_cmdOut = false;
   s_in->device_handle = s_out->device_handle = s_dev;
   s_in->bEndpointAddress = s_inEp;
   s_in->callback = in_cb;
@@ -327,9 +342,15 @@ static void ask() {
   if (n >= 7 && !s_rep[0]) for (int k = 0; k < 6; k++) mac[k] = s_rep[6 - k];
   n = hci(0x1003, nullptr, 0, 1000);  // features: bit 37 = "no BR/EDR"
   const bool classic = n >= 9 && !s_rep[0] && !(s_rep[1 + 4] & 0x20);
+  const bool le = n >= 9 && !s_rep[0] && (s_rep[1 + 4] & 0x40);
   n = hci(0x1005, nullptr, 0, 1000);  // buffers
   uint16_t al = 0, an = 0;
   if (n >= 8 && !s_rep[0]) { al = (uint16_t)(s_rep[1] | s_rep[2] << 8); an = (uint16_t)(s_rep[4] | s_rep[5] << 8); }
+  uint16_t ll = 0, ln = 0;
+  if (le) {
+    n = hci(0x2002, nullptr, 0, 1000);
+    if (n >= 4 && !s_rep[0]) { ll = (uint16_t)(s_rep[1] | s_rep[2] << 8); ln = s_rep[3]; }
+  }
   int rom = -1;
   if (maker == 0x005D) {  // Realtek: which ROM (tells which patch file fits)
     n = hci(0xFC6D, nullptr, 0, 1000);
@@ -344,14 +365,17 @@ static void ask() {
     i.lmpSub = (uint16_t)(v[7] | v[8] << 8);
     memcpy(i.mac, mac, 6);
     i.classic = classic;
+    i.le = le;
+    i.leLen = ll;
+    i.leNum = ln;
     i.aclLen = al;
     i.aclNum = an;
     i.rom = rom;
     i.haveInfo = true;
     i.state = DG_READY;
   });
-  evlog("dongle: %04X:%04X maker %u hci %u.%04X lmp %u.%04X rom %d %s acl %ux%u", s_i.vid, s_i.pid, maker, v[1], s_i.hciRev,
-        v[4], s_i.lmpSub, rom, classic ? "BR/EDR" : "BLE only", al, an);
+  evlog("dongle: %04X:%04X maker %u hci %u.%04X lmp %u.%04X rom %d %s acl %ux%u le %ux%u", s_i.vid, s_i.pid, maker, v[1], s_i.hciRev,
+        v[4], s_i.lmpSub, rom, classic ? le ? "BR/EDR + BLE" : "BR/EDR" : "BLE only", al, an, ll, ln);
 }
 // ---------------- pairing and the link ----------------
 static void save_all() {
@@ -400,6 +424,8 @@ static bool setup_radio() {
   set1("class", 0x0C24, COD, 3);
   set1("page time", 0x0C18, PAGE, 2);
   set1("link policy", 0x080F, POLICY, 2);
+  static const uint8_t LEMASK[8] = {0x1F, 0, 0, 0, 0, 0, 0, 0};
+  if (s_i.le) set1("BLE events", 0x2001, LEMASK, 8);
   return set1("connectable", 0x0C1A, &SCAN, 1);
 }
 // ---------------- the network interface: lwIP <-> the link ----------------
@@ -506,11 +532,105 @@ static void nif_pump() {  // frames from lwIP to the link, as far as there is ro
   }
 }
 
+// ---------------- BLUETTI units over the dongle's BLE ----------------
+// The dongle stands in for the CoreS3 sub unit (bluetti_relay_alt): the same
+// frames, only not over a cable. Two queues: the Tab5's tasks -> the dongle task,
+// and the dongle task -> a slow task of its own (the key exchange takes a while
+// and must hold up neither the USB traffic nor the touch screen).
+struct Fr { uint8_t type, ch; uint16_t n; uint8_t d[]; };
+static QueueHandle_t s_leTx = nullptr, s_leRx = nullptr;
+static const uint8_t F_UP = 0x01, F_DOWN = 0x02;
+static bool fr_put(QueueHandle_t q, uint8_t type, uint8_t ch, const uint8_t *d, size_t n) {
+  if (!q || n > relay::MAX_PAYLOAD) return false;
+  Fr *f = (Fr *)heap_caps_malloc(sizeof(Fr) + n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!f) return false;
+  f->type = type;
+  f->ch = ch;
+  f->n = (uint16_t)n;
+  if (n) memcpy(f->d, d, n);
+  if (xQueueSend(q, &f, 0) != pdTRUE) { heap_caps_free(f); return false; }
+  return true;
+}
+static bool le_send(uint8_t type, uint8_t ch, const uint8_t *d, size_t n) {  // any task
+  if (!s_run || !fr_put(s_leTx, type, ch, d, n)) return false;
+  usb_host_client_unblock(s_cl);
+  return true;
+}
+static void le_task(void *) {
+  Fr *f;
+  for (;;) {
+    if (xQueueReceive(s_leRx, &f, portMAX_DELAY) != pdTRUE) continue;
+    if (f->type == F_UP) {
+      if (!bluetti_relay_alt(le_send, LeCore::MAXL)) evlog("dongle: a CoreS3 is there, no BLUETTI over the dongle");
+    } else if (f->type == F_DOWN) bluetti_relay_alt(nullptr, 0);
+    else bluetti_relay_alt_frame(f->type, f->ch, f->d, f->n);
+    heap_caps_free(f);
+  }
+}
+static void le_adv(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d, int n) {
+  char name[32];
+  int inUse;
+  uint16_t dev;
+  if (!bluetti_ble_adv_check(d, n, name, sizeof(name), &inUse, &dev)) return;
+  // each station once a second is enough (a report with a name goes through at once)
+  static struct { uint8_t mac[6]; int64_t at[2]; } T[24];
+  const int64_t now = esp_timer_get_time();
+  int k = -1, old = 0;
+  for (int i = 0; i < 24 && k < 0; i++) {
+    if (!memcmp(T[i].mac, mac, 6)) k = i;
+    if (T[i].at[0] + T[i].at[1] < T[old].at[0] + T[old].at[1]) old = i;
+  }
+  if (k < 0) { k = old; memset(&T[k], 0, sizeof(T[k])); memcpy(T[k].mac, mac, 6); }
+  int64_t &at = T[k].at[name[0] ? 1 : 0];
+  if (at && now - at < 1000000) return;
+  at = now;
+  uint8_t b[11 + 32];
+  memcpy(b, mac, 6);
+  b[6] = type;
+  b[7] = (uint8_t)(int8_t)rssi;
+  b[8] = (uint8_t)(int8_t)inUse;
+  b[9] = (uint8_t)dev;
+  b[10] = (uint8_t)(dev >> 8);
+  const size_t l = strlen(name);
+  memcpy(b + 11, name, l);
+  if (uxQueueMessagesWaiting(s_leRx) < 40) fr_put(s_leRx, relay::R_ADV, 0, b, 11 + l);
+}
+static void le_pump(int64_t ms, bool on) {
+  static bool up = false;
+  static int max = 0;
+  LeCore &e = *s_le;
+  Fr *f;
+  while (xQueueReceive(s_leTx, &f, 0) == pdTRUE) {
+    if (s_run) e.frame(f->type, f->ch, f->d, f->n);
+    heap_caps_free(f);
+  }
+  if (on != up && fr_put(s_leRx, on ? F_UP : F_DOWN, 0, nullptr, 0)) {
+    up = on;
+    max = LeCore::MAXL;
+    if (!on && s_run) for (int c = 0; c < LeCore::MAXL; c++) e.frame(relay::H_DISCONNECT, (uint8_t)c, nullptr, 0);
+    evlog("dongle: BLUETTI over the dongle %s", on ? "on" : "off");
+  }
+  if (!s_run) return;
+  e.setOn(on && !s_bye);
+  e.tick(ms);
+  if (up && e.limit != max) { max = e.limit; bluetti_relay_alt_max(max); }
+}
+
 static void run_link() {
   PanCore &c = *s_pan;
   c.reset();
   c.aclLen = s_i.aclLen;
-  c.aclNum = c.credits = s_i.aclNum;
+  c.aclNum = s_i.aclNum;
+  LeCore &le = *s_le;
+  le.aclLen = s_i.leLen;
+  le.aclNum = s_i.leNum;
+  if (!le.aclLen || !le.aclNum) {  // one lot of buffers for both sides: share it
+    le.aclLen = s_i.aclLen < 27 ? 27 : s_i.aclLen;
+    le.aclNum = s_i.aclNum > 3 ? s_i.aclNum / 2 : 1;
+    c.aclNum = s_i.aclNum > 1 ? s_i.aclNum - le.aclNum : 1;
+  }
+  c.credits = c.aclNum;
+  le.reset();
   for (int k = 0; k < 6; k++) c.own[k] = s_i.mac[5 - k];
   s_run = true;
   s_reqPair = s_reqForget = false;
@@ -545,6 +665,7 @@ static void run_link() {
     }
     c.tick(ms);
     c.kick();
+    le_pump(ms, s_leOn && s_i.le);
     {
       const bool net = c.st == PAN_UP && c.ip[0];
       if (s_nifUp && (!net || memcmp(nifIp, c.ip, 4))) nif_down();
@@ -583,8 +704,15 @@ static void run_link() {
     }
     hadLink = linkNow;
     if (phSig != c.phSig || memcmp(o.ip, c.ip, 4) || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
+        o.leOn != s_leOn || o.leUp != (s_leOn && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) ||
         o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
+        i.leOn = s_leOn;
+        i.leUp = s_leOn && i.le;
+        i.leLinks = le.links();
+        i.leMax = le.limit;
+        i.leErr = le.scanErr;
+        i.leAdv = le.advs;
         i.pan = c.st;
         i.panErr = c.lastErr;
         i.paired = c.have;
@@ -606,6 +734,7 @@ static void run_link() {
   }
   nif_down();
   s_run = false;
+  le_pump(0, false);
 }
 
 static void task(void *) {
@@ -645,6 +774,7 @@ static void load_on() {
   int32_t v = 0;
   if (nvs_open("dongle", NVS_READONLY, &h) != ESP_OK) return;
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
+  if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
   nvs_close(h);
 }
 static void nousb(esp_err_t e) {
@@ -659,7 +789,16 @@ void bluetti_dongle_start(void) {
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     void *m = heap_caps_calloc(1, sizeof(PanCore), caps);
     if (!s_acl) s_acl = (uint8_t *)heap_caps_malloc(ACL_BUF, caps);
-    if (!m || !s_acl) { heap_caps_free(m); return; }
+    void *m2 = heap_caps_calloc(1, sizeof(LeCore), caps);
+    if (!s_leTx) s_leTx = xQueueCreate(32, sizeof(Fr *));
+    if (!s_leRx) s_leRx = xQueueCreate(64, sizeof(Fr *));
+    if (!m || !m2 || !s_acl || !s_leTx || !s_leRx) { heap_caps_free(m); heap_caps_free(m2); return; }
+    s_le = new (m2) LeCore();
+    s_le->sendCmd = send_cmd;
+    s_le->sendAcl = send_acl;
+    s_le->emit = [](uint8_t t, uint8_t ch, const uint8_t *d, int n) { fr_put(s_leRx, t, ch, d, n); };
+    s_le->adv = le_adv;
+    s_le->log = [](const char *w, int ch, int v) { evlog("dongle: BLE %d: %s (%d)", ch, w, v); };
     s_pan = new (m) PanCore();
     s_pan->sendCmd = send_cmd;
     s_pan->sendAcl = send_acl;
@@ -690,11 +829,12 @@ void bluetti_dongle_start(void) {
     return;
   }
   s_started = true;
-  xTaskCreateWithCaps(task, "dongle", 6144, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  xTaskCreateWithCaps(le_task, "dongle_ble", 8192, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  xTaskCreateWithCaps(task, "dongle", 8192, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 void bluetti_dongle_boot(void) {
   load_on();
-  if (!s_on) return;
+  if (!s_on && !s_leOn) return;
   // Late: should it ever crash the Tab5, there is time to switch it off.
   xTaskCreateWithCaps([](void *) {
     vTaskDelay(pdMS_TO_TICKS(12000));
@@ -714,6 +854,14 @@ void bluetti_dongle_set_on(bool on) {
   nvs_handle_t h;
   if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
   nvs_set_i32(h, "on", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+void bluetti_dongle_le_set_on(bool on) {
+  s_leOn = on;
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "ble", on ? 1 : 0);
   nvs_commit(h);
   nvs_close(h);
 }

@@ -681,3 +681,18 @@ JA.update({"Trial: with no Wi-Fi the Tab5 uses this link for the weather, logs, 
 JA.update({"linked over Bluetooth": "Bluetooth で接続中",
  "on  -  links by itself when there is no Wi-Fi": "オン - Wi-Fi がないとき自動でつなぎます",
  "off  -  needs a USB Bluetooth dongle (trial)": "オフ - USB の Bluetooth ドングルが必要（試験）"})
+JA.update({
+ "BLUETTI OVER USB": "USB で BLUETTI 接続",
+ "on  -  %d units": "オン - %d 台",
+ "This dongle cannot do BLE": "このドングルは BLE に対応していません",
+ "This dongle can do BLE": "このドングルは BLE に対応しています",
+ "The dongle does not listen": "ドングルが検索を始められません",
+ "Listening...": "さがしています…",
+ "Works  -  %d units linked over the dongle": "動いています - ドングル経由で %d 台接続中",
+ "USE IT: ON": "使う：オン", "USE IT: OFF": "使う：オフ", "UNITS >": "機器一覧 >",
+ "This dongle holds %d links at most": "このドングルでつなげるのは %d 台までです",
+ "HEARD BY THE DONGLE": "ドングルで見つかった機器",
+ "To move a unit to the dongle: UNITS > SETTINGS of the unit > LINK: USB. New units go there by themselves when the Tab5's own links are full.": "機器をドングルに移すには：機器一覧 > その機器の設定 >「接続：USB」。Tab5 本体の枠がいっぱいのときは、新しい機器が自動でドングルに入ります。",
+ "LINK: USB": "接続：USB", "now via the USB dongle": "今は USB ドングル経由",
+})
+JA.update({"ADD: USB": "追加：USB", "AUTO: USB FIRST": "自動：USB 優先"})

@@ -20,4 +20,11 @@ int bluetti_relay_status(char *buf, int n);  // why it is not up (text; buf may 
 // on_stage(romflash::ST_*, percent). False: err holds a short English reason.
 bool bluetti_relay_flash(const uint8_t *img, size_t len, size_t keep_from, size_t keep_to,
                          void (*on_stage)(int st, int pct), char *err, size_t errn);
+// The USB Bluetooth dongle (bluetti_dongle.cpp) can take the CoreS3's place: it
+// speaks the same frames. False: a CoreS3 is there, the dongle is not used.
+typedef bool (*relay_alt_send)(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);
+bool bluetti_relay_alt(relay_alt_send send, int max);  // NULL = gone
+void bluetti_relay_alt_max(int max);
+void bluetti_relay_alt_frame(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);
+bool bluetti_relay_is_dongle(void);
 bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len);

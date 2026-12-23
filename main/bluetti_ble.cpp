@@ -951,6 +951,14 @@ static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int o
   return is;
 }
 
+bool bluetti_ble_adv_check(const uint8_t *data, int n, char *name, int nn, int *inUse, uint16_t *devId) {
+  struct ble_gap_disc_desc d;
+  memset(&d, 0, sizeof(d));
+  d.data = data;
+  d.length_data = (uint8_t)n;
+  return adv_bluetti_name(&d, name, nn, inUse, devId);
+}
+
 // ---- per-link GATT discovery ----
 static int on_dsc3(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val_handle,
                    const struct ble_gatt_dsc *dsc, void *arg);
@@ -2904,6 +2912,7 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
 // ---- units behind the CoreS3 sub unit (called from the relay task) ----
 static int s_rconn = -1;         // slot the CoreS3 is connecting right now
 static int64_t s_rconn_at = 0;
+static const char *via_name(void) { return bluetti_relay_is_dongle() ? "the dongle" : "CoreS3"; }
 static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) {
   int64_t now = esp_timer_get_time();
   if (s_rconn >= 0 && now - s_rconn_at > 30000000) {  // no answer: give up on it
@@ -2929,7 +2938,7 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
     a.type = d[6];
     memcpy(a.val, d, 6);
     link_prepare(si, &a);
-    conn_log("==== connect via CoreS3: slot %d [%s]", si, slots[si].name);
+    conn_log("==== connect via %s: slot %d [%s]", via_name(), si, slots[si].name);
     int c = relay_ch_take(si);
     s_rconn = si;
     s_rconn_at = now;
@@ -2955,7 +2964,7 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
         bluetti_relay_send(relay::H_DISCONNECT, ch, nullptr, 0);
         return;
       }
-      conn_log("CoreS3: connected, MTU=%u — waiting for crypto challenge", (unsigned)(d[6] | (d[7] << 8)));
+      conn_log("%s: connected, MTU=%u — waiting for crypto challenge", via_name(), (unsigned)(d[6] | (d[7] << 8)));
       lk.sub_us = now;
       lk.conn = RELAY_CONN + si;
       set_live(lk, false, true);
@@ -2963,7 +2972,7 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
     case relay::R_CONNECT_FAIL:
     case relay::R_DISCONNECTED:
       if (s_rconn == si) s_rconn = -1;
-      conn_log("CoreS3: slot %d (ch %d) %s (reason=%d)", si, ch, type == relay::R_DISCONNECTED ? "disconnected" : "connect failed",
+      conn_log("%s: slot %d (ch %d) %s (reason=%d)", via_name(), si, ch, type == relay::R_DISCONNECTED ? "disconnected" : "connect failed",
                len ? d[0] : 0);
       if (mine) free_link(lk);
       break;
@@ -2979,7 +2988,7 @@ static void relay_frame(uint8_t type, uint8_t ch, const uint8_t *d, size_t len) 
 }
 static void relay_state(bool up) {
   s_rconn = -1;
-  conn_log("CoreS3 sub unit %s", up ? "ready" : "gone");
+  conn_log("%s %s", bluetti_relay_is_dongle() ? "USB Bluetooth dongle" : "sub unit", up ? "ready" : "gone");
   if (!up)
     for (int i = 0; i < BLUETTI_MAX_UNITS; i++)
       if (L[i].in_use && L[i].relay) free_link(L[i]);

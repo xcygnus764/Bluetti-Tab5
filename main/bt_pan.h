@@ -185,7 +185,7 @@ class PanCore {
         break;
       case 0x13:  // packets sent on
         if (len >= 1 && len >= 1 + p[0] * 4)
-          for (int k = 0; k < p[0]; k++) credits += le16(p + 1 + k * 4 + 2);
+          for (int k = 0; k < p[0]; k++) if ((le16(p + 1 + k * 4) & 0x0FFF) == handle) credits += le16(p + 1 + k * 4 + 2);  // not those of the BLE links
         pumpAcl();
         break;
       case 0x01: inq = false; nextInq = now + 300; break;  // listened

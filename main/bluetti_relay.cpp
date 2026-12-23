@@ -45,9 +45,24 @@ static struct {  // firmware to write, handed to the relay task (it owns the por
 static volatile bool s_fl_req;
 static SemaphoreHandle_t s_fl_done;
 
-bool bluetti_relay_up(void) { return s_up; }
+static relay_alt_send volatile s_alt = nullptr;  // the USB Bluetooth dongle instead of a CoreS3
+static volatile int s_altMax = 0;
+bool bluetti_relay_alt(relay_alt_send send, int max) {
+  if (!s_on_state || (send && s_up)) return false;
+  const bool was = s_alt != nullptr;
+  s_altMax = max;
+  s_alt = send;
+  if (was != (send != nullptr)) s_on_state(send != nullptr);
+  return true;
+}
+void bluetti_relay_alt_max(int max) { s_altMax = max; }
+void bluetti_relay_alt_frame(uint8_t type, uint8_t ch, const uint8_t *data, size_t len) {
+  if (s_alt) s_on_frame(type, ch, data, len);
+}
+bool bluetti_relay_is_dongle(void) { return s_alt != nullptr; }
+bool bluetti_relay_up(void) { return s_up || s_alt; }
 bool bluetti_relay_mismatch(void) { return s_mismatch; }
-int bluetti_relay_max_links(void) { return s_up ? s_max : 0; }
+int bluetti_relay_max_links(void) { return s_alt ? s_altMax : s_up ? s_max : 0; }
 // What is wrong while it is not up, for the DEVICE screen. Returns a number that
 // changes with the text.
 int bluetti_relay_status(char *buf, int n) {
@@ -67,7 +82,7 @@ int bluetti_relay_status(char *buf, int n) {
   return st + 8 * s_errs;
 }
 
-bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len) {
+static bool usb_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len) {
   if (!s_tx_lock) return false;
   uint8_t f[relay::MAX_FRAME];
   size_t n = relay::encode(f, type, ch, data, len);
@@ -76,6 +91,11 @@ bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t le
   bool ok = s_dev && !s_gone && cdc_acm_host_data_tx_blocking(s_dev, f, n, 300) == ESP_OK;
   xSemaphoreGive(s_tx_lock);
   return ok;
+}
+
+bool bluetti_relay_send(uint8_t type, uint8_t ch, const uint8_t *data, size_t len) {
+  relay_alt_send a = s_alt;
+  return a ? a(type, ch, data, len) : usb_send(type, ch, data, len);
 }
 
 static bool on_rx(const uint8_t *data, size_t len, void *) {
@@ -245,7 +265,7 @@ static void relay_task(void *) {
           if (type == relay::R_HELLO && len >= 2) {
             s_mismatch = d[0] != relay::PROTO_VER;
             s_max = d[1];
-            if (!s_mismatch) {
+            if (!s_mismatch && !s_alt) {
               set_up(false);  // it restarted: its links are gone
               set_up(true);
               fails = 0;
@@ -261,7 +281,7 @@ static void relay_task(void *) {
       if (now - last_tx >= 1000000) {
         last_tx = now;
         uint8_t v = s_up ? (uint8_t)bluetti_ble_unit_count() : relay::PROTO_VER;
-        bluetti_relay_send(s_up ? relay::H_PING : relay::H_HELLO, 0, &v, 1);
+        usb_send(s_up ? relay::H_PING : relay::H_HELLO, 0, &v, 1);
       }
     }
     set_up(false);

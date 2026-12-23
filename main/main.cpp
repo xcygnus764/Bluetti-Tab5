@@ -1406,7 +1406,7 @@ static void bleDotsRefresh() {  // ~2x a second, whatever screen is shown
       for (int k = 0; k < max && o < (int)sizeof(t) - 4; k++)
         o += snprintf(t + o, sizeof(t) - o, "%s", k < on[0] ? "\xE2\x97\x8F" : "\xE2\x97\x8B");  // ● / ○
     } else {
-      snprintf(t, sizeof(t), "%s %d/%d", s == 0 ? "B" : "S", on[s], s == 0 ? bluetti_c6_links() : bluetti_relay_max_links());
+      snprintf(t, sizeof(t), "%s %d/%d", s == 0 ? "B" : bluetti_relay_is_dongle() ? "U" : "S", on[s], s == 0 ? bluetti_c6_links() : bluetti_relay_max_links());
     }
     bool dots = s == 0 && !bluetti_relay_up();  // the dots in the smaller font: clear of the battery text
     if (strcmp(lv_label_get_text(g_bleTag[s]), t) != 0) setTxt(g_bleTag[s], t, dots ? &lv_font_montserrat_20 : &lv_font_montserrat_28);
@@ -2926,7 +2926,7 @@ static void showOverview() {
     snprintf(t, sizeof(t), "Unit %d  %.23s", i + 1, connected ? u.model : "...");
     lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
     if (int via = bluetti_ble_slot_via(i)) {  // which radio carries it
-      lv_obj_t *vl = lbl(c, via == 2 ? "S3" : "T5", via == 2 ? C_SKY : C_DIM, &lv_font_montserrat_14, 0, 0);
+      lv_obj_t *vl = lbl(c, via == 2 ? bluetti_relay_is_dongle() ? "USB" : "S3" : "T5", via == 2 ? C_SKY : C_DIM, &lv_font_montserrat_14, 0, 0);
       lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -24, 28);
     }
     char soc[16];
@@ -4027,6 +4027,7 @@ static void onRestoreNow(lv_event_t *) {
   }
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
+static void showUsbBle();  // BLUETTI units over the same dongle
 static void showDongle();  // iPhone hotspot over a USB Bluetooth dongle (defined below)
 static void showAlsTh();  // light switch level (defined below)
 static void showUpdate();
@@ -4675,6 +4676,10 @@ static void showSettings() {
     const bool up = dg.pan == 4;
     setRow(list, y, "IPHONE HOTSPOT", up ? "linked over Bluetooth" : bluetti_dongle_is_on() ? "on  -  links by itself when there is no Wi-Fi" : "off  -  needs a USB Bluetooth dongle (trial)",
            up || bluetti_dongle_is_on() ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showDongle(); });
+    char us[64];
+    if (dg.leUp) snprintf(us, sizeof(us), "on  -  %d units", dg.leLinks);
+    else snprintf(us, sizeof(us), "%s", dg.leOn ? "on" : "off  -  needs a USB Bluetooth dongle (trial)");
+    setRow(list, y, "BLUETTI OVER USB", us, dg.leUp ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showUsbBle(); });
   }
   {
     char nk[24];
@@ -4728,9 +4733,10 @@ static void showSettings() {
   setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
   {
     char rs[64];
-    if (bluetti_relay_up()) snprintf(rs, sizeof(rs), "running  -  %d / %d units", bluetti_ble_relay_links(), bluetti_relay_max_links());
+    const bool s3 = bluetti_relay_up() && !bluetti_relay_is_dongle();
+    if (s3) snprintf(rs, sizeof(rs), "running  -  %d / %d units", bluetti_ble_relay_links(), bluetti_relay_max_links());
     else snprintf(rs, sizeof(rs), "not connected  -  write its program here");
-    setRow(list, y, "CORES3 SUB UNIT", rs, bluetti_relay_up() ? C_GREEN : C_LIGHT, true, onSubFwOpen);
+    setRow(list, y, "CORES3 SUB UNIT", rs, s3 ? C_GREEN : C_LIGHT, true, onSubFwOpen);
   }
   setRow(list, y, "DIAGNOSTICS", "register survey, frame log  (for development)", C_LIGHT, true,
          [](lv_event_t *) { showDiag(); });
@@ -6532,7 +6538,7 @@ static void showDevice() {
     }
     // which radio carries it: large, on the status row (was a small note top right)
     if (int via = bluetti_ble_slot_via(i)) {
-      lv_obj_t *vl = lbl(p, via == 2 ? "CoreS3" : "Tab5", via == 2 ? C_SKY : C_LIGHT, &lv_font_montserrat_28, 0, 0);
+      lv_obj_t *vl = lbl(p, via == 2 ? bluetti_relay_is_dongle() ? "USB" : "CoreS3" : "Tab5", via == 2 ? C_SKY : C_LIGHT, &lv_font_montserrat_28, 0, 0);
       lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -16, 64);
     }
     lv_obj_t *gear = lbl(p, "SETTINGS >", C_SKY, &lv_font_montserrat_14, 0, 0);
@@ -6558,7 +6564,7 @@ static void showDevice() {
   if (bluetti_relay_up()) {  // which radio the next added unit uses
     lv_obj_t *ar = panel(scr, 930, 62, 150, 92, 0x082630, C_SKY);
     lv_obj_set_style_border_width(ar, 2, 0);
-    lv_obj_t *arl = lbl(ar, g_addRoute == BT_ROUTE_TAB5 ? "ADD: TAB5" : g_addRoute == BT_ROUTE_CORES3 ? "ADD: CORES3" : "ADD: AUTO",
+    lv_obj_t *arl = lbl(ar, g_addRoute == BT_ROUTE_TAB5 ? "ADD: TAB5" : g_addRoute == BT_ROUTE_CORES3 ? bluetti_relay_is_dongle() ? "ADD: USB" : "ADD: CORES3" : "ADD: AUTO",
                         C_SKY, &lv_font_montserrat_20, 0, 0);
     lv_obj_center(arl);
     clk(ar, onAddRoute, LV_EVENT_CLICKED, nullptr);
@@ -6622,7 +6628,8 @@ static void showDevice() {
     lbl(p, name, reg ? C_DIM : C_LIGHT, &lv_font_montserrat_28, 18, 10);
     lbl(p, mac, C_DIM, &lv_font_montserrat_20, 18, 52);
     char rs[24];
-    static const char *const by[4] = {"", "T5  ", "S3  ", "T5+S3  "};  // who hears it
+    static const char *const byS[4] = {"", "T5  ", "S3  ", "T5+S3  "}, *const byU[4] = {"", "T5  ", "USB  ", "T5+USB  "};  // who hears it
+    const char *const *by = bluetti_relay_is_dongle() ? byU : byS;
     snprintf(rs, sizeof(rs), "%s%d dBm", bluetti_relay_up() ? by[bluetti_ble_nearby_via(i) & 3] : "", rssi);
     lv_obj_t *rl = lbl(p, rs, C_DIM, &lv_font_montserrat_20, 0, 0);
     lv_obj_align(rl, LV_ALIGN_BOTTOM_RIGHT, -18, -12);
@@ -6652,12 +6659,12 @@ static void showDevice() {
     bool up = bluetti_relay_up();
     lv_obj_t *rb = panel(scr, 470, 668, 420, 50, 0x0C141B, up ? C_GREEN : C_PANEL_BD);
     char t[80];
-    if (up) snprintf(t, sizeof(t), "CORES3 %d/%d", bluetti_ble_relay_links(), bluetti_relay_max_links());
+    if (up) snprintf(t, sizeof(t), "%s %d/%d", bluetti_relay_is_dongle() ? "USB" : "CORES3", bluetti_ble_relay_links(), bluetti_relay_max_links());
     else bluetti_relay_status(t, sizeof(t));
     lv_obj_t *sl = lbl(rb, t, up ? C_GREEN : C_DIM, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(sl, LV_ALIGN_LEFT_MID, 14, 0);  // writing its firmware: SETTINGS > CORES3 SUB UNIT
     lv_obj_t *pb = panel(scr, 900, 668, 340, 50, 0x0C141B, C_PANEL_BD);
-    lv_obj_t *pl = lbl(pb, bluetti_ble_prefer_relay() ? "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
+    lv_obj_t *pl = lbl(pb, bluetti_ble_prefer_relay() ? bluetti_relay_is_dongle() ? "AUTO: USB FIRST" : "AUTO: CORES3 FIRST" : "AUTO: TAB5 FIRST", C_SKY,
                        &lv_font_montserrat_28, 0, 0);
     lv_obj_center(pl);
     clk(pb, onPreferRelay, LV_EVENT_CLICKED, nullptr);
@@ -6943,6 +6950,89 @@ static void dongleErr(char *b, size_t n, int e) {
   else if (e == 0x3000) snprintf(b, n, "No answer in time");
   else if (e >= 0x1000) snprintf(b, n, "The iPhone closed or refused the hotspot link (%s). Is Allow Others to Join on?", h);
   else snprintf(b, n, "Last time it ended with code %d", e);
+}
+// More BLUETTI units over the USB Bluetooth dongle: it stands in for the CoreS3
+// sub unit. Which unit goes over it: the unit's own page (LINK: USB).
+static void showUsbBle() {
+  g_pendingShow = showUsbBle;
+  g_screen = 2;
+  bluetti_dongle_start();
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "BLUETTI OVER USB", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  dongle_info_t d;
+  bluetti_dongle_info(&d);
+  g_dongleSig = d.sig;
+  const bool ok = d.state == DG_READY;
+  const char *m = "";
+  uint32_t col = C_AMBER;
+  char b[160];
+  switch (d.state) {
+    case DG_OFF:
+    case DG_WAIT: m = "Plug the dongle into USB-A"; break;
+    case DG_NOUSB: m = "The USB port did not start"; break;
+    case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
+    case DG_ASKING: m = "Dongle found - asking it..."; break;
+    case DG_FAILED: m = "The dongle does not answer properly"; break;
+    case DG_READY:
+      if (!d.le) m = "This dongle cannot do BLE";
+      else if (!d.leOn) { m = "This dongle can do BLE"; col = C_GREEN; }
+      else if (d.leErr) m = "The dongle does not listen";
+      else if (!d.leAdv) { m = "Listening..."; col = C_SKY; }
+      else { snprintf(b, sizeof(b), "Works  -  %d units linked over the dongle", d.leLinks); m = b; col = C_GREEN; }
+      break;
+  }
+  lbl(scr, m, col, &lv_font_montserrat_28, 250, 126);
+  if ((ok && d.le) || d.leOn) {
+    static bool s_next;
+    s_next = !d.leOn;
+    clk(tetherBtn(scr, 250, 180, 300, d.leOn ? "USE IT: ON" : "USE IT: OFF", d.leOn ? C_GREEN : C_GRAY, true),
+        [](lv_event_t *) { bluetti_dongle_le_set_on(s_next); }, LV_EVENT_CLICKED, nullptr);
+    if (d.leOn) clk(tetherBtn(scr, 570, 180, 300, "UNITS >", C_CYAN, true), [](lv_event_t *) { showDevice(); }, LV_EVENT_CLICKED, nullptr);
+  }
+  int y = 262;
+  if (d.leUp && d.leMax < 8) { snprintf(b, sizeof(b), "This dongle holds %d links at most", d.leMax); lbl(scr, b, C_AMBER, &lv_font_montserrat_28, 250, y); y += 44; }
+  if (d.leUp) {  // the stations it hears
+    lbl(scr, "HEARD BY THE DONGLE", C_DIM, &lv_font_montserrat_20, 250, y);
+    y += 32;
+    int shown = 0;
+    for (int i = 0; i < bluetti_ble_nearby_count() && shown < 7; i++) {
+      if (!(bluetti_ble_nearby_via(i) & 2)) continue;
+      char mac[20], name[32];
+      int rssi = 0, inUse = -1;
+      bool reg = false;
+      if (!bluetti_ble_nearby_get(i, mac, sizeof(mac), name, sizeof(name), &rssi, &reg, &inUse)) continue;
+      const int sl = bluetti_ble_nearby_slot(i);
+      snprintf(b, sizeof(b), "%s%s   %d dBm", name[0] ? name : "BLUETTI", sl >= 0 && bluetti_ble_slot_via(sl) == 2 ? "  (USB)" : "", rssi);
+      lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 270, y);
+      y += 40;
+      shown++;
+    }
+    if (!shown) { lbl(scr, "-", C_DIM, &lv_font_montserrat_28, 270, y); y += 40; }
+  }
+  y = y + 12 > 560 ? y + 12 : 560;
+  if (y < 640) {
+    lv_obj_t *l = lbl(scr, "To move a unit to the dongle: UNITS > SETTINGS of the unit > LINK: USB. New units go there by themselves when the Tab5's own links are full.", C_LIGHT, &lv_font_montserrat_20, 250, y);
+    lv_obj_set_width(l, 1000);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  }
+  if (d.err[0]) lbl(scr, d.err, C_AMBER, &lv_font_montserrat_20, 250, 640);
+  if (d.haveInfo) {
+    snprintf(b, sizeof(b), "Dongle %04X:%04X   %04X rev %04X ROM %d   BLE %ux%u", d.vid, d.pid, d.lmpSub, d.hciRev, d.rom, d.leLen, d.leNum);
+    lbl(scr, b, C_DIM, &lv_font_montserrat_20, 250, 676);
+  }
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+  static uint32_t s_drawn;
+  s_drawn = lv_tick_get();
+  g_screenTick = []() {
+    dongle_info_t n;
+    bluetti_dongle_info(&n);
+    const uint32_t age = lv_tick_elaps(s_drawn);
+    if (((n.sig != g_dongleSig && age > 900) || (n.leUp && age > 4000)) && !uiBusy()) showUsbBle();
+  };
 }
 static void showDongle() {
   g_pendingShow = showDongle;
@@ -7841,9 +7931,10 @@ static void showSlot() {
     int via = bluetti_ble_slot_via(g_slotEdit);
     lv_obj_t *vb = panel(scr, 840, 402, 300, 56, 0x0C141B, C_CYAN);
     lv_obj_set_style_border_width(vb, 2, 0);
-    lv_obj_center(lbl(vb, rn[bluetti_ble_slot_route(g_slotEdit)], C_CYAN, &lv_font_montserrat_28, 0, 0));
+    const bool usb = bluetti_relay_is_dongle();
+    lv_obj_center(lbl(vb, usb && bluetti_ble_slot_route(g_slotEdit) == BT_ROUTE_CORES3 ? "LINK: USB" : rn[bluetti_ble_slot_route(g_slotEdit)], C_CYAN, &lv_font_montserrat_28, 0, 0));
     clk(vb, onRoute, LV_EVENT_CLICKED, nullptr);
-    lbl(scr, via == 2 ? "now via CoreS3" : via == 1 ? "now via Tab5" : "not linked", C_DIM, &lv_font_montserrat_14, 840, 464);
+    lbl(scr, via == 2 ? usb ? "now via the USB dongle" : "now via CoreS3" : via == 1 ? "now via Tab5" : "not linked", C_DIM, &lv_font_montserrat_14, 840, 464);
   }
   stepperRow(scr, 250, 258, "AC STANDBY POWER", bluetti_ble_slot_sb_ac(g_slotEdit), "W", 1, onSbAcDelta);
   stepperRow(scr, 250, 386, "DC STANDBY POWER", bluetti_ble_slot_sb_dc(g_slotEdit), "W", 1, onSbDcDelta);

@@ -141,6 +141,7 @@ bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, i
                             int *inUse);  // *inUse: -1 unknown, 0 free, 1 already connected elsewhere
 int bluetti_ble_nearby_slot(int i);   // registered unit index of nearby entry i, -1 if not registered
 int bluetti_ble_nearby_age_s(int i);  // seconds since entry i was last heard, -1 unknown
+bool bluetti_ble_adv_check(const uint8_t *data, int n, char *name, int nn, int *inUse, uint16_t *devId);  // is this advert a BLUETTI
 int bluetti_ble_nearby_via(int i);  // who hears it now: bit0 Tab5, bit1 CoreS3 sub unit
 // ---- which radio carries a unit ----
 typedef enum { BT_ROUTE_AUTO = 0, BT_ROUTE_TAB5, BT_ROUTE_CORES3 } bt_route_t;

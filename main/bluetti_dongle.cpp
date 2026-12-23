@@ -33,6 +33,7 @@ static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = false;
 static volatile int64_t s_forceUntil = 0;
+static volatile bool s_bye = false;
 static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
 static bool s_run = false;            // the set-up is through: events go to s_pan
 
@@ -568,11 +569,12 @@ static void run_link() {
     at = ms;
     // On the home Wi-Fi the iPhone is left alone.
     const bool home = bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
+    if (s_bye) { c.setWant(false); continue; }
     if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home);
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
-    if (hadLink && !linkNow) {  // the story of the link that just ended, in two lines
+    if (hadLink && !linkNow && s_pan->trace[0]) {  // the story of the link that just ended, in two lines
       const char *t = s_pan->trace;
       const size_t l = strlen(t);
       evlog("dongle: %.110s", t);
@@ -699,6 +701,11 @@ void bluetti_dongle_boot(void) {
     bluetti_dongle_start();
     vTaskDeleteWithCaps(nullptr);
   }, "dongle_boot", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void bluetti_dongle_bye(void) {
+  if (!s_run) return;
+  s_bye = true;
+  vTaskDelay(pdMS_TO_TICKS(700));
 }
 bool bluetti_dongle_is_on(void) { return s_on; }
 void bluetti_dongle_set_on(bool on) {

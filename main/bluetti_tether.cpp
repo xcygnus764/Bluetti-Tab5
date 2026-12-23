@@ -402,8 +402,8 @@ static void task(void *) {
     if (s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_result() == 1) homeSeen = ms;
     in.nearHome = in.haveHome && lastHs && ms - homeSeen < 180000;
     in.homeTrying = in.haveHome && !online && bluetti_wifi_slot() == 1 - hs && bluetti_wifi_joining();
-    // The Bluetooth link wakes the phone's Wi-Fi hotspot (seen 2026-12-24): look for
-    // it at once and every 2 s in the first 3 minutes, later every 15 s.
+    // The Bluetooth link carries the net. The phone's Wi-Fi hotspot is faster but not
+    // always on the air: look at once, every 3 s in the first minute, then every 15 s.
     static int64_t btAt = 0;
     static bool btWas = false;
     const bool bt = bluetti_net_is_bt();
@@ -411,7 +411,14 @@ static void task(void *) {
     in.phoneNow = in.bt && !btWas;
     if (bt && !btWas) btAt = ms;
     btWas = bt;
-    in.relook = !mode4 ? 60000 : !bt ? 10000 : ms - btAt < 180000 ? 2000 : 15000;
+    in.relook = !mode4 ? 60000 : !bt ? 10000 : ms - btAt < 60000 ? 3000 : 15000;
+    static bool btTold = true;
+    if (in.phoneNow) btTold = false;
+    if (!btTold && ms - btAt > 60000) {
+      btTold = true;
+      if (bt) evlog("tether: 60 s after the Bluetooth link the phone's Wi-Fi is not on the air");
+    }
+
     bluetti_wifi_near_home(in.on && in.nearHome && !bluetti_net_is_bt());
     in.paused = s_pause || bluetti_ble_is_quiet();
     in.online = online;

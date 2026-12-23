@@ -10,7 +10,7 @@ static std::deque<std::pair<uint16_t, V>> cmds;
 static std::deque<V> acls;
 static uint8_t PH[6] = {1, 2, 3, 4, 5, 6}, KEY[16] = {7};
 static int saved = 0, bad = 0;
-static V big; static int64_t T = 0; static int dh = 0, echo = 0, replies = 0;
+static V big; static int64_t T = 0; static int shy = 0, dh = 0, echo = 0, replies = 0;
 static uint16_t chk(const uint8_t *d, int n) { uint32_t s = 0; for (int k = 0; k < n; k += 2) s += d[k] << 8 | d[k + 1]; while (s >> 16) s = (s & 0xFFFF) + (s >> 16); return ~s; }
 #define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
 static bool known = true, near_ = true, refusePan = false, pendFirst = true; static bool linked = false;
@@ -56,6 +56,7 @@ static void world() {
           if (sdp) { l2(0x40, {6, 0, 1, 0, 17, 0x35, 5, 0x1A, 0, 0, 1, 0, 3, 0xF0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0}, 9); } } }
       else if (cid == 0x70) sdpAns = V(d, d + n);
       else if (cid == 0x71) { if (d[0] == 1 && d[1] == 1) { V want = {1, 1, 2, 0x11, 0x16, 0x11, 0x15}; CK(V(d, d + n) == want); l2(panCid, {1, 3, 0, 0}); l2(panCid, {1, 2, 0, 0}); }
+        else if (d[0] == 0 && shy > 0) { shy--; sig(6, 77, {panCid, (uint8_t)0, 0x71, 0}); }
         else if (d[0] == 0 && d[13] == 8 && d[14] == 0) { CK(chk(d + 15, 20) == 0);
           if (d[24] == 17) { CK(d[38] == 67 && (int)(d[17] << 8 | d[18]) == n - 15); uint8_t *b = d + 43; CK(b[242] == 1 || b[242] == 3); dh++;
             V r(3 + 28 + 240, 0); r[0] = 2; r[1] = 8; uint8_t *p = r.data() + 3; p[0] = 0x45; p[9] = 17; p[23] = 68; uint8_t *q = p + 28; q[0] = 2; memcpy(q + 4, b + 4, 4); q[16] = 172; q[17] = 20; q[18] = 10; q[19] = 7;
@@ -91,6 +92,7 @@ int main() {
   c.setWant(false); world(); run(60); CK(c.st == PAN_IDLE && !linked);                      // home: let go and stay away
   c.setWant(true); refusePan = true; run(30); CK(c.lastErr == 0x1002 && c.st != PAN_UP); refusePan = false; run(40); CK(c.st == PAN_UP);
   c.setWant(false); world(); c.setWant(true); T += 60000; c.tick(T); c.setWant(false); world(); CK(!linked && c.st == PAN_IDLE); c.setWant(true); run(40); CK(c.st == PAN_UP);
+  linked = false; ev(5, {0, 0x0B, 0, 8}); shy = 3; run(8); CK(linked && c.st == PAN_UP && c.ip[3] == 7 && shy == 0);  // a sleepy iPhone: up again within seconds
   linked = false; ev(5, {0, 0x0B, 0, 8}); known = false; run(30); CK(c.keyLost && c.st != PAN_UP);
   c.setWant(false); c.setPairing(true); run(3); c.pick(0); world(); CK(c.ask); c.answer(false); world(); CK(saved == 1);
   srand(1); for (int k = 0; k < 300000; k++) { V a(rand() % 60 + 1); for (auto &b : a) b = rand(); if (a.size() > 8 && k % 2) { a[0] = 0x0B; a[1] = 0x20; a[2] = a.size() - 4; a[3] = 0; a[4] = a.size() - 8; a[5] = 0; a[6] = k % 4 == 0 ? 0x40 + k % 3 : k % 4 == 1 ? 1 : 0x40; if (a.size() > 40 && k % 3 == 0) { a[8] = 2; a[9] = 8; a[10] = k & 8 ? 6 : 0; a[11] = 0x45; a[20] = k & 16 ? 17 : 1; } a[7] = 0; } c.onAcl(a.data(), a.size()); acls.clear(); cmds.clear(); c.credits = 4; } c.credits = 0; c.reset(); complete(0); CK(c.credits == c.aclNum);

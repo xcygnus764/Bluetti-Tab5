@@ -30,6 +30,7 @@
 
 #include "nimble/nimble_port.h"
 #include "bluetti_tether.h"
+#include "bluetti_dongle.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -530,6 +531,7 @@ void bluetti_ble_disconnect(int idx) {
 // go out on-air. Nothing is re-enabled; the reboot follows.
 static volatile bool s_ble_started = false;
 void bluetti_ble_prepare_reboot(void) {
+  bluetti_dongle_bye();
   s_shutdown = true;
   if (!s_ble_started) return;  // the radio was never started (update start-up)
   ble_gap_disc_cancel();

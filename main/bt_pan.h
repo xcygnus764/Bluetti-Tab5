@@ -149,6 +149,10 @@ class PanCore {
       }
     }
     if (inq && now - inqAt > 9000) inq = false;
+    if (reAt && now >= reAt) {
+      reAt = 0;
+      if (st == PAN_OPENING && handle != 0xFFFF) openPan();
+    }
     if (openAt && now >= openAt) {
       openAt = 0;
       if (handle != 0xFFFF && want && st == PAN_IDLE) secureOrOpen();
@@ -306,7 +310,8 @@ class PanCore {
   uint8_t mac[6], askMac[6];
   int64_t now = 0, t0 = 0, nextTry = 0, cmdAt = 0, openAt = 0, arpAt = 0;
   bool inq = false, picked = false;
-  int naming = -1;
+  int naming = -1, reopens = 0;
+  int64_t reAt = 0;
   int64_t nextInq = 0, inqAt = 0, nameAt = 0;
   int tries = 0;
   struct Cmd { uint16_t op; uint8_t n, p[24]; } q[12];
@@ -393,7 +398,7 @@ class PanCore {
   }
   void later(int err) {
     lastErr = err;
-    static const int S[5] = {5, 10, 20, 30, 30};
+    static const int S[5] = {2, 3, 5, 15, 30};
     nextTry = now + S[tries > 4 ? 4 : tries] * 1000;
     if (tries < 5) tries++;
   }
@@ -420,7 +425,8 @@ class PanCore {
     if (wasUp) lastUpSec = (int)((now - upSince) / 1000);
     handle = 0xFFFF;
     enc = justPaired = picked = false;
-    openAt = 0;
+    openAt = reAt = 0;
+    reopens = 0;
 
     ah = at;
     asmN = 0;
@@ -564,7 +570,19 @@ class PanCore {
         if (c) {
           const bool pan = c->psm == 0x000F;
           c->used = false;
-          if (pan && st != PAN_IDLE) fail(0x2FFF);  // it closed the network link
+          if (pan && st != PAN_IDLE) {
+            // An iPhone whose hotspot rested closes the first try within a second,
+            // while it starts sharing: ask again on the same link, that takes it.
+            if (dSt != 3 && reopens < 8) {
+              reopens++;
+              note("asking again", reopens);
+              go(PAN_OPENING);
+              reAt = now + 800;
+              dSt = 0;
+            } else {
+              fail(0x2FFF);  // it closed the network link
+            }
+          }
         }
         break;
       }
@@ -803,8 +821,7 @@ class PanCore {
     eth(f, 28 + bl, nullptr, 0x0800);
     tr('>', 'd', req ? 3 : 1);
     if (!req) dSt = 1;
-    static const int W[5] = {1500, 3000, 5000, 10000, 20000};
-    dAt = now + W[dTry > 4 ? 4 : dTry];
+    dAt = now + (dTry < 20 ? 2000 : 10000);  // the iPhone answers once its own net is up
     dTry++;
   }
   void dhcpIn(const uint8_t *b, int n) {
@@ -832,6 +849,7 @@ class PanCore {
       memcpy(ip, b + 16, 4);
       memcpy(gw, r[0] ? r : sv, 4);
       dSt = 3;
+      reopens = 0;
       if (lease > 86400) lease = 86400;
       if (lease < 120) lease = 120;
       dRenew = now + (int64_t)lease * 500;

@@ -6283,11 +6283,22 @@ static void onCsDel(lv_event_t *e) {
   snprintf(p, sizeof(p), "/api/del?st=%d", st);
   csSend(p);
 }
+static bool g_csFw = false;  // UPDATE was tapped once
+static void onCsFw(lv_event_t *) {  // the child loads its newest program itself (its Wi-Fi comes on for it)
+  if (!g_csFw) {
+    g_csFw = true;
+    showChildSet();
+    return;
+  }
+  g_csFw = false;
+  csSend("/api/fw?a=apply");
+}
 static void onCsAdd(lv_event_t *) { showChildNear(); }
 static void onCsBack(lv_event_t *) { showDpc(); }
 static void onChildSetOpen(lv_event_t *e) {
   g_csK = (int)(intptr_t)lv_event_get_user_data(e);
   g_csDel = -1;
+  g_csFw = false;
   bluetti_dpc_cfg_request(g_csK);
   showChildSet();
 }
@@ -6327,6 +6338,9 @@ static void showChildSet() {
     lbl(scr, "reading from the CoreS3...", C_AMBER, &lv_font_montserrat_28, 250, 160);
     return;
   }
+  csBtn(scr, 250, 650, 420, 60, g_csFw ? "SURE? ITS UNITS PAUSE 3 MIN" : "UPDATE THE CORES3 (WI-FI)", g_csFw ? C_AMBER : C_SKY, onCsFw, 0);
+  snprintf(t, sizeof(t), "now %s", bluetti_dpc_version(k));
+  lbl(scr, t, C_DIM, &lv_font_montserrat_20, 690, 668);
   // display
   lbl(scr, "DISPLAY", C_DIM, &lv_font_montserrat_20, 250, 124);
   static const char *const LANG[2] = {"JAPANESE", "ENGLISH"};

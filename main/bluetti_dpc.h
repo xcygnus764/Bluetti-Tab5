@@ -117,4 +117,8 @@ typedef struct {
 } dpc_near_t;
 void bluetti_dpc_near_request(int k);  // ask again every few seconds while the list is shown
 bool bluetti_dpc_near_list(int k, dpc_near_t *out);
+// The children's own logs (their Wi-Fi rests while they are linked): fetched over
+// Bluetooth, blocks the caller up to timeoutMs, then read with _log_get.
+void bluetti_dpc_logs_fetch(int timeoutMs);
+int bluetti_dpc_log_get(int k, const char **p);  // bytes (0 = none), valid until the next fetch
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

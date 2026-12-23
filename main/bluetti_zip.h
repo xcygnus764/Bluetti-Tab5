@@ -17,6 +17,7 @@
 #include "miniz.h"  // ROM deflate (tdefl), no flash code
 #include "esp_heap_caps.h"
 #include "bluetti_ble.h"
+#include "bluetti_dpc.h"
 
 struct ZipW {
   bool (*sink)(void *ctx, const void *p, size_t n) = nullptr;  // false: stop
@@ -193,6 +194,17 @@ static inline void bluetti_log_zip(ZipW &z, const char *connlog, int connlen) {
     if (!on) t += "  (none heard)\n";
     z.begin("NEARBY.TXT", now);
     z.data(t.data(), t.size());
+    z.end();
+  }
+  bluetti_dpc_logs_fetch(25000);  // the CoreS3s linked over Bluetooth: their logs come along
+  for (int k = 0; k < bluetti_dpc_count(); k++) {
+    const char *p = nullptr;
+    int n = bluetti_dpc_log_get(k, &p);
+    if (n <= 0) continue;
+    char nm[24];
+    snprintf(nm, sizeof(nm), "CORES3_%d.TXT", bluetti_dpc_num(k));
+    z.begin(nm, now);
+    z.data(p, n);
     z.end();
   }
   char *buf = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // not internal RAM

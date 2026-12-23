@@ -1,5 +1,6 @@
 // Standalone CoreS3s looked after by the Tab5 (see bluetti_dpc.h).
 #include "bluetti_dpc.h"
+#include <time.h>
 #include "bluetti_ble.h"
 #include "bluetti_wifi.h"
 #include "bluetti_web.h"
@@ -71,6 +72,8 @@ struct Reg {
   uint16_t mtu, hReq, hRsp, s0, s1;
   char nonce[20];
   uint32_t seq;
+  int64_t viaAt;  // last told that this Tab5 passes on its logs and clock (0 = not yet)
+  bool via;       // it knows that request (CoreS3 2026-12-23j on): its Wi-Fi rests while linked
   bool toldUrl;  // told it where this Tab5's page is (for its own page's link)
   bool waiting;
   int kind;  // 0 units, 1 switch
@@ -582,6 +585,8 @@ static int link_gap(struct ble_gap_event *event, void *arg) {
           g.nonce[0] = 0;
           g.seq = 0;
           g.toldUrl = false;
+          g.viaAt = 0;
+          g.via = false;
           g.waiting = false;
           g.rxn = 0;
           if (ble_gattc_exchange_mtu(g.conn, l_mtu, nullptr) != 0) l_mtu(g.conn, nullptr, 23, nullptr);
@@ -698,6 +703,7 @@ static bool takeUnits(int k, const char *body, dpc_net_t via) {
   taskENTER_CRITICAL(&s_mux);
   Reg &r = s_reg[k];
   if (ipNew) snprintf(r.ip, sizeof(r.ip), "%s", ip);
+  if (!ip[0] && r.via && strstr(body, "\"ip\":\"\"")) r.ip[0] = 0;  // its Wi-Fi rests: no page there now
   bool changed = r.nu != nu || memcmp(r.u, u, nu * sizeof(dpc_unit_t)) != 0 || r.net != via;
   memcpy(r.u, u, nu * sizeof(dpc_unit_t));
   r.nu = nu;
@@ -1123,6 +1129,50 @@ bool bluetti_dpc_led(int k, int st, int mode) {
 }
 const char *bluetti_dpc_switch_msg(void) { return s_swMsg; }
 
+// ---------------- the children's logs ----------------
+#define LOG_CAP (60 * 1024)
+static char *s_log[DPC_MAX];  // PSRAM, made when first used
+static int s_logN[DPC_MAX];
+static volatile int s_logK = -1;  // being fetched
+static int s_logTries = 0;
+int bluetti_dpc_log_get(int k, const char **p) {
+  if (k < 0 || k >= s_nreg || !s_log[k]) return 0;
+  *p = s_log[k];
+  return s_logN[k];
+}
+void bluetti_dpc_logs_fetch(int timeoutMs) {
+  static volatile bool busy = false;
+  if (busy || !s_reg) return;
+  busy = true;
+  int64_t end = esp_timer_get_time() + timeoutMs * 1000LL;
+  for (int k = 0; k < s_nreg; k++) {
+    s_logN[k] = 0;
+    if (s_reg[k].net != DPC_NET_BLE || !s_reg[k].via) continue;
+    if (!s_log[k]) s_log[k] = (char *)heap_caps_malloc(LOG_CAP, MALLOC_CAP_SPIRAM);
+    if (!s_log[k]) continue;
+    s_logTries = 0;
+    s_logK = k;
+    while (s_logK == k && esp_timer_get_time() < end) vTaskDelay(pdMS_TO_TICKS(50));
+    if (s_logK == k) s_logK = -1;  // out of time: what came so far is kept
+  }
+  busy = false;
+}
+static void takeLog(int k, const char *b, int len) {  // "T <total>\n" + a piece
+  if (s_logK != k) return;
+  const char *nl = strchr(b, '\n');
+  int total = 0;
+  if (!nl || sscanf(b, "T %d", &total) != 1) {
+    s_logK = -1;
+    return;
+  }
+  int n = len - (int)(nl + 1 - b);
+  if (n > LOG_CAP - s_logN[k]) n = LOG_CAP - s_logN[k];
+  if (n > 0) memcpy(s_log[k] + s_logN[k], nl + 1, n);
+  s_logN[k] += n > 0 ? n : 0;
+  s_logTries = 0;
+  if (n <= 0 || s_logN[k] >= total) s_logK = -1;
+}
+
 static bool linkReady(const Reg &g) { return g.conn != BLE_HS_CONN_HANDLE_NONE && g.nonce[0] && hasKey(g); }
 static bool linkSend(int k, const char *path, int kind) {
   Reg &g = s_reg[k];
@@ -1172,6 +1222,12 @@ static void linkRx(int k) {
   }
   unsigned long seq = 0, len = 0;
   if (sscanf(g.rx, "R %lu %lu", &seq, &len) != 2) return;
+  if (seq != (unsigned long)g.seq) {  // a late answer to a request already given up
+    taskENTER_CRITICAL(&s_mux);
+    g.rxn = 0;
+    taskEXIT_CRITICAL(&s_mux);
+    return;
+  }
   int have = n - (int)(nl + 1 - g.rx);
   if (have < (int)len) return;  // more to come
   g.waiting = false;
@@ -1195,6 +1251,8 @@ static void linkRx(int k) {
   else if (g.kind == 5) takeStats(s_body);
   else if (g.kind == 6) takeCfg(s_body);
   else if (g.kind == 7) takeNear(s_body);
+  else if (g.kind == 9) takeLog(k, s_body, (int)len);
+  else if (g.kind == 10) g.via = strncmp(s_body, "ok", 2) == 0;
   else {
     // a settings request answers "ok" or why not; read the settings again
     if (g.kind == 1 || strncmp(s_body, "ok", 2) == 0) snprintf(s_swMsg, sizeof(s_swMsg), "sent");
@@ -1231,6 +1289,11 @@ static void task(void *) {
       if (!linkReady(g)) continue;
       if (g.waiting) {
         if (now - g.sentAt > (g.kind == 5 ? 90000000LL : 8000000LL)) {  // a year of STATS reads many files
+          if (g.kind == 9 && ++s_logTries < 3) {  // a piece of the log got lost on the air: ask again
+            g.waiting = false;
+            continue;
+          }
+          if (s_logK == k) s_logK = -1;
           linkDrop(k, "no answer");
           g.waiting = false;
         }
@@ -1241,6 +1304,18 @@ static void task(void *) {
         char path[64];
         snprintf(path, sizeof(path), "/api/tab5?url=http://%s.local/", bluetti_web_host());
         linkSend(k, path, 4);
+        continue;
+      }
+      if (!g.viaAt || (g.via && now - g.viaAt > 600000000LL)) {  // its logs and clock go through this Tab5
+        g.viaAt = now;
+        time_t t = time(nullptr);
+        char path[64];
+        if (t > 1700000000) snprintf(path, sizeof(path), "/api/via?on=1&e=%lld", (long long)t);
+        else {
+          snprintf(path, sizeof(path), "/api/via?on=1");
+          g.viaAt = now - 570000000LL;  // no clock here yet: again in half a minute
+        }
+        linkSend(k, path, 10);
         continue;
       }
       if (s_swWant && s_swK == k) {
@@ -1272,6 +1347,12 @@ static void task(void *) {
         char path[80];
         statsPath(path, sizeof(path));
         linkSend(k, path, 5);
+        continue;
+      }
+      if (s_logK == k && now - g.polledAt < 4000000LL) {  // its log, between the unit reads
+        char path[32];
+        snprintf(path, sizeof(path), "/api/log?o=%d", s_logN[k]);
+        linkSend(k, path, 9);
         continue;
       }
       int df = s_detFocus;
@@ -1360,7 +1441,7 @@ static void task(void *) {
     }
     bool noIp = false;  // linked over Bluetooth but its address on this Wi-Fi not known (for its pages)
     for (int k = 0; k < s_nreg; k++)
-      if (!s_reg[k].ip[0]) noIp = true;
+      if (!s_reg[k].ip[0] && !s_reg[k].via) noIp = true;
     if (wifiOk && ((missing && now - lookAt > 15000000LL) || (noIp && now - lookAt > 60000000LL))) {  // look again
       lookAt = now;
       lookUp();

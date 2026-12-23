@@ -6819,6 +6819,7 @@ static void onFrameLog(lv_event_t *) {
 // ---- DIAGNOSTICS & LOGS (SETUP > DIAGNOSTICS): register survey, wide survey,
 // frame log, for one unit at a time. Files go to the SD card. ----
 static int g_diagUnit = -1;
+static lv_obj_t *g_diagList = nullptr;
 static int g_diagSig = 0;
 static void showDiag();
 static int diagSig() {
@@ -6832,6 +6833,11 @@ static void diagTick() {  // the states change in the background: redraw on a ch
   if (lastLs == 1 && ls == 2) bluetti_sound_ac();     // sent: a short chime
   if (lastLs == 1 && ls == 3) bluetti_sound_error();  // did not go
   lastLs = ls;
+  // The survey's percentage changes every second or so. Rebuilding the list then,
+  // under a finger or while it still glides, threw the scroll back (masapp): wait
+  // until nobody touched the screen for a moment and the list stands still.
+  if (uiBusy() || lv_display_get_inactive_time(NULL) < 1200) return;
+  if (g_diagList && lv_obj_is_scrolling(g_diagList)) return;
   if (diagSig() != g_diagSig) showDiag();
 }
 static void diagFixUnit() {
@@ -6892,7 +6898,6 @@ static void showLogQr() {
 }
 // The list is redrawn when a state changes (sending, sent, survey progress):
 // it keeps its scroll position, so SEND LOGS NOW stays in view with its result.
-static lv_obj_t *g_diagList = nullptr;
 static int g_diagScroll = 0;
 static void showDiag() {
   const bool again = g_screen == 2 && g_pendingShow == showDiag && g_diagList;

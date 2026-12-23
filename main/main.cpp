@@ -7049,9 +7049,11 @@ static void showLogQr() {
 // ---- a USB Bluetooth dongle on USB-A (trial): pair with the iPhone, link to its hotspot over Bluetooth ----
 static unsigned g_dongleSig = 0;
 static void dongleErr(char *b, size_t n, int e) {
+  char h[12];
+  snprintf(h, sizeof(h), "%X", e);
   if (e == 0x04) snprintf(b, n, "The iPhone did not answer (out of reach, or its Bluetooth is off)");
   else if (e == 0x3000) snprintf(b, n, "No answer in time");
-  else if (e >= 0x1000) snprintf(b, n, "The iPhone refused the hotspot link (%X). Is Allow Others to Join on?", e);
+  else if (e >= 0x1000) snprintf(b, n, "The iPhone closed or refused the hotspot link (%s). Is Allow Others to Join on?", h);
   else snprintf(b, n, "Last time it ended with code %d", e);
 }
 static void showDongle() {
@@ -7126,10 +7128,20 @@ static void showDongle() {
     lv_obj_update_layout(l);
     y += lv_obj_get_height(l) + 12;
   };
-  if (d.pan == 4) { snprintf(b, sizeof(b), "Signs of life answered by the iPhone: %d", d.answers); line(b, C_LIGHT); }
+  if (d.pan == 4) {
+    if (d.ip[0]) snprintf(b, sizeof(b), "Address from the iPhone: %d.%d.%d.%d  -  answers: %d", d.ip[0], d.ip[1], d.ip[2], d.ip[3], d.answers);
+    else snprintf(b, sizeof(b), "Asking the iPhone for an address...");
+    line(b, C_LIGHT);
+  }
   else if (d.panErr && ok && !d.keyLost) { dongleErr(b, sizeof(b), d.panErr); line(b, C_AMBER); }
   if (d.err[0]) line(d.err, C_AMBER);
-  if (ok && !d.ask) {
+  if (d.pan != 4 && d.lastUpSec >= 0 && ok && d.panErr) { snprintf(b, sizeof(b), "The last link lasted %d s", d.lastUpSec); line(b, C_LIGHT); }
+  if (ok && d.paired && !d.ask && !d.pairing && d.trace[0]) {
+    lv_obj_t *l = lbl(scr, d.trace, C_DIM, &lv_font_montserrat_14, 250, 590);
+    lv_obj_set_width(l, 680);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  }
+  if (ok && !d.ask && !(d.paired && !d.pairing)) {
     line("1. PAIR IPHONE, open Settings > Bluetooth on the iPhone, then tap the iPhone in the list here (not Display Plus on the iPhone). Compare the number and press YES on both.", C_LIGHT);
     line("2. On the iPhone leave Personal Hotspot > Allow Others to Join on.", C_LIGHT);
     line("3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.", C_LIGHT);

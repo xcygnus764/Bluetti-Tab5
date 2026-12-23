@@ -408,6 +408,7 @@ static void run_link() {
   s_reqAnswer = 0;
   s_reqPick = -1;
   unsigned phSig = 0;
+  bool hadLink = false;
   int64_t pairEnd = 0, at = 0;
   while (!s_gone) {
     pump(20);
@@ -436,9 +437,18 @@ static void run_link() {
     // On the home Wi-Fi the iPhone is left alone.
     const bool home = bluetti_wifi_state() == BW_CONNECTED && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home);
+    const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
-    if (phSig != c.phSig || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
+    if (hadLink && !linkNow) {  // the story of the link that just ended, in two lines
+      const char *t = s_pan->trace;
+      const size_t l = strlen(t);
+      evlog("dongle: %.110s", t);
+      if (l > 110) evlog("dongle: %.110s", t + 110);
+      if (l > 220) evlog("dongle: %.110s", t + 220);
+    }
+    hadLink = linkNow;
+    if (phSig != c.phSig || memcmp(o.ip, c.ip, 4) || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
         o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
         i.pan = c.st;
@@ -453,7 +463,10 @@ static void run_link() {
         i.upSec = up;
         i.nph = c.nph;
         for (int k = 0; k < c.nph; k++) memcpy(i.ph[k], c.ph[k].name, 32);
-        i.answers = (int)c.arpAnswers;
+        i.answers = (int)c.pongs;
+        i.lastUpSec = c.lastUpSec;
+        memcpy(i.ip, c.ip, 4);
+        memcpy(i.trace, c.trace, sizeof(i.trace));
       });
     phSig = c.phSig;
   }

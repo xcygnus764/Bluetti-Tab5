@@ -5,6 +5,7 @@
 // (bluetti_dongle.cpp) moves the bytes, scripts/test_pan.cpp runs it on a PC.
 #pragma once
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 enum PanSt { PAN_IDLE = 0, PAN_CALLING, PAN_SECURING, PAN_OPENING, PAN_UP };
@@ -35,6 +36,13 @@ class PanCore {
   int nph = 0;
   unsigned phSig = 0;
   int64_t upSince = 0;
+  int lastUpSec = -1;         // how long the last link was up (-1 = never)
+  uint8_t ip[4] = {0, 0, 0, 0}, gw[4] = {0, 0, 0, 0};  // given by the iPhone (DHCP)
+  uint32_t pings = 0, pongs = 0;
+  // What went over the link, in short, for the log and the screen: "0.4>s2" is
+  // 0.4 s after the call, sent, signalling code 2. s signalling, q service
+  // question, b BNEP control, d DHCP, a ARP, i ping, e other Ethernet, c closed.
+  char trace[320] = "";
 
   void reset() {
     st = PAN_IDLE; pairing = ask = keyLost = want = false;
@@ -114,9 +122,13 @@ class PanCore {
       if (handle != 0xFFFF && want && st == PAN_IDLE) secureOrOpen();
     }
     if (st != PAN_IDLE && st != PAN_UP && now - t0 > (picked && st == PAN_SECURING ? 60000 : 20000)) fail(0x3000);  // comparing numbers takes a while
-    if (st == PAN_UP && now - arpAt > 20000) {  // a sign of life: the iPhone drops a silent guest
-      arpAt = now;
-      arp();
+    if (st == PAN_UP) {
+      if (dSt != 3 && now >= dAt) dhcpSend();  // ask for an address like any guest does
+      else if (dSt == 3 && now >= dRenew) dhcpStart();
+      if (now - arpAt > 15000) {  // signs of life: the iPhone drops a silent guest
+        arpAt = now;
+        if (dSt == 3 && gwKnown) ping(); else arp();
+      }
     }
   }
 
@@ -268,7 +280,7 @@ class PanCore {
   struct Cmd { uint16_t op; uint8_t n, p[24]; } q[12];
   int qh = 0, qt = 0;
   uint16_t waitOp = 0;
-  struct Out { uint16_t n; uint8_t d[340]; } aq[12];  // everything we send is small
+  struct Out { uint16_t n; uint8_t d[360]; } aq[12];  // everything we send is small
   int ah = 0, at = 0;
   uint8_t asmB[1800];
   int asmN = 0;
@@ -278,11 +290,24 @@ class PanCore {
   static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
   void note(const char *w, int v) { if (log) log(w, v); }
   void go(PanSt s) { st = s; t0 = now; }
+  int64_t traceAt = 0;
+  uint16_t lastE = 0;
+  void tr(char dir, char kind, unsigned v, int v2 = -1) {
+    char b[24];
+    const unsigned ds = (unsigned)((now - traceAt) / 100);
+    int l = snprintf(b, sizeof(b), "%u.%u%c%c%X", ds / 10, ds % 10, dir, kind, v);
+    if (v2 >= 0) l += snprintf(b + l, sizeof(b) - l, ":%X", (unsigned)v2);
+    b[l++] = ' '; b[l] = 0;
+    const size_t t = strlen(trace);
+    if (t + l < sizeof(trace)) memcpy(trace + t, b, l + 1);
+  }
   void call(const uint8_t *m, uint8_t psrm, uint16_t clk) {
     go(PAN_CALLING);
     uint8_t p[13];
     memcpy(p, m, 6);
     memcpy(calling, m, 6);
+    trace[0] = 0;
+    traceAt = now;
     p[6] = 0x18; p[7] = 0xCC; p[8] = psrm; p[9] = 0;
     p[10] = (uint8_t)clk; p[11] = clk ? (uint8_t)(clk >> 8 | 0x80) : 0;
     p[12] = 1;
@@ -346,6 +371,7 @@ class PanCore {
   }
   void fail(int err) {
     note("no link", err);
+    if (st == PAN_UP) lastUpSec = (int)((now - upSince) / 1000);
     lastErr = err;
     if (handle != 0xFFFF) hangup();
     if (st == PAN_CALLING && handle == 0xFFFF) cmd(0x0408, calling, 6);
@@ -358,12 +384,16 @@ class PanCore {
   void down(int reason) {
     note("link ended", reason);
     const bool wasUp = st == PAN_UP;
+    tr('<', 'c', reason);
+    if (wasUp) lastUpSec = (int)((now - upSince) / 1000);
     handle = 0xFFFF;
     enc = justPaired = picked = false;
     openAt = 0;
 
     ah = at;
     asmN = 0;
+    dSt = 0; gwKnown = false; lastE = 0;
+    memset(ip, 0, 4);
     memset(ch, 0, sizeof(ch));
     if (st != PAN_IDLE) {
       st = PAN_IDLE;
@@ -394,6 +424,7 @@ class PanCore {
     uint8_t b[64];
     b[0] = code; b[1] = id; b[2] = (uint8_t)n; b[3] = 0;
     memcpy(b + 4, d, n);
+    tr('>', 's', code, code == 2 || code == 3 ? n >= 6 && code == 3 ? d[4] : d[0] : -1);
     l2send(1, b, n + 4);
   }
   uint8_t nid() { if (++sigId == 0) sigId = 1; return sigId; }
@@ -446,6 +477,7 @@ class PanCore {
     else if (c->psm == 0x000F) bnep(c, d, n);
   }
   void signal(uint8_t code, uint8_t id, const uint8_t *d, int n) {
+    tr('<', 's', code, code == 2 && n >= 2 ? d[0] : code == 3 && n >= 6 ? d[4] : code == 5 && n >= 6 ? d[4] : -1);
     switch (code) {
       case 0x02: {  // it opens a channel to us: only the service list
         if (n < 4) break;
@@ -581,6 +613,7 @@ class PanCore {
     if (n < 5) return;
     uint8_t o[200];
     const uint8_t pdu = d[0];
+    tr('<', 'q', pdu);
     o[1] = d[1]; o[2] = d[2];
     const uint8_t *p = d + 5;
     int l = n - 5, w = 5;
@@ -620,6 +653,7 @@ class PanCore {
     const uint8_t t = d[0] & 0x7F;
     if (t == 1) {
       if (n < 2) return;
+      tr('<', 'b', d[1], n >= 4 ? be16(d + 2) : -1);
       if (d[1] == 0x02 && n >= 4) {  // answer to our request
         const int res = be16(d + 2);
         if (res) { fail(0x2000 + res); return; }
@@ -629,7 +663,8 @@ class PanCore {
           tries = 0;
           lastErr = 0;
           upSince = now;
-          arpAt = now - 18000;
+          arpAt = now;
+          dhcpStart();
           note("up", 0);
         }
       } else if (d[1] == 0x03 || d[1] == 0x05) {  // filters: taken
@@ -651,19 +686,174 @@ class PanCore {
     rxFrames++;
     const uint16_t proto = be16(d + h - 2);
     if (d[0] & 0x80) for (bool m = true; m && h + 2 <= n;) { m = d[h] & 0x80; h += 2 + d[h + 1]; }
-    if (proto == 0x0806 && n >= h + 28 && d[h + 7] == 2) arpAnswers++;
+    if (proto != 0x0806 && proto != 0x0800 && proto != lastE) { lastE = proto; tr('<', 'e', proto); }
+    if (proto == 0x0806 && n >= h + 28) arpIn(d + h);
+    if (proto == 0x0800) ipIn(d + h, n - h);
   }
-  void arp() {  // "who has 172.20.10.1": the phone itself answers
-    Ch *c = nullptr;
-    for (auto &k : ch) if (k.used && k.psm == 0x000F) c = &k;
+  // ---- just enough IP to be a normal guest: address (DHCP), ARP, ping ----
+  uint8_t dSt = 0;  // 0 nothing, 1 asked, 2 took an offer, 3 have an address
+  int dTry = 0;
+  int64_t dAt = 0, dRenew = 0;
+  uint32_t xid = 0;
+  uint8_t offer[4], server[4], gwMac[6];
+  bool gwKnown = false;
+  static uint16_t sum(const uint8_t *d, int n) {
+    uint32_t s = 0;
+    for (int k = 0; k + 1 < n; k += 2) s += be16(d + k);
+    if (n & 1) s += (uint32_t)d[n - 1] << 8;
+    while (s >> 16) s = (s & 0xFFFF) + (s >> 16);
+    return (uint16_t)~s;
+  }
+  static void pb16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+  Ch *pan() { for (auto &k : ch) if (k.used && k.psm == 0x000F) return &k; return nullptr; }
+  void eth(uint8_t *f, int n, const uint8_t *to, uint16_t proto) {  // f: 15 bytes room in front
+    Ch *c = pan();
     if (!c) return;
-    uint8_t f[15 + 28] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    f[0] = 0;
+    if (to) memcpy(f + 1, to, 6); else memset(f + 1, 0xFF, 6);
     for (int k = 0; k < 6; k++) f[7 + k] = own[5 - k];
-    f[13] = 0x08; f[14] = 0x06;
-    static const uint8_t H[8] = {0, 1, 8, 0, 6, 4, 0, 1};
-    memcpy(f + 15, H, 8);
-    memcpy(f + 23, f + 7, 6);
-    f[39] = 172; f[40] = 20; f[41] = 10; f[42] = 1;  // sender address stays 0.0.0.0: a probe
-    l2send(c->far, f, sizeof(f));
+    pb16(f + 13, proto);
+    l2send(c->far, f, 15 + n);
+  }
+  void ipHead(uint8_t *p, int len, uint8_t proto, const uint8_t *from, const uint8_t *to) {
+    memset(p, 0, 20);
+    p[0] = 0x45;
+    pb16(p + 2, (uint16_t)len);
+    pb16(p + 4, ++ipId);
+    p[8] = 64; p[9] = proto;
+    memcpy(p + 12, from, 4);
+    memcpy(p + 16, to, 4);
+    pb16(p + 10, sum(p, 20));
+  }
+  uint16_t ipId = 0;
+  void dhcpStart() {
+    dSt = 0; dTry = 0; dAt = now;
+    gwKnown = false;
+    xid = (uint32_t)now * 2654435761u ^ (uint32_t)own[0] << 24 ^ (uint32_t)own[1] << 8;
+  }
+  void dhcpSend() {
+    uint8_t f[15 + 20 + 8 + 290];
+    memset(f, 0, sizeof(f));
+    if (dSt == 2 && dTry >= 3) { dSt = 0; dTry = 0; }  // the offer led nowhere: from the start
+    const bool req = dSt == 2;
+    uint8_t *b = f + 43;
+    b[0] = 1; b[1] = 1; b[2] = 6;
+    b[4] = (uint8_t)(xid >> 24); b[5] = (uint8_t)(xid >> 16); b[6] = (uint8_t)(xid >> 8); b[7] = (uint8_t)xid;
+    for (int k = 0; k < 6; k++) b[28 + k] = own[5 - k];
+    static const uint8_t M[4] = {0x63, 0x82, 0x53, 0x63};
+    memcpy(b + 236, M, 4);
+    uint8_t *o = b + 240;
+    *o++ = 53; *o++ = 1; *o++ = req ? 3 : 1;
+    if (req) {
+      *o++ = 50; *o++ = 4; memcpy(o, offer, 4); o += 4;
+      *o++ = 54; *o++ = 4; memcpy(o, server, 4); o += 4;
+    }
+    static const uint8_t T[] = {12, 11, 'D', 'i', 's', 'p', 'l', 'a', 'y', 'P', 'l', 'u', 's', 55, 4, 1, 3, 6, 51, 255};
+    memcpy(o, T, sizeof(T));
+    o += sizeof(T);
+    int bl = (int)(o - b);
+    if (bl < 290) bl = 290;  // some want no short ones
+    static const uint8_t Z[4] = {0, 0, 0, 0}, A[4] = {255, 255, 255, 255};
+    ipHead(f + 15, 28 + bl, 17, Z, A);
+    pb16(f + 35, 68); pb16(f + 37, 67); pb16(f + 39, (uint16_t)(8 + bl));  // no UDP checksum: allowed
+    eth(f, 28 + bl, nullptr, 0x0800);
+    tr('>', 'd', req ? 3 : 1);
+    if (!req) dSt = 1;
+    static const int W[5] = {1500, 3000, 5000, 10000, 20000};
+    dAt = now + W[dTry > 4 ? 4 : dTry];
+    dTry++;
+  }
+  void dhcpIn(const uint8_t *b, int n) {
+    if (n < 244 || b[0] != 2 || dSt == 0 || dSt == 3) return;
+    const uint32_t x = (uint32_t)be16(b + 4) << 16 | be16(b + 6);
+    if (x != xid) return;
+    uint8_t type = 0, r[4] = {0}, sv[4] = {0};
+    uint32_t lease = 3600;
+    for (int k = 240; k < n && b[k] != 255;) {
+      if (b[k] == 0) { k++; continue; }
+      if (k + 2 > n || k + 2 + b[k + 1] > n) break;
+      const uint8_t *v = b + k + 2;
+      if (b[k] == 53 && b[k + 1] >= 1) type = v[0];
+      if (b[k] == 3 && b[k + 1] >= 4) memcpy(r, v, 4);
+      if (b[k] == 54 && b[k + 1] >= 4) memcpy(sv, v, 4);
+      if (b[k] == 51 && b[k + 1] >= 4) lease = (uint32_t)be16(v) << 16 | be16(v + 2);
+      k += 2 + b[k + 1];
+    }
+    tr('<', 'd', type);
+    if (type == 2 && dSt == 1) {
+      memcpy(offer, b + 16, 4);
+      memcpy(server, sv, 4);
+      dSt = 2; dTry = 0; dAt = now;
+    } else if (type == 5 && dSt == 2) {
+      memcpy(ip, b + 16, 4);
+      memcpy(gw, r[0] ? r : sv, 4);
+      dSt = 3;
+      if (lease > 86400) lease = 86400;
+      if (lease < 120) lease = 120;
+      dRenew = now + (int64_t)lease * 500;
+      note("address given", ip[3]);
+      arp();
+    } else if (type == 6) {
+      dSt = 0; dTry = 0; dAt = now + 2000;
+    }
+  }
+  void arpOut(int op, const uint8_t *toMac, const uint8_t *toIp) {
+    uint8_t f[15 + 28];
+    static const uint8_t H[7] = {0, 1, 8, 0, 6, 4, 0};
+    memcpy(f + 15, H, 7);
+    f[22] = (uint8_t)op;
+    for (int k = 0; k < 6; k++) f[23 + k] = own[5 - k];
+    memcpy(f + 29, ip, 4);
+    if (toMac) memcpy(f + 33, toMac, 6); else memset(f + 33, 0, 6);
+    memcpy(f + 39, toIp, 4);
+    eth(f, 28, toMac, 0x0806);
+  }
+  void arp() {
+    static const uint8_t G[4] = {172, 20, 10, 1};
+    tr('>', 'a', 1);
+    arpOut(1, nullptr, dSt == 3 ? gw : G);
+  }
+  void arpIn(const uint8_t *a) {
+    if (a[7] == 2) {
+      arpAnswers++;
+      if (dSt == 3 && !memcmp(a + 14, gw, 4)) {
+        memcpy(gwMac, a + 8, 6);
+        if (!gwKnown) { gwKnown = true; tr('<', 'a', 2); arpAt = now - 14000; }
+      }
+    } else if (a[7] == 1 && dSt == 3 && !memcmp(a + 24, ip, 4)) {
+      arpOut(2, a + 8, a + 14);  // "where are you?" - here
+    }
+  }
+  void ping() {
+    uint8_t f[15 + 20 + 16];
+    memset(f, 0, sizeof(f));
+    ipHead(f + 15, 36, 1, ip, gw);
+    uint8_t *c = f + 35;
+    c[0] = 8; c[4] = 'D'; c[5] = 'P';
+    pings++;
+    pb16(c + 6, (uint16_t)pings);
+    pb16(c + 2, sum(c, 16));
+    if (pings < 3) tr('>', 'i', 8);
+    eth(f, 36, gwMac, 0x0800);
+  }
+  void ipIn(const uint8_t *p, int n) {
+    if (n < 20 || p[0] >> 4 != 4) return;
+    const int h = (p[0] & 15) * 4;
+    int l = be16(p + 2);
+    if (l > n) l = n;
+    if (h < 20 || l < h + 8) return;
+    if (p[9] == 17 && be16(p + h + 2) == 68) dhcpIn(p + h + 8, l - h - 8);
+    else if (p[9] == 1 && dSt == 3 && !memcmp(p + 16, ip, 4)) {
+      if (p[h] == 0 && p[h + 4] == 'D') { if (++pongs == 1) tr('<', 'i', 0); }
+      else if (p[h] == 8 && gwKnown && l - h <= 120) {  // it pings us
+        uint8_t f[15 + 20 + 120];
+        const int il = l - h;
+        ipHead(f + 15, 20 + il, 1, ip, p + 12);
+        memcpy(f + 35, p + h, il);
+        f[35] = 0; f[37] = f[38] = 0;
+        pb16(f + 37, sum(f + 35, il));
+        eth(f, 20 + il, gwMac, 0x0800);
+      }
+    }
   }
 };

@@ -41,6 +41,9 @@ typedef struct {
   int pan;                // PanSt: 0 not linked, 1 calling, 2 securing, 3 opening, 4 up
   int panErr;             // why not (0 = nothing wrong yet)
   bool home;              // resting: the Tab5 is on another Wi-Fi than the hotspot
+  int lastUpSec;          // how long the last link was up, -1 = none yet
+  uint8_t ip[4];          // given by the iPhone
+  char trace[320];        // what went over the last link
   int upSec, answers;     // how long it is up, answers of the iPhone since then
   char err[48];
   unsigned sig;           // changes with any of the above

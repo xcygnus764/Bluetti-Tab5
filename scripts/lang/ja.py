@@ -660,9 +660,7 @@ JA.update({
  "LINK BY ITSELF: ON": "自動でつなぐ：オン", "LINK BY ITSELF: OFF": "自動でつなぐ：オフ", "LINK NOW": "今つなぐ",
  "The iPhone did not answer (out of reach, or its Bluetooth is off)": "iPhone が応答しません（遠い、または Bluetooth がオフ）",
  "No answer in time": "時間内に応答がありません",
- "The iPhone refused the hotspot link (%X). Is Allow Others to Join on?": "iPhone がテザリングを断りました（%X）。「ほかの人の接続を許可」はオンですか？",
  "Last time it ended with code %d": "前回は番号 %d で終わりました",
- "Signs of life answered by the iPhone: %d": "iPhone からの返事：%d 回",
  "2. On the iPhone leave Personal Hotspot > Allow Others to Join on.": "2. iPhone の インターネット共有 >「ほかの人の接続を許可」はオンのままにする。",
  "3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.": "3. 「今つなぐ」は家でも15分間つなぎます（試験用）。「自動でつなぐ」は、家の Wi-Fi がないときにいつもつなぎます。",
  "Trial: the link is only there to wake the hotspot. The Tab5 itself still uses Wi-Fi.": "試験：この接続はテザリングを起こすためだけのもので、Tab5 の通信は今までどおり Wi-Fi です。",
@@ -675,4 +673,10 @@ JA.update({
  "Open Settings > Bluetooth on the iPhone. Listening...": "iPhone の 設定 > Bluetooth を開いてください。さがしています…",
  "(asking for its name)": "（名前を確認中）",
  "1. PAIR IPHONE, open Settings > Bluetooth on the iPhone, then tap the iPhone in the list here (not Display Plus on the iPhone). Compare the number and press YES on both.": "1. 「ペアリング」を押し、iPhone の 設定 > Bluetooth を開く。この画面に出た iPhone をタップ（iPhone 側の Display Plus は押さない）。数字を見比べて、両方で「はい」。",
+})
+JA.update({
+ "The iPhone closed or refused the hotspot link (%s). Is Allow Others to Join on?": "iPhone がテザリングの回線を閉じたか、断りました（%s）。「ほかの人の接続を許可」はオンですか？",
+ "Address from the iPhone: %d.%d.%d.%d  -  answers: %d": "iPhone からもらった住所: %d.%d.%d.%d  -  返事: %d 回",
+ "Asking the iPhone for an address...": "iPhone に住所（IP）を頼んでいます…",
+ "The last link lasted %d s": "前回の接続は %d 秒つながっていました",
 })

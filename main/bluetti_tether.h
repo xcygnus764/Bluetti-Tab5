@@ -39,6 +39,8 @@ int bluetti_tether_pair_left(void);    // seconds
 bool bluetti_tether_paired(void);
 void bluetti_tether_forget(void);
 void bluetti_tether_pause(bool on);    // the Wi-Fi screen is open
+bool bluetti_tether_on_hotspot(void);  // on the iPhone's hotspot, and another network is saved
+void bluetti_tether_go_home(void);     // leave it for the other saved network now
 // How the iPhone is called: 0 Bluetooth, 1 a small Wi-Fi network of the Tab5's own.
 int bluetti_tether_method(void);
 void bluetti_tether_set_method(int m);

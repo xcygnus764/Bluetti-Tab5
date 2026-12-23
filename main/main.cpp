@@ -3917,7 +3917,8 @@ static const char *tetherText(char *b, size_t n) {
                bluetti_tether_pair_left());
       return b;
     case TET_NO_HS: return "Paired. Join the iPhone's hotspot once (WI-FI) so the Tab5 knows it";
-    case TET_ONLINE: return "Ready - on Wi-Fi now, the iPhone is left alone";
+    case TET_ONLINE: return bluetti_tether_on_hotspot() ? "On the iPhone's hotspot - goes back when the home Wi-Fi is in range"
+                                                        : "Ready - on Wi-Fi now, the iPhone is left alone";
     case TET_LOOKING: return "No Wi-Fi - looking for the saved networks";
     case TET_CALLING: return w ? "No Wi-Fi - the signal network is up, waiting for the iPhone" : "No Wi-Fi - calling the iPhone";
     case TET_NO_LINK: return "No Wi-Fi - no Bluetooth link free to call the iPhone";
@@ -3928,7 +3929,8 @@ static const char *tetherText(char *b, size_t n) {
 }
 static unsigned tetherSig() {
   return (unsigned)bluetti_tether_state() * 1000u + (unsigned)bluetti_tether_pair_left() + (bluetti_tether_paired() ? 500000u : 0u) +
-         (unsigned)bluetti_tether_calls() * 1000003u + (unsigned)bluetti_tether_method() * 7000001u + (unsigned)bluetti_tether_look() * 90001u;
+         (unsigned)bluetti_tether_calls() * 1000003u + (unsigned)bluetti_tether_method() * 7000001u + (unsigned)bluetti_tether_look() * 90001u +
+         (bluetti_tether_on_hotspot() ? 333333u : 0u);
 }
 static unsigned g_tetherSig = 0;
 static lv_obj_t *tetherBtn(lv_obj_t *scr, int x, int y, int w, const char *t, uint32_t col, bool strong) {
@@ -3958,6 +3960,8 @@ static void showTether() {
       [](lv_event_t *) { bluetti_tether_set_enabled(!bluetti_tether_enabled()); showTether(); }, LV_EVENT_CLICKED, nullptr);
   clk(tetherBtn(scr, 416, 204, 420, wifiWay ? "CALL BY: WI-FI SIGNAL" : "CALL BY: BLUETOOTH", C_SKY, false),
       [](lv_event_t *) { bluetti_tether_set_method(bluetti_tether_method() == 1 ? 0 : 1); showTether(); }, LV_EVENT_CLICKED, nullptr);
+  if (bluetti_tether_on_hotspot())
+    clk(tetherBtn(scr, 850, 204, 196, "TO HOME", C_GREEN, true), [](lv_event_t *) { bluetti_tether_go_home(); }, LV_EVENT_CLICKED, nullptr);
   clkFast(tetherBtn(scr, 1060, 204, 200, "< BACK", C_SKY, false), [](lv_event_t *) { showSettings(); }, nullptr);
 
   // row 2: set-up

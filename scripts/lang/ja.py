@@ -634,3 +634,6 @@ JA.update({
  "Away from the other saved Wi-Fi the Tab5 puts this small network up. The iPhone joins it and its hotspot comes on.": "もう一方の保存済み Wi-Fi（家など）が近くにないとき、Tab5 がこの小さな Wi-Fi を出します。iPhone がつながると、テザリングが入ります。",
  "Trial: with its screen off the iPhone may take a while to notice.": "試験機能です。画面を消した iPhone は、気づくまで時間がかかることがあります。",
 })
+
+JA.update({"TO HOME": "家の Wi-Fi へ",
+ "On the iPhone's hotspot - goes back when the home Wi-Fi is in range": "iPhone のテザリング中 - 家の Wi-Fi が届けば自動で戻ります"})

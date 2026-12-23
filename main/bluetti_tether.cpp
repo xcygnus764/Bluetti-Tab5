@@ -40,6 +40,7 @@ static volatile bool s_sigKnown = false;
 static volatile int64_t s_sigAnswer = 0;  // when the phone last came to it (0 = not)
 static volatile bool s_sigFail = false;
 static volatile bool s_setupSeen = false;
+static volatile bool s_goHome = false, s_onHs = false;
 static volatile bool s_synced = false, s_pause = false;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_enc = false;
@@ -354,27 +355,48 @@ static void task(void *) {
     }
     if (o.drop && c != BLE_HS_CONN_HANDLE_NONE && !pairing) ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
     if (o.drop) s_sigAnswer = 0;
-    // On the hotspot with the home network saved: look for home once a minute
-    // and go back when it is there with a good signal, or the Tab5 would stay
-    // on the phone's data at home.
+    // On the hotspot with the home network saved: look for home every 30 s and
+    // go back as soon as it is usable, also from the car outside (a weak signal
+    // must be there twice in a row). If home was joined and lost again within
+    // 3 minutes it is too weak here: leave it alone for 10 minutes.
     {
-      static int64_t backAt = 0;
+      static int64_t backAt = 0, wentAt = 0, restUntil = 0;
       static bool backLook = false;
-      if (in.on && !in.paused && online && in.haveHome && bluetti_wifi_slot() == hs) {
-        if (!backLook && ms - backAt > 60000) {
+      static int weak = 0;
+      const bool onHs = in.on && !in.paused && online && in.haveHome && bluetti_wifi_slot() == hs;
+      if (onHs && wentAt) {
+        if (ms - wentAt < 180000) restUntil = ms + 600000;
+        wentAt = 0;
+      }
+      if (onHs && s_goHome) {  // the button: no conditions
+        s_goHome = false;
+        backLook = false;
+        weak = 0;
+        restUntil = 0;
+        wentAt = ms;
+        evlog("tether: to the other saved network (button)");
+        bluetti_wifi_join(1 - hs);
+      } else if (onHs) {
+        if (!backLook && ms - backAt > 30000 && ms >= restUntil) {
           backAt = ms;
           backLook = true;
           bluetti_wifi_look(1 - hs);
         } else if (backLook && bluetti_wifi_look_result() != -1) {
           backLook = false;
-          if (bluetti_wifi_look_result() == 1 && bluetti_wifi_look_rssi() >= -70) {
-            evlog("tether: the other saved network is here (rssi %d) - leaving the hotspot", bluetti_wifi_look_rssi());
+          const int rssi = bluetti_wifi_look_result() == 1 ? bluetti_wifi_look_rssi() : -127;
+          weak = rssi >= -82 ? weak + 1 : 0;
+          if (rssi >= -70 || weak >= 2) {
+            weak = 0;
+            wentAt = ms;
+            evlog("tether: the other saved network is here (rssi %d) - leaving the hotspot", rssi);
             bluetti_wifi_join(1 - hs);
           }
         }
       } else {
         backLook = false;
+        s_goHome = false;
       }
+      s_onHs = onHs;
     }
     bool want = pairing ? (wifiWay || c == BLE_HS_CONN_HANDLE_NONE) : o.adv;
     bool room = true;
@@ -529,6 +551,8 @@ void bluetti_tether_forget(void) {
   evlog("tether: iPhone forgotten");
 }
 void bluetti_tether_pause(bool on) { s_pause = on; }
+bool bluetti_tether_on_hotspot(void) { return s_onHs; }
+void bluetti_tether_go_home(void) { s_goHome = true; }
 tether_state_t bluetti_tether_state(void) { return s_state; }
 int bluetti_tether_calls(void) { return s_calls; }
 int bluetti_tether_links(void) { return s_conn != BLE_HS_CONN_HANDLE_NONE ? 1 : 0; }

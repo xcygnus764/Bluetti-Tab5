@@ -402,7 +402,15 @@ static void task(void *) {
     if (s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_result() == 1) homeSeen = ms;
     in.nearHome = in.haveHome && lastHs && ms - homeSeen < 180000;
     in.homeTrying = in.haveHome && !online && bluetti_wifi_slot() == 1 - hs && bluetti_wifi_joining();
-    in.relook = !mode4 ? 60000 : bluetti_net_is_bt() ? 45000 : 10000;  // with a net over Bluetooth there is no hurry
+    // The Bluetooth link is the lifeline, the phone's Wi-Fi is what we want: look
+    // for it every 5 s in the first 3 minutes after the link came up (the phone
+    // may switch its Wi-Fi on for us), then every 20 s.
+    static int64_t btAt = 0;
+    static bool btWas = false;
+    const bool bt = bluetti_net_is_bt();
+    if (bt && !btWas) { btAt = ms; if (s_logic.st == TS_CALL) s_logic.t0 = ms - 60000; }  // and at once
+    btWas = bt;
+    in.relook = !mode4 ? 60000 : !bt ? 10000 : ms - btAt < 180000 ? 5000 : 20000;
     bluetti_wifi_near_home(in.on && in.nearHome);
     in.paused = s_pause || bluetti_ble_is_quiet();
     in.online = online;

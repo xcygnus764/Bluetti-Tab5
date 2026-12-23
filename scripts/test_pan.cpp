@@ -79,7 +79,7 @@ int main() {
   c.answer(true); world(); CK(saved == 1 && c.have && !c.pairing && c.st == PAN_UP);
   CK(sdpAns.size() > 60 && sdpAns[0] == 7 && sdpAns[4] == sdpAns.size() - 5 && sdpAns[6] == sdpAns.size() - 8 && sdpAns[8] == sdpAns.size() - 10);
   run(6); CK(c.st == PAN_UP);                                                               // goes on to the network link
-  run(100); CK(c.st == PAN_UP && arps >= 1 && c.ip[3] == 7 && c.gw[3] == 1 && dh == 2 && echo >= 5 && (int)c.pongs == echo);
+  run(100); CK(c.st == PAN_UP && arps >= 1 && c.ip[3] == 7 && c.gw[3] == 1 && dh == 2 && echo >= 3 && (int)c.pongs == echo);
   { V q = {2, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1, 1, 1, 1, 1, 1, 1, 172, 20, 10, 1, 0, 0, 0, 0, 0, 0, 172, 20, 10, 7}; l2(panCid, q); world(); CK(replies == 1); }
   printf("%s\n", c.trace);
   { static V got; c.onFrame = [](const uint8_t *e, const uint8_t *d, int n) { got = V(e, e + 14); got.insert(got.end(), d, d + n); };

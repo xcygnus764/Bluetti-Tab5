@@ -157,7 +157,7 @@ class PanCore {
     if (st == PAN_UP) {
       if (dSt != 3 && now >= dAt) dhcpSend();  // ask for an address like any guest does
       else if (dSt == 3 && now >= dRenew) dhcpStart();
-      if (now - arpAt > 15000) {  // signs of life: the iPhone drops a silent guest
+      if (now - arpAt > (gwKnown ? 30000 : 15000)) {  // signs of life: the iPhone drops a silent guest
         arpAt = now;
         if (dSt == 3 && gwKnown) ping(); else arp();
       }
@@ -862,7 +862,7 @@ class PanCore {
       arpAnswers++;
       if (dSt == 3 && !memcmp(a + 14, gw, 4)) {
         memcpy(gwMac, a + 8, 6);
-        if (!gwKnown) { gwKnown = true; tr('<', 'a', 2); arpAt = now - 14000; }
+        if (!gwKnown) { gwKnown = true; tr('<', 'a', 2); arpAt = now - 29000; }
       }
     } else if (a[7] == 1 && dSt == 3 && !onFrame && !memcmp(a + 24, ip, 4)) {
       arpOut(2, a + 8, a + 14);  // "where are you?" - here

@@ -57,6 +57,7 @@ static volatile int s_apSta = 0;
 // the two. Otherwise both did: with the hotspot set as "first" the Tab5 went
 // home and was pulled straight back to the hotspot, again and again.
 static volatile int s_autoPref = -1;
+static volatile bool s_nearHome = false;
 static int pref_slot() { return s_autoPref >= 0 ? s_autoPref : (s_mode == 1 || s_mode == 3) ? 1 : 0; }
 static bool fixed_mode() { return s_mode == 0 || s_mode == 1; }
 static void connect_slot(int k) {
@@ -151,6 +152,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         s_state = BW_CONNECTING;
         // Escalating backoff, then retry indefinitely (never give up).
         int delay_ms = (s_retry < 5) ? 1000 : (s_retry < 10) ? 5000 : 30000;
+        // near home and let go by the hotspot: not straight back to it, the
+        // helper looks for home first (it takes over within a second)
+        if (s_nearHome && s_autoPref >= 0 && s_cur != s_autoPref && delay_ms < 8000) delay_ms = 8000;
         if (s_retry < 1000000) s_retry++;
         // priority modes: after 3 failed tries, try the other saved network
         if (s_autoPref < 0 && !fixed_mode() && s_retry >= 3 && s_cs[1 - s_cur][0]) {
@@ -450,6 +454,7 @@ void bluetti_wifi_forget(void) { bluetti_wifi_forget_slot(0); }
 
 // ---- for the hotspot helper ----
 int bluetti_wifi_hotspot_slot(void) { return s_hs; }
+void bluetti_wifi_near_home(bool on) { s_nearHome = on; }
 void bluetti_wifi_auto_pref(int slot) { s_autoPref = (slot == 0 || slot == 1) && s_cs[slot][0] ? slot : -1; }
 void bluetti_wifi_hold(bool on) {
   if (!s_avail || on == s_hold) return;

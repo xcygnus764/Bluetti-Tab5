@@ -19,6 +19,8 @@ struct TetherIn {
   bool online;
   bool linked;    // the paired iPhone is linked (encrypted)
   int scan;       // last look: -1 still running, 0 not there, 1 there
+  bool nearHome = false;  // was on the hotspot and heard the home network in the last minutes
+  bool homeTrying = false;  // the home network is being joined right now
   bool quick = false;  // look again every 15 s instead of every minute (hotspot mode)
 };
 enum TetherAct { TA_NONE = 0, TA_LOOK_HOME, TA_LOOK_HS, TA_JOIN_HOME, TA_JOIN_HS, TA_RELEASE };
@@ -31,6 +33,7 @@ enum TetherSt { TS_OFF = 0, TS_ONLINE, TS_WAIT, TS_LOOK_HOME, TS_LOOK_HS, TS_TRY
 
 struct TetherLogic {
   TetherSt st = TS_OFF;
+  int64_t offAt = 0;  // when the net went away
   int64_t t0 = 0, callAt = 0, homeBad = 0, linkAt = 0;
   int looks = 0, fails = 0;
   bool joinSent = false;
@@ -72,13 +75,18 @@ struct TetherLogic {
       case TS_OFF:
       case TS_ONLINE:
         go(TS_WAIT, i.ms);
+        offAt = i.ms;
         break;
       case TS_WAIT:  // the usual reconnects get their chance first
-        if (in >= (i.quick ? 6000 : 15000)) o.act = look(i.ms, i.haveHome);
+        if (in >= (i.homeTrying ? 9000 : i.nearHome ? 0 : i.quick ? 6000 : 15000)) o.act = look(i.ms, i.haveHome);
         break;
       case TS_LOOK_HOME:
         if (i.scan == 1) { go(TS_TRY_HOME, i.ms); o.act = TA_JOIN_HOME; }
-        else if (i.scan == 0 || in > 8000) {
+        else if (i.nearHome && i.ms - offAt < 150000) {
+          // The hotspot was let go near home. The iPhone goes on sending it for
+          // about 90 s: joining that again would undo it, so only home counts.
+          if (in > 5000) { t0 = i.ms; o.act = TA_LOOK_HOME; }
+        } else if (i.scan == 0 || in > 8000) {
           if (++looks < 2) { t0 = i.ms; o.act = TA_LOOK_HOME; }
           else { go(TS_LOOK_HS, i.ms); o.act = TA_LOOK_HS; }
         }

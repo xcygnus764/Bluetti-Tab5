@@ -5,12 +5,12 @@
 struct World {
   bool home=false, homeWeak=false, hs=false, phone=false, shortcut=true, homeNear2=false;
   TetherLogic l; bool online=false, linked=false; int scan=0; int64_t scanAt=0, joinAt=-1; int join=0; int64_t hsAt=-1, advSince=-1;
-  int links=0, signals=0; int64_t t=0; bool paused=false; bool noHome=false; bool quick=false; int64_t advMs=0;
+  int links=0, signals=0; int64_t t=0; bool paused=false; bool noHome=false; bool quick=false,near1=false; int64_t advMs=0;
   void sec(int n){ for(int k=0;k<n;k++){ t+=1000;
     if(hsAt>=0&&t>=hsAt){hs=true;hsAt=-1;}
     if(online&&((join==1&&!home)||(join==2&&!hs)))online=false;
     int s = (t<scanAt)?-1:scan;
-    TetherIn i={t,true,paused,!noHome,online,linked,s,quick};
+    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick};
     TetherOut o=l.step(i);
     if(o.act==TA_LOOK_HOME){scan=home;scanAt=t+2000;join=0;}
     if(o.act==TA_LOOK_HS){scan=hs;scanAt=t+2000;join=0;}
@@ -37,4 +37,7 @@ int main(){
   { World w; w.noHome=true; w.phone=true; w.sec(60); CK(w.online&&w.signals==1); }
   { World w; w.phone=true; w.paused=true; w.sec(600); CK(w.signals==0&&w.advMs==0); }
   { World w; w.quick=true; w.phone=false; w.sec(60); CK(!w.online); w.hs=true; w.sec(25); CK(w.online&&w.join==2); w.hs=false; w.sec(30); CK(!w.online); w.home=true; w.sec(25); CK(w.online&&w.join==1); } // hotspot mode
+  { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); CK(w.online&&w.join==2); w.near1=true; w.online=false; w.join=0; w.sec(90); CK(!w.online); w.hs=false; w.home=true; w.sec(15); CK(w.online&&w.join==1); } // cut near home: not back to the hotspot
+  { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); w.near1=true; w.online=false; w.join=0; w.sec(200); CK(w.online&&w.join==2); } // home never comes: the hotspot after all
+  { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); w.online=false; w.join=0; w.sec(25); CK(w.online&&w.join==2); } // cut on the road: back at once
   printf(bad?"%d NG\n":"all OK\n",bad); return bad; }

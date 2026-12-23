@@ -41,6 +41,7 @@ static volatile bool s_sigKnown = false;
 static volatile int64_t s_sigAnswer = 0;  // when the phone last came to it (0 = not)
 static volatile bool s_sigFail = false;
 static volatile bool s_setupSeen = false;
+static bool s_homeHeard = false;
 static volatile bool s_goHome = false, s_onHs = false;
 static volatile bool s_synced = false, s_pause = false;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -389,9 +390,18 @@ static void task(void *) {
     in.ms = ms;
     const bool calls = s_on && known && (wifiWay || s_started);  // may call the iPhone
     in.on = (calls || mode4) && hs >= 0 && !pairing;
-    in.quick = mode4;
-    in.paused = s_pause || bluetti_ble_is_quiet();
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0;
+    in.quick = mode4;
+    // near home? Heard while on the hotspot (every 30 s) or while looking for it.
+    static int64_t homeSeen = -1000000;
+    static bool lastHs = false;
+    if (online) lastHs = hs >= 0 && bluetti_wifi_slot() == hs;
+    if (s_homeHeard) { s_homeHeard = false; homeSeen = ms; }
+    if (s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_result() == 1) homeSeen = ms;
+    in.nearHome = in.haveHome && lastHs && ms - homeSeen < 180000;
+    in.homeTrying = in.haveHome && !online && bluetti_wifi_slot() == 1 - hs;
+    bluetti_wifi_near_home(in.on && in.nearHome);
+    in.paused = s_pause || bluetti_ble_is_quiet();
     in.online = online;
     bluetti_wifi_auto_pref(in.on && in.haveHome ? 1 - hs : -1);
     in.linked = linked;
@@ -427,6 +437,7 @@ static void task(void *) {
         weak = 0;
         restUntil = 0;
         wentAt = ms;
+        s_homeHeard = true;  // the person says so
         evlog("tether: to the other saved network (button)");
         bluetti_wifi_join(1 - hs);
       } else if (onHs) {
@@ -437,6 +448,7 @@ static void task(void *) {
         } else if (backLook && bluetti_wifi_look_result() != -1) {
           backLook = false;
           const int rssi = bluetti_wifi_look_result() == 1 ? bluetti_wifi_look_rssi() : -127;
+          if (rssi > -127) s_homeHeard = true;
           weak = rssi >= -82 ? weak + 1 : 0;
           if (rssi >= -70 || weak >= 2) {
             weak = 0;

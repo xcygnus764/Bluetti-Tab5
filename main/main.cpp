@@ -41,6 +41,7 @@
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
 #include "bluetti_tether.h"
+#include "bluetti_dongle.h"
 #include "bluetti_logsend.h"
 #include "bluetti_camhold.h"
 #include "bluetti_sdpath.h"
@@ -7045,6 +7046,62 @@ static void showLogQr() {
   lbl(scr, "Inside: restart / operation history, connection log, OBD log,", C_DIM, &lv_font_montserrat_20, 640, 450);
   lbl(scr, "register surveys, frame logs, the last 3 days. No passwords.", C_DIM, &lv_font_montserrat_20, 640, 478);
 }
+// ---- a USB Bluetooth dongle on USB-A (trial, first step): who is it, does its radio hear anything ----
+static unsigned g_dongleSig = 0;
+static void showDongle() {
+  g_pendingShow = showDongle;
+  g_screen = 2;
+  bluetti_dongle_start();
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "USB BLUETOOTH", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  dongle_info_t d;
+  bluetti_dongle_info(&d);
+  g_dongleSig = d.sig;
+  const char *m = "";
+  uint32_t col = C_AMBER;
+  switch (d.state) {
+    case DG_OFF:
+    case DG_WAIT: m = "Plug the dongle into USB-A"; break;
+    case DG_NOUSB: m = "The USB port did not start"; break;
+    case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
+    case DG_ASKING: m = "Dongle found - asking it..."; break;
+    case DG_READY: m = "The dongle works"; col = C_GREEN; break;
+    case DG_SEARCHING: m = "Searching for 6 seconds..."; col = C_SKY; break;
+    case DG_FAILED: m = "The dongle does not answer properly"; break;
+  }
+  lbl(scr, m, col, &lv_font_montserrat_28, 250, 126);
+  char b[96];
+  int y = 190;
+  auto line = [&](const char *t) { lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, y); y += 46; };
+  if (d.vid) { snprintf(b, sizeof(b), "USB ID: %04X:%04X", d.vid, d.pid); line(b); }
+  if (d.haveInfo) {
+    snprintf(b, sizeof(b), "Address: %02X:%02X:%02X:%02X:%02X:%02X", d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]);
+    line(b);
+    snprintf(b, sizeof(b), "Chip: maker %u, %04X, rev %04X, ROM %d", d.maker, d.lmpSub, d.hciRev, d.rom);
+    line(b);
+    line(d.classic ? "Normal Bluetooth (needed for the hotspot): yes" : "Normal Bluetooth (needed for the hotspot): no");
+  }
+  if (d.err[0]) line(d.err);
+  if (d.found >= 0) { snprintf(b, sizeof(b), "Last search: %d devices, %d of them phones", d.found, d.phones); line(b); }
+  if (d.state == DG_READY) {
+    lv_obj_t *s = panel(scr, 250, 560, 300, 64, 0x082630, C_CYAN);
+    lv_obj_set_style_border_width(s, 2, 0);
+    lv_obj_center(lbl(s, "SEARCH", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(s, [](lv_event_t *) { bluetti_dongle_search(); }, LV_EVENT_CLICKED, nullptr);
+    lbl(scr, "An iPhone shows up only while its Settings > Bluetooth page is open.", C_DIM, &lv_font_montserrat_20, 250, 640);
+  }
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showDiag(); }, nullptr);
+  g_screenTick = []() {
+    dongle_info_t n;
+    bluetti_dongle_info(&n);
+    if (n.sig != g_dongleSig && !uiBusy()) showDongle();
+  };
+}
+
 // The list is redrawn when a state changes (sending, sent, survey progress):
 // it keeps its scroll position, so SEND LOGS NOW stays in view with its result.
 static int g_diagScroll = 0;
@@ -7130,6 +7187,9 @@ static void showDiag() {
   else snprintf(url, sizeof(url), "Wi-Fi off");
   setRowR(list, y, "SD CARD FILES", "open on a phone / PC on the same Wi-Fi", url, wconn ? C_GREEN : C_DIM, nullptr);
   setRowR(list, y, "OR", "if the address above does not open", "http://bluetti.local/sd", C_LIGHT, nullptr);
+  setSection(list, y, "TRIAL");
+  setRow(list, y, "USB BLUETOOTH", "a Bluetooth dongle on USB-A: is it found, does it work", C_LIGHT, true,
+         [](lv_event_t *) { g_diagList = nullptr; showDongle(); });
   if (g_diagScroll > 0) {
     lv_obj_update_layout(list);
     lv_obj_scroll_to_y(list, g_diagScroll, LV_ANIM_OFF);

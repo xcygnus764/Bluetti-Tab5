@@ -637,3 +637,22 @@ JA.update({
 
 JA.update({"TO HOME": "家の Wi-Fi へ",
  "On the iPhone's hotspot - goes back when the home Wi-Fi is in range": "iPhone のテザリング中 - 家の Wi-Fi が届けば自動で戻ります"})
+
+JA.update({
+ "USB BLUETOOTH": "USB Bluetooth", "TRIAL": "試験",
+ "a Bluetooth dongle on USB-A: is it found, does it work": "USB-A の Bluetooth ドングル - 見つかるか、動くか",
+ "Plug the dongle into USB-A": "ドングルを USB-A に挿してください",
+ "The USB port did not start": "USB が起動していません",
+ "Something is plugged in, but it is not a Bluetooth dongle": "何か挿さっていますが、Bluetooth ドングルではありません",
+ "Dongle found - asking it...": "ドングルを発見 - 確認しています…",
+ "The dongle works": "ドングルは動いています",
+ "Searching for 6 seconds...": "6秒間さがしています…",
+ "The dongle does not answer properly": "ドングルが正しく応答しません",
+ "Normal Bluetooth (needed for the hotspot): yes": "通常の Bluetooth（テザリングに必要）：あり",
+ "Normal Bluetooth (needed for the hotspot): no": "通常の Bluetooth（テザリングに必要）：なし",
+ "Address: %02X:%02X:%02X:%02X:%02X:%02X": "アドレス: %02X:%02X:%02X:%02X:%02X:%02X",
+ "Chip: maker %u, %04X, rev %04X, ROM %d": "部品: メーカー %u、%04X、版 %04X、ROM %d",
+ "Last search: %d devices, %d of them phones": "前回の検索: %d 台（うち電話 %d 台）",
+ "SEARCH": "さがす",
+ "An iPhone shows up only while its Settings > Bluetooth page is open.": "iPhone は、設定 > Bluetooth の画面を開いている間だけ見つかります。",
+})

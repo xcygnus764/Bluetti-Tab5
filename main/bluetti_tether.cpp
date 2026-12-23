@@ -14,6 +14,7 @@
 #include "host/ble_hs.h"
 #include "host/ble_store.h"
 #include "host/util/util.h"
+#include "lwip/sockets.h"
 #include "nvs.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -300,11 +301,56 @@ static void adv(bool want, bool fast) {
   }
 }
 
+// An iPhone lets a device go that sends nothing for about 90 s, and then rests
+// its hotspot; only its own settings page wakes that up again. So a tiny
+// question goes to the phone every 20 s (a name lookup, about 80 bytes each way).
+static void keep_alive(int64_t ms) {
+  static int64_t at = 0, okAt = 0, toldAt = 0;
+  static int fd = -1;
+  static uint16_t id = 1;
+  static char ip[16] = "";
+  const char *now = bluetti_wifi_ip();
+  if (bluetti_wifi_state() != BW_CONNECTED || strncmp(now, "172.20.10.", 10) != 0) {
+    if (fd >= 0) { close(fd); fd = -1; }
+    ip[0] = 0;
+    return;
+  }
+  if (strcmp(ip, now) != 0) {  // a new join
+    snprintf(ip, sizeof(ip), "%s", now);
+    if (fd >= 0) { close(fd); fd = -1; }
+    okAt = toldAt = ms;
+    at = 0;
+  }
+  if (fd < 0) {
+    fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return;
+  }
+  uint8_t r[256];
+  while (recv(fd, r, sizeof(r), MSG_DONTWAIT) > 0) okAt = ms;
+  if (at && ms - at < 20000) return;
+  at = ms;
+  if (ms - okAt > 90000 && ms - toldAt > 300000) {
+    toldAt = ms;
+    evlog("tether: joined, but the iPhone has not answered for %d s", (int)((ms - okAt) / 1000));
+  }
+  uint8_t q[29] = {0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1};
+  id++;
+  q[0] = (uint8_t)(id >> 8);
+  q[1] = (uint8_t)id;
+  struct sockaddr_in to;
+  memset(&to, 0, sizeof(to));
+  to.sin_family = AF_INET;
+  to.sin_port = htons(53);
+  to.sin_addr.s_addr = inet_addr("172.20.10.1");
+  sendto(fd, q, sizeof(q), MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
+}
+
 static void task(void *) {
   tether_state_t shown = TET_OFF;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     const int64_t ms = now_ms();
+    if (s_on) keep_alive(ms);
     const bool pairing = ms < s_pairUntil;
     const bool wifiWay = s_method == 1;
     uint16_t c = s_conn;

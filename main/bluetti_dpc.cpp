@@ -945,6 +945,11 @@ void bluetti_dpc_stats_request(int code, int period, int y, int m, int d) {
   }
   taskEXIT_CRITICAL(&s_mux);
 }
+void bluetti_dpc_stats_drop(void) {
+  taskENTER_CRITICAL(&s_mux);
+  if (!s_st.loading) memset(&s_st, 0, sizeof(s_st));
+  taskEXIT_CRITICAL(&s_mux);
+}
 bool bluetti_dpc_stats(dpc_stats_t *out) {
   taskENTER_CRITICAL(&s_mux);
   *out = s_st;

@@ -93,6 +93,7 @@ typedef struct {
   int pkIn, pkOut, minSoc;
 } dpc_stats_t;
 void bluetti_dpc_stats_request(int code, int period, int y, int m, int d);  // answer comes later (bump)
+void bluetti_dpc_stats_drop(void);  // forget the last answer, so the next request reads anew
 bool bluetti_dpc_stats(dpc_stats_t *out);  // the last answer (or the request under way: loading)  // built-in light 0 off, 1 cool, 2 warm, 3 SOS
 // ---- the child's own settings, changed from the Tab5's screen (Bluetooth link only) ----
 typedef struct {

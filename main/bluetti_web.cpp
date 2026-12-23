@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "mdns.h"
 #include "bluetti_dpc.h"
+#include "bluetti_logsend.h"
 #include "qrcode.h"
 
 #include "bluetti_ble.h"
@@ -443,13 +444,18 @@ static esp_err_t h_root(httpd_req_t *req) {
       }
       if (nu == 0) h += "<p class=s>号機の登録はありません</p>";
     }
-    // its own pages (settings, Charger, logs, SD) open on the CoreS3 itself, on the same Wi-Fi
-    if (wifiOk && ip[0]) {
+    if (net == DPC_NET_BLE) {  // over the Bluetooth link: its own Wi-Fi rests, so its pages are here
+      std::string n = std::to_string(num);
+      h += "<p><a href='/child?c=" + n + "'>子機の設定・号機の追加</a> ・ <a href='/child/stats?c=" + n +
+           "'>統計（24時間）</a> ・ <a href='/child/log?c=" + n + "'>ログ</a></p>";
+    }
+    if (wifiOk && ip[0]) {  // its Wi-Fi is on ("always on", or no Tab5 link): its own pages open too
       std::string base = std::string("http://") + ip;
-      h += "<p><a href='" + base + "/settings'>設定</a> ・ <a href='" + base + "/charger'>Charger</a> ・ <a href='" +
-           base + "/logs'>ログ</a> ・ <a href='" + base + "/sd'>SD</a> ・ <a href='" + base + "/stats'>統計</a></p>";
-    } else {
-      h += "<p class=s>この子機の設定・ログのページは、Tab5 と同じ Wi-Fi にいるときに開けます。</p>";
+      h += "<p class=s>CoreS3 のページ：<a href='" + base + "/settings'>設定</a> ・ <a href='" + base +
+           "/charger'>Charger</a> ・ <a href='" + base + "/sd'>SD</a></p>";
+    } else if (net == DPC_NET_BLE) {
+      h += "<p class=s>子機の Wi-Fi は休んでいます（Tab5 経由）。Charger の設定と SD カードのページは、CoreS3 の Wi-Fi 画面で"
+           "「常にオン」にすると開けます。</p>";
     }
   }
   h += "<p>外部照明（現在: " + (bluetti_light_get() ? "明るさ" + std::to_string(bluetti_light_get()) : std::string("消灯")) + "）</p>";
@@ -580,6 +586,226 @@ static esp_err_t h_time(httpd_req_t *req) {
   return sendText(req, "ok");
 }
 
+// ---------- a CoreS3 child's settings, log and 24 h graph, over the Bluetooth link ----------
+static std::string escHtml(const char *t) {
+  std::string o;
+  for (; *t; t++) {
+    if (*t == '<') o += "&lt;";
+    else if (*t == '>') o += "&gt;";
+    else if (*t == '&') o += "&amp;";
+    else if (*t == '\'') o += "&#39;";
+    else if (*t == '"') o += "&quot;";
+    else o += *t;
+  }
+  return o;
+}
+static std::string encUrl(const char *t) {
+  std::string o;
+  char b[4];
+  for (; *t; t++) {
+    unsigned char c = (unsigned char)*t;
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
+    else { snprintf(b, sizeof b, "%%%02X", c); o += b; }
+  }
+  return o;
+}
+static esp_err_t childOff(httpd_req_t *req) {
+  return sendHtml(req, std::string(PAGE_HEAD) + "<h2>子機</h2><p>この子機と Bluetooth でつながっていません。少し待ってから開き直してください。</p>"
+                       "<p><a href='/'>戻る</a></p></body></html>");
+}
+// one request to the child; true when it answered "ok"
+static bool childDo(int k, const char *path, std::string &msg) {
+  if (!bluetti_dpc_cmd(k, path)) { msg = "送れません（ほかの操作の送信中か、つながっていません）"; return false; }
+  for (int t = 0; t < 90; t++) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+    const char *m = bluetti_dpc_switch_msg();
+    if (!strcmp(m, "sending...")) continue;
+    if (!strcmp(m, "sent")) { msg = "変更しました"; return true; }
+    msg = !strcmp(m, "full") ? "子機の登録がいっぱいです" : std::string("子機の返事：") + escHtml(m);
+    return false;
+  }
+  msg = "子機の返事がありません";
+  return false;
+}
+// /child?c=<child number>  a = what to do (none = show)
+static esp_err_t h_child(httpd_req_t *req) {
+  int k = childOf(req);
+  if (k < 0 || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
+  const std::string num = std::to_string(bluetti_dpc_num(k)), me = "/child?c=" + num;
+  char a[12] = "", path[320] = "";
+  std::string msg;
+  if (qarg(req, "a", a, sizeof a) && a[0]) {
+    const std::string act = a;
+    int v = argInt(req, "v", 0), st = argInt(req, "st", 0);
+    if (act == "lang" || act == "look" || act == "touch" || act == "bright" || act == "vol")
+      snprintf(path, sizeof path, "/api/setui?%s=%d", a, v);
+    else if (act == "sbac" || act == "sbdc") snprintf(path, sizeof path, "/api/setsb?st=%d&%s=%d", st, a + 2, v);
+    else if (act == "del") snprintf(path, sizeof path, "/api/del?st=%d", st);
+    else if (act == "fw") snprintf(path, sizeof path, "/api/fw?a=apply");
+    else if (act == "reg") {
+      char ad[24] = "";
+      qarg(req, "addr", ad, sizeof ad);  // aa:bb:.. as it stands in the link
+      for (char *q = ad; *q; q++)
+        if (!isxdigit((unsigned char)*q) && *q != ':') *q = 0;
+      snprintf(path, sizeof path, "/api/reg?addr=%s", encUrl(ad).c_str());
+    } else if (act == "wifi") {
+      std::string p = "/api/setwifi?s1=" + encUrl(bluetti_wifi_saved(0)) + "&p1=" + encUrl(bluetti_wifi_saved_pass(0)) +
+                      "&s2=" + encUrl(bluetti_wifi_saved(1)) + "&p2=" + encUrl(bluetti_wifi_saved_pass(1)) +
+                      "&pref=" + std::to_string(bluetti_wifi_mode());
+      if (p.size() < sizeof path) snprintf(path, sizeof path, "%s", p.c_str());
+      else msg = "Wi-Fi の名前かパスワードが長すぎます";
+    } else if (act == "log") {
+      char nick[32] = "";
+      bluetti_logsend_nick(nick, sizeof nick);
+      snprintf(path, sizeof path, "/api/setlog?nick=%s&auto=%d", encUrl(nick).c_str(), bluetti_logsend_auto() ? 1 : 0);
+    }
+    if (path[0]) {
+      bool ok = childDo(k, path, msg);
+      if (ok && act == "fw") msg = "更新を始めました。子機の Wi-Fi が入り、号機は約3分止まります。終わると自動で再起動します。";
+    }
+  }
+  static EXT_RAM_BSS_ATTR dpc_cfg_t c;
+  bluetti_dpc_cfg_request(k);
+  bool have = false;
+  for (int t = 0; t < 50 && !have; t++) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+    have = bluetti_dpc_cfg(k, &c) && !c.loading;
+  }
+  if (!have && !bluetti_dpc_cfg(k, &c)) return childOff(req);
+  std::string h = PAGE_HEAD;
+  h += "<h2>子機" + num + " の設定</h2><p class=s>CoreS3 " + escHtml(bluetti_dpc_version(k)) + "・Bluetooth で変更します</p>";
+  if (msg.size()) h += "<p><b>" + msg + "</b></p>";
+  auto pick = [&](const char *title, const char *key, int now, std::initializer_list<const char *> names) {
+    h += std::string("<p>") + title + "：";
+    int i = 0;
+    for (const char *n : names) {
+      if (i) h += " ・ ";
+      if (i == now) h += std::string("<b>") + n + "</b>";
+      else h += "<a href='" + me + "&a=" + key + "&v=" + std::to_string(i) + "'>" + n + "</a>";
+      i++;
+    }
+    h += "</p>";
+  };
+  h += "<h3>画面と音</h3>";
+  pick("言葉", "lang", c.lang & 1, {"日本語", "英語"});
+  pick("画面の色", "look", c.look, {"標準", "くっきり文字", "白背景"});
+  pick("タッチの感度", "touch", c.touch, {"標準", "低め", "もっと低く"});
+  pick("明るさ", "bright", c.bright, {"自動", "明るい", "暗い"});
+  if (c.vol >= 0) {
+    h += "<p>音量：<b>" + std::string(c.vol ? std::to_string(c.vol) : "消音") + "</b>";
+    if (c.vol > 0) h += " ・ <a href='" + me + "&a=vol&v=" + std::to_string(c.vol - 1) + "'>下げる</a>";
+    if (c.vol < 10) h += " ・ <a href='" + me + "&a=vol&v=" + std::to_string(c.vol + 1) + "'>上げる</a>";
+    h += "</p>";
+  }
+  h += "<h3>号機（" + std::to_string(c.nu) + " / " + std::to_string(c.limit) + "）</h3>"
+       "<p class=s>Tab5 とつながっている間、子機が同時につなげる号機は7台までです。</p>";
+  for (int j = 0; j < c.nu; j++) {
+    const dpc_cfg_unit_t &u = c.u[j];
+    std::string s = "&st=" + std::to_string(u.st);
+    auto pm = [&](const char *key, int w) {
+      return std::to_string(w) + "W（<a href='" + me + "&a=" + key + s + "&v=" + std::to_string(w > 0 ? w - 1 : 0) +
+             "'>−</a> / <a href='" + me + "&a=" + key + s + "&v=" + std::to_string(w < 99 ? w + 1 : 99) + "'>＋</a>）";
+    };
+    h += "<p><b>" + std::to_string(u.st) + "号機 " + escHtml(u.name) + "</b> " + std::to_string(u.cap) + "Wh<br>待機電力 AC " +
+         pm("sbac", u.sbac) + " DC " + pm("sbdc", u.sbdc) + " ・ <a href='" + me + "&a=del" + s +
+         "' onclick=\"return confirm('この号機の登録を子機から削除しますか？')\">削除</a></p>";
+  }
+  if (!strcmp(a, "near")) {
+    static EXT_RAM_BSS_ATTR dpc_near_t n;
+    bool got = false;
+    for (int t = 0; t < 8 && !(got && n.n); t++) {  // the child listens anew: give it a few seconds
+      bluetti_dpc_near_request(k);
+      vTaskDelay(pdMS_TO_TICKS(1200));
+      got = bluetti_dpc_near_list(k, &n);
+    }
+    h += "<h3>子機に聞こえている号機</h3>";
+    if (got && n.full) h += "<p>登録がいっぱいです。先に1台削除してください。</p>";
+    for (int i = 0; got && i < n.n; i++)
+      h += "<p>" + escHtml(n.name[i]) + "（" + std::to_string(n.rssi[i]) + " dBm）" +
+           (n.full ? std::string("") : " <a href='" + me + "&a=reg&addr=" + escHtml(n.addr[i]) + "'>追加する</a>") + "</p>";
+    if (!got || !n.n) h += "<p>見つかりません。号機の電源と、ほかの機器につながっていないかを見てください。</p>";
+    h += "<a class=b href='" + me + "&a=near'>もう一度探す</a>";
+  } else if (c.nu < c.limit) {
+    h += "<a class=b href='" + me + "&a=near'>号機を追加（近くの号機を探す）</a>";
+  }
+  h += "<h3>この Tab5 から写す</h3><p>Wi-Fi：" + escHtml(c.ssid1[0] ? c.ssid1 : "-") + (c.ssid2[0] ? " / " + escHtml(c.ssid2) : std::string()) +
+       " ・ <a href='" + me + "&a=wifi'>Tab5 の Wi-Fi を写す</a></p><p>ログの名前：" + escHtml(c.nick[0] ? c.nick : "-") +
+       (c.autoSend ? "（自動送信オン）" : "") + " ・ <a href='" + me + "&a=log'>Tab5 の名前と自動送信を写す</a></p>";
+  h += "<h3>更新</h3><p>今の版：" + escHtml(bluetti_dpc_version(k)) + "</p><a class=b href='" + me +
+       "&a=fw' onclick=\"return confirm('子機を最新の版に更新しますか？ 号機は約3分止まります')\">CoreS3 を更新（Wi-Fi）</a>";
+  h += "<p><a href='/child/stats?c=" + num + "'>統計（24時間）</a> ・ <a href='/child/log?c=" + num + "'>ログ</a> ・ <a href='" + me +
+       "'>更新</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+static esp_err_t h_childlog(httpd_req_t *req) {
+  int k = childOf(req);
+  if (k < 0 || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
+  bluetti_dpc_logs_fetch(25000);
+  const char *p = nullptr;
+  int n = bluetti_dpc_log_get(k, &p);
+  if (n <= 0) return sendText(req, "子機のログを読めませんでした（CoreS3 が 2026-12-23j より古い版かもしれません）");
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  return httpd_resp_send(req, p, n);
+}
+static esp_err_t h_childstats(httpd_req_t *req) {
+  int k = childOf(req);
+  if (k < 0 || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
+  const std::string num = std::to_string(bluetti_dpc_num(k));
+  static EXT_RAM_BSS_ATTR dpc_unit_t u[DPC_UNITS];
+  int nu = bluetti_dpc_units(k, u, DPC_UNITS), st = argInt(req, "st", nu ? u[0].st : 0);
+  std::string h = PAGE_HEAD;
+  h += "<h2>子機" + num + " の統計（今日）</h2><p>";
+  for (int j = 0; j < nu; j++) {
+    std::string n = std::to_string(u[j].st) + "号機 " + escHtml(u[j].model);
+    h += std::string(j ? " ・ " : "") +
+         (u[j].st == st ? "<b>" + n + "</b>" : "<a href='/child/stats?c=" + num + "&st=" + std::to_string(u[j].st) + "'>" + n + "</a>");
+  }
+  h += "</p>";
+  time_t now = time(nullptr);
+  struct tm tn;
+  localtime_r(&now, &tn);
+  static EXT_RAM_BSS_ATTR dpc_stats_t s;
+  bool ok = false;
+  if (st > 0 && tn.tm_year > 100) {
+    bluetti_dpc_stats_drop();
+    bluetti_dpc_stats_request(k * 100 + st, 0, tn.tm_year + 1900, tn.tm_mon + 1, tn.tm_mday);
+    for (int t = 0; t < 150 && !ok; t++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      ok = bluetti_dpc_stats(&s) && s.code == k * 100 + st && s.period == 0;
+      if (!ok && !s.loading) break;
+    }
+  }
+  float top = 1, ti = 0, to = 0;
+  if (ok)
+    for (int i = 0; i < 24 && i < s.n; i++) {
+      top = std::max(top, std::max(s.in[i], s.out[i]));
+      ti += s.in[i];
+      to += s.out[i];
+    }
+  if (!ok || ti + to <= 0) {
+    h += "<p>今日の記録がありません。子機の記録には CoreS3 の SD カードが必要です。</p>";
+  } else {
+    char t[200];
+    snprintf(t, sizeof t, "<p>入力 %.0f Wh ・ 出力 %.0f Wh（<span style='color:#3ddc97'>■</span> 入力 <span style='color:#ffb547'>■</span> 出力）</p>", ti, to);
+    h += t;
+    h += "<svg viewBox='0 0 480 190' style='width:100%'>";
+    for (int i = 0; i < 24 && i < s.n; i++) {
+      float hi = s.in[i] * 150 / top, ho = s.out[i] * 150 / top;
+      snprintf(t, sizeof t, "<rect x=%d y=%.1f width=8 height=%.1f fill='#3ddc97'/><rect x=%d y=%.1f width=8 height=%.1f fill='#ffb547'/>",
+               i * 20 + 1, 165 - hi, hi, i * 20 + 10, 165 - ho, ho);
+      h += t;
+      if (i % 3 == 0) {
+        snprintf(t, sizeof t, "<text x=%d y=183 font-size=12 fill='#9aa7b6'>%d</text>", i * 20 + 2, i);
+        h += t;
+      }
+    }
+    snprintf(t, sizeof t, "<text x=2 y=11 font-size=12 fill='#9aa7b6'>%.0f Wh</text></svg>", top);
+    h += t;
+  }
+  h += "<p><a href='/child?c=" + num + "'>子機の設定</a> ・ <a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+
 // /stats — per-unit status table
 static esp_err_t h_stats(httpd_req_t *req) {
   std::string h = PAGE_HEAD;
@@ -620,7 +846,7 @@ static esp_err_t h_settings(httpd_req_t *req) {
 static esp_err_t h_sd(httpd_req_t *req) {
   std::string h = PAGE_HEAD;
   h += "<h2>SD / ログ</h2>";
-  h += "<p><b><a href='/logs.zip'>ログをまとめて ZIP で保存</a></b> — 開発者に送るときはこれ1つで足ります。</p>";
+  h += "<p><b><a href='/logs.zip'>ログをまとめて ZIP で保存</a></b> — 開発者に送るときはこれ1つで足ります。Bluetooth でつながっている子機のログも入ります。</p>";
   h += "<p><b><a href='/connlog'>接続ログ (BLE connection log)</a></b> — "
        "機器への接続を試みた後に開くと、接続処理のどこで止まったかが分かります。</p>";
   if (bluetti_obd_enabled())
@@ -1124,7 +1350,7 @@ static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t 
 void bluetti_web_begin(void) {
   if (s_httpd) return;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 30;
+  cfg.max_uri_handlers = 36;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
@@ -1147,6 +1373,9 @@ void bluetti_web_begin(void) {
   reg("/api/time", HTTP_GET, h_time);
   reg("/stats", HTTP_GET, h_stats);
   reg("/settings", HTTP_GET, h_settings);
+  reg("/child", HTTP_GET, h_child);
+  reg("/child/log", HTTP_GET, h_childlog);
+  reg("/child/stats", HTTP_GET, h_childstats);
   reg("/sd", HTTP_GET, h_sd);
   reg("/sd/file", HTTP_GET, h_sdfile);
   reg("/logs.zip", HTTP_GET, h_logszip);

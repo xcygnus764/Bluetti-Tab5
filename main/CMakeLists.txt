@@ -25,6 +25,7 @@ idf_component_register(
         "bluetti_ota.cpp"
         "bluetti_pcapp.cpp"
         "bluetti_dpc.cpp"
+        "bluetti_crash.cpp"
     EMBED_FILES "donate.bin" "support.bin"   # RGB565: opening screen 800x384 + support-chat QR 640x480
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.
@@ -40,6 +41,8 @@ idf_component_register(
     # app_update + esp_https_ota + esp_http_client: OTA firmware update over Wi-Fi.
     REQUIRES usb espressif__usb_host_cdc_acm esp_pm app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
 )
+
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler" "-u __wrap_esp_panic_handler")  # bluetti_crash.cpp
 
 # ---- USB host buffers in PSRAM ----
 # The USB driver needs several 512-byte aligned DMA blocks; internal RAM is too

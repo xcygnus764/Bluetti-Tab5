@@ -857,6 +857,7 @@ void bluetti_dongle_set_on(bool on) {
   nvs_commit(h);
   nvs_close(h);
 }
+bool bluetti_dongle_present(void) { return s_claimed; }
 void bluetti_dongle_le_set_on(bool on) {
   s_leOn = on;
   nvs_handle_t h;

@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "bluetti_ble.h"
+#include "bluetti_dongle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -234,6 +235,10 @@ static void relay_task(void *) {
       fails = 0;
       s_fl_req = false;
       xSemaphoreGive(s_fl_done);
+    }
+    if (bluetti_dongle_present()) {  // the jack is taken: do not open that device again and again to look what it is
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
     }
     cdc_acm_host_device_config_t cfg = port_cfg();
     s_gone = false;

@@ -3229,6 +3229,7 @@ static volatile uint32_t s_alsFrames = 0;
 #define ALS_INFLIGHT 0x414C5331u
 static __NOINIT_ATTR uint32_t s_alsInflight;
 #include "bluetti_bb.h"
+#include "bluetti_crash.h"
 RTC_NOINIT_ATTR bb_t g_bb;  // LP memory: kept over every restart except a power cut
 static const char *bbName(int slot, int code) {
   static const char *m[] = {"?", "ui draw", "sd log", "backup", "events", "wifi", "pc app", "loop", "idle"};
@@ -8581,6 +8582,7 @@ static void uiMain(void *) {
       }
       ui_event(-1, line, "");
     }
+    bluetti_crash_report([](const char *t) { ui_event(-1, t, ""); });
     memset(&g_bb, 0, sizeof(g_bb));
     g_bb.magic = 0xB1ACB0C5;
   }

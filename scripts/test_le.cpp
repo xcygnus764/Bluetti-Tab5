@@ -4,6 +4,7 @@
 #include <deque>
 #include <map>
 #include <vector>
+#include "adv_read.h"
 #include "bt_le.h"
 typedef std::vector<uint8_t> V;
 static LeCore c; static int64_t T = 0; static int bad = 0;
@@ -45,6 +46,9 @@ static void run(int s) { for (int k = 0; k < s * 10; k++) { T += 100; c.tick(T);
 static int cnt(uint8_t t, int ch) { int n = 0; for (auto &r : out) n += r.t == t && r.ch == ch; return n; }
 static void con(uint8_t ch, uint8_t id) { V d = mac(id); d.push_back(0); c.frame(relay::H_CONNECT, ch, d.data(), 7); world(); }
 int main() {
+  { AdvRead r; const uint8_t a[] = {2, 1, 6, 3, 3, 0x00, 0xFF, 5, 9, 'A', 'C', '6', '0', 7, 0xFF, 0x4C, 0x42, 0xF0, 0x82, 1, 2};
+    CK(adv_read(a, sizeof a, &r) && r.ff00 && !strcmp(r.name, "AC60") && r.mfgLen == 6 && r.mfg[3] == 0x82); CK(!adv_read(a, sizeof a - 1, &r)); CK(adv_read(a, 0, &r) && !r.name[0]);
+    for (int k = 0; k < 300000; k++) { V v(rand() % 40); for (auto &b : v) b = rand() % (k & 1 ? 12 : 256); adv_read(v.data(), v.size(), &r); CK(r.name[31] == 0 && (!r.mfg || r.mfg + r.mfgLen <= v.data() + v.size())); } }
   c.sendCmd = [](uint16_t op, const uint8_t *p, int n) { cmds.push_back({op, V(p, p + n)}); };
   c.sendAcl = [](const uint8_t *p, int n) { acls.push_back(V(p, p + n)); return true; };
   c.emit = [](uint8_t t, uint8_t ch, const uint8_t *d, int n) { out.push_back({t, ch, V(d, d + n)}); };

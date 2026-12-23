@@ -29,6 +29,7 @@
 #include "freertos/semphr.h"
 
 #include "nimble/nimble_port.h"
+#include "adv_read.h"
 #include "bluetti_tether.h"
 #include "bluetti_dongle.h"
 #include "nimble/nimble_port_freertos.h"
@@ -918,45 +919,33 @@ static bool looks_like_bluetti(const char *n) {
 // BLE client (advert prefix bit15: 0x82F0 connected, 0x02F0 free) via *inUse
 // (-1 unknown, 0 free, 1 in use). Container after the 0x424C company id:
 // prefix[2] device_id[2] record_type[1] nonce[2] key_0[1] data[16].
-static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn, int *inUse,
-                             uint16_t *devId) {
+bool bluetti_ble_adv_check(const uint8_t *data, int len, char *out, int outn, int *inUse, uint16_t *devId) {
   if (out && outn > 0) out[0] = 0;
   if (inUse) *inUse = -1;
   if (devId) *devId = 0;
-  struct ble_hs_adv_fields f;
-  if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return false;
-  char n[32] = {0};
-  if (f.name && f.name_len > 0) {
-    int k = f.name_len < 31 ? f.name_len : 31;
-    memcpy(n, f.name, k);
-  }
-  bool is = false;
-  for (int i = 0; i < f.num_uuids16; i++)
-    if (f.uuids16[i].value == 0xFF00) is = true;
+  AdvRead f;  // not NimBLE's own reader: this runs on two tasks (adv_read.h)
+  if (!adv_read(data, len, &f)) return false;
+  const char *n = f.name;
+  bool is = f.ff00;
   if (!is && looks_like_bluetti(n)) is = true;
   // Manufacturer data company ID 0x424C ("BL") — every BLUETTI advertises it.
-  bool hasMfg = f.mfg_data && f.mfg_data_len >= 2 && f.mfg_data[0] == 0x4C && f.mfg_data[1] == 0x42;
+  bool hasMfg = f.mfg && f.mfgLen >= 2 && f.mfg[0] == 0x4C && f.mfg[1] == 0x42;
   if (!is && n[0] && hasMfg) is = true;
   // Container after the company id: prefix[2] device_id[2] record_type[1] ...
   // prefix low 15 bits are 0x02F0 for the known format (0x02F0 free / 0x82F0 in use);
   // only then are inUse (bit15) and device_id valid.
-  if (is && hasMfg && f.mfg_data_len >= 6) {
-    uint16_t prefix = (uint16_t)f.mfg_data[2] | ((uint16_t)f.mfg_data[3] << 8);
+  if (is && hasMfg && f.mfgLen >= 6) {
+    uint16_t prefix = (uint16_t)f.mfg[2] | ((uint16_t)f.mfg[3] << 8);
     if ((prefix & 0x7FFF) == 0x02F0) {
       if (inUse) *inUse = (prefix & 0x8000) ? 1 : 0;
-      if (devId) *devId = (uint16_t)f.mfg_data[4] | ((uint16_t)f.mfg_data[5] << 8);
+      if (devId) *devId = (uint16_t)f.mfg[4] | ((uint16_t)f.mfg[5] << 8);
     }
   }
   if (is && out && outn > 0) snprintf(out, outn, "%s", n);
   return is;
 }
-
-bool bluetti_ble_adv_check(const uint8_t *data, int n, char *name, int nn, int *inUse, uint16_t *devId) {
-  struct ble_gap_disc_desc d;
-  memset(&d, 0, sizeof(d));
-  d.data = data;
-  d.length_data = (uint8_t)n;
-  return adv_bluetti_name(&d, name, nn, inUse, devId);
+static bool adv_bluetti_name(const struct ble_gap_disc_desc *d, char *out, int outn, int *inUse, uint16_t *devId) {
+  return bluetti_ble_adv_check(d->data, d->length_data, out, outn, inUse, devId);
 }
 
 // ---- per-link GATT discovery ----

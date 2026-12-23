@@ -3734,7 +3734,7 @@ static void refreshPwLabel() {
     setTxt(g_wifiPwLbl, n ? dots : "(password)", &lv_font_montserrat_28);
   }
 }
-static int g_wifiSlot = 0;  // where CONNECT saves: 0 master, 1 slave
+static int g_wifiSlot = 0;  // where CONNECT saves: 0 home, 1 phone (hotspot)
 static void onWifiConnect(lv_event_t *) {
   if (!g_wifiSel[0]) return;
   bluetti_wifi_connect_slot(g_wifiSlot, g_wifiSel, g_wifiPw);
@@ -3895,7 +3895,7 @@ static void showWifi() {
   // which saved network CONNECT / FORGET work on (tap to switch)
   lv_obj_t *sl = panel(scr, 1110, 288, 150, 60, 0x0C141B, g_wifiSlot ? C_AMBER : C_GREEN);
   lv_obj_set_style_border_width(sl, 2, 0);
-  lv_obj_t *sll = lbl(sl, g_wifiSlot ? "SLAVE" : "MASTER", g_wifiSlot ? C_AMBER : C_GREEN, &lv_font_montserrat_28, 0, 0);
+  lv_obj_t *sll = lbl(sl, g_wifiSlot ? "PHONE" : "HOME", g_wifiSlot ? C_AMBER : C_GREEN, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(sll);
   clk(sl, [](lv_event_t *) { g_wifiSlot = !g_wifiSlot; showWifi(); }, LV_EVENT_CLICKED, nullptr);
 
@@ -4773,12 +4773,12 @@ static void showSettings() {
            showWifi();
          });
   {
-    static const char *const MODES[4] = {"master only", "slave only", "master first", "slave first"};
+    static const char *const MODES[4] = {"home only", "phone only", "home first", "phone first"};
     char wm[96];
     const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
-    snprintf(wm, sizeof(wm), "%s  -  M: %s  S: %s", MODES[bluetti_wifi_mode() & 3], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
+    snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() & 3], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
     setRow(list, y, "WI-FI CHOICE", wm, C_LIGHT, false, [](lv_event_t *) {
-      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 4);  // master only -> slave only -> master first -> slave first
+      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 4);  // home only -> phone only -> home first -> phone first
       showSettings();
     });
   }

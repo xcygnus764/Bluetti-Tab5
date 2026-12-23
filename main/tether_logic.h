@@ -22,6 +22,8 @@ struct TetherIn {
   bool nearHome = false;  // was on the hotspot and heard the home network in the last minutes
   bool homeTrying = false;  // the home network is being joined right now
   bool quick = false;  // hotspot mode: look at once, only join what was seen
+  bool phoneNow = false;  // the phone just linked over Bluetooth: its Wi-Fi is on or coming, look for it first
+  bool bt = false;        // that link is up: mostly look for the phone, home every 4th time
   int relook = 60000;  // while nothing is there: look again after this time
 };
 enum TetherAct { TA_NONE = 0, TA_LOOK_HOME, TA_LOOK_HS, TA_JOIN_HOME, TA_JOIN_HS, TA_RELEASE };
@@ -36,7 +38,7 @@ struct TetherLogic {
   TetherSt st = TS_OFF;
   int64_t offAt = 0;  // when the net went away
   int64_t t0 = 0, callAt = 0, homeBad = 0, linkAt = 0;
-  int looks = 0, fails = 0;
+  int looks = 0, fails = 0, btLooks = 0;
   bool joinSent = false;
 
   void go(TetherSt s, int64_t now) { st = s; t0 = now; }
@@ -71,6 +73,12 @@ struct TetherLogic {
       go(TS_LINKED, i.ms);
       joinSent = false;
     }
+    if (i.phoneNow && st != TS_TRY_HS && st != TS_LINKED && !(st == TS_TRY_HOME)) {
+      looks = 0;
+      go(TS_LOOK_HS, i.ms);
+      o.act = TA_LOOK_HS;
+      return o;
+    }
     const int64_t in = i.ms - t0;
     switch (st) {
       case TS_OFF:
@@ -79,16 +87,16 @@ struct TetherLogic {
         offAt = i.ms;
         break;
       case TS_WAIT:  // the usual reconnects get their chance first
-        if (in >= (i.homeTrying ? 9000 : i.nearHome ? 0 : i.quick ? 0 : 15000)) o.act = look(i.ms, i.haveHome);
+        if (in >= (i.homeTrying ? 9000 : i.nearHome && !i.bt ? 0 : i.quick ? 0 : 15000)) o.act = look(i.ms, i.haveHome);
         break;
       case TS_LOOK_HOME:
         if (i.scan == 1) { go(TS_TRY_HOME, i.ms); o.act = TA_JOIN_HOME; }
-        else if (i.nearHome && i.ms - offAt < 150000) {
+        else if (i.nearHome && !i.bt && i.ms - offAt < 150000) {
           // The hotspot was let go near home. The iPhone goes on sending it for
           // about 90 s: joining that again would undo it, so only home counts.
           if (in > 5000) { t0 = i.ms; o.act = TA_LOOK_HOME; }
         } else if (i.scan == 0 || in > 8000) {
-          if (++looks < 2) { t0 = i.ms; o.act = TA_LOOK_HOME; }
+          if (++looks < (i.bt ? 1 : 2)) { t0 = i.ms; o.act = TA_LOOK_HOME; }
           else { go(TS_LOOK_HS, i.ms); o.act = TA_LOOK_HS; }
         }
         break;
@@ -103,7 +111,7 @@ struct TetherLogic {
         if (in > 40000) go(TS_CALL, i.ms);
         break;
       case TS_CALL:
-        if (in >= i.relook) o.act = look(i.ms, i.haveHome);
+        if (in >= i.relook) o.act = look(i.ms, i.haveHome && (!i.bt || ++btLooks % 4 == 0));
         break;
       case TS_LINKED:
         if (!joinSent && in >= 7000) { joinSent = true; o.act = TA_JOIN_HS; }  // the Shortcut needs a moment, and our signal network must be down

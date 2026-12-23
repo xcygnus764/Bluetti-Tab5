@@ -695,7 +695,7 @@ void bluetti_dongle_boot(void) {
   if (!s_on) return;
   // Late: should it ever crash the Tab5, there is time to switch it off.
   xTaskCreateWithCaps([](void *) {
-    vTaskDelay(pdMS_TO_TICKS(25000));
+    vTaskDelay(pdMS_TO_TICKS(12000));
     bluetti_dongle_start();
     vTaskDeleteWithCaps(nullptr);
   }, "dongle_boot", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

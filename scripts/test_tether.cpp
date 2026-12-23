@@ -5,12 +5,12 @@
 struct World {
   bool home=false, homeWeak=false, hs=false, phone=false, shortcut=true, homeNear2=false;
   TetherLogic l; bool online=false, linked=false; int scan=0; int64_t scanAt=0, joinAt=-1; int join=0; int64_t hsAt=-1, advSince=-1;
-  int links=0, signals=0; int64_t t=0; bool paused=false; bool noHome=false; bool quick=false,near1=false; int64_t advMs=0;
+  int links=0, signals=0; int64_t t=0; bool paused=false; bool noHome=false; bool quick=false,near1=false,bt=false,btW=false; int64_t advMs=0;
   void sec(int n){ for(int k=0;k<n;k++){ t+=1000;
     if(hsAt>=0&&t>=hsAt){hs=true;hsAt=-1;}
     if(online&&((join==1&&!home)||(join==2&&!hs)))online=false;
     int s = (t<scanAt)?-1:scan;
-    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick,quick?10000:60000};
+    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick,bt&&!btW,bt,bt?2000:quick?10000:60000}; btW=bt;
     TetherOut o=l.step(i);
     if(o.act==TA_LOOK_HOME){scan=home;scanAt=t+2000;join=0;}
     if(o.act==TA_LOOK_HS){scan=hs;scanAt=t+2000;join=0;}
@@ -42,4 +42,7 @@ int main(){
   { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); w.online=false; w.join=0; w.sec(25); CK(w.online&&w.join==2); } // cut on the road: back at once
   { World w; w.quick=true; w.hs=true; w.sec(12); CK(w.online&&w.join==2); }  // away from home, hotspot there: joined within 12 s
   { World w; w.quick=true; w.home=true; w.sec(6); CK(w.online&&w.join==1); }
+  { World w; w.quick=true; w.hs=true; w.sec(20); CK(w.online); w.near1=true; w.hs=false; w.sec(30); CK(!w.online); w.bt=true; w.hs=true; w.sec(6); CK(w.online&&w.join==2); }  // Bluetooth link up near home: the phone's Wi-Fi at once
+  { World w; w.quick=true; w.sec(60); w.bt=true; w.sec(40); w.hs=true; w.sec(12); CK(w.online&&w.join==2); }  // its Wi-Fi comes a little later
+  { World w; w.quick=true; w.bt=true; w.sec(60); w.home=true; w.sec(40); CK(w.online&&w.join==1); }  // home is still found
   printf(bad?"%d NG\n":"all OK\n",bad); return bad; }

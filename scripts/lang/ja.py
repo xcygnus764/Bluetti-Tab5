@@ -639,8 +639,6 @@ JA.update({"TO HOME": "家の Wi-Fi へ",
  "On the iPhone's hotspot - goes back when the home Wi-Fi is in range": "iPhone のテザリング中 - 家の Wi-Fi が届けば自動で戻ります"})
 
 JA.update({
- "USB BLUETOOTH": "USB Bluetooth", "TRIAL": "試験",
- "a Bluetooth dongle on USB-A: is it found, does it work": "USB-A の Bluetooth ドングル - 見つかるか、動くか",
  "Plug the dongle into USB-A": "ドングルを USB-A に挿してください",
  "The USB port did not start": "USB が起動していません",
  "Something is plugged in, but it is not a Bluetooth dongle": "何か挿さっていますが、Bluetooth ドングルではありません",
@@ -663,7 +661,6 @@ JA.update({
  "Last time it ended with code %d": "前回は番号 %d で終わりました",
  "2. On the iPhone leave Personal Hotspot > Allow Others to Join on.": "2. iPhone の インターネット共有 >「ほかの人の接続を許可」はオンのままにする。",
  "3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.": "3. 「今つなぐ」は家でも15分間つなぎます（試験用）。「自動でつなぐ」は、家の Wi-Fi がないときにいつもつなぎます。",
- "Trial: the link is only there to wake the hotspot. The Tab5 itself still uses Wi-Fi.": "試験：この接続はテザリングを起こすためだけのもので、Tab5 の通信は今までどおり Wi-Fi です。",
 })
 
 JA.update({"%s  -  home: %s  phone: %s": "%s  -  自宅: %s  スマホ: %s"})
@@ -680,3 +677,7 @@ JA.update({
  "Asking the iPhone for an address...": "iPhone に住所（IP）を頼んでいます…",
  "The last link lasted %d s": "前回の接続は %d 秒つながっていました",
 })
+JA.update({"Trial: with no Wi-Fi the Tab5 uses this link for the weather, logs, Siri and updates (slower).": "試験：Wi-Fi がないとき、天気・ログ送信・Siri・更新をこの接続で行います（遅め）。"})
+JA.update({"linked over Bluetooth": "Bluetooth で接続中",
+ "on  -  links by itself when there is no Wi-Fi": "オン - Wi-Fi がないとき自動でつなぎます",
+ "off  -  needs a USB Bluetooth dongle (trial)": "オフ - USB の Bluetooth ドングルが必要（試験）"})

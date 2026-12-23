@@ -17,6 +17,7 @@ class PanCore {
   bool (*sendAcl)(const uint8_t *pkt, int n) = nullptr;                    // whole HCI ACL packet; false = busy, try again
   void (*saveKey)(const uint8_t mac[6], const uint8_t key[16]) = nullptr;  // a new pairing
   void (*log)(const char *what, int v) = nullptr;
+  void (*onFrame)(const uint8_t *eth14, const uint8_t *d, int n) = nullptr;  // from the iPhone, for the IP stack
   // ---- set before start ----
   uint8_t own[6] = {0};   // as in HCI (lowest byte first)
   uint8_t peer[6] = {0}, key[16] = {0};
@@ -83,6 +84,37 @@ class PanCore {
     ask = false;
     cmd(yes ? 0x042C : 0x042D, askMac, 6);
   }
+  // One Ethernet frame (with its 14-byte head) to the iPhone. False: no room now.
+  bool sendFrame(const uint8_t *f, int n) {
+    if (st != PAN_UP || n < 14 || n > 1514) return true;  // nowhere to send it: gone
+    Ch *c = pan();
+    if (!c) return true;
+    const int total = n + 1, first = aclLen - 4 < 1020 ? aclLen - 4 : 1020;  // BNEP type byte in front
+    const int freeQ = (ah - at - 1 + 12) % 12;
+    if (freeQ < 1 + (total > first ? 1 : 0) + 2) return false;  // two places stay free for signalling
+    Out *o = &aq[at];
+    int k = total < first ? total : first;
+    head(*o, 0x20, k + 4);
+    o->d[4] = (uint8_t)total; o->d[5] = (uint8_t)(total >> 8);
+    o->d[6] = (uint8_t)c->far; o->d[7] = (uint8_t)(c->far >> 8);
+    o->d[8] = 0;
+    memcpy(o->d + 9, f, k - 1);
+    o->n = (uint16_t)(k + 8);
+    at = (at + 1) % 12;
+    int done = k - 1;
+    while (done < n) {
+      o = &aq[at];
+      k = n - done < first ? n - done : first;
+      head(*o, 0x10, k);
+      memcpy(o->d + 4, f + done, k);
+      o->n = (uint16_t)(k + 4);
+      at = (at + 1) % 12;
+      done += k;
+    }
+    pumpAcl();
+    return true;
+  }
+  void kick() { pumpAcl(); }
   bool cmdFree() const { return waitOp == 0; }
 
   // ---- once in a while ----
@@ -280,7 +312,7 @@ class PanCore {
   struct Cmd { uint16_t op; uint8_t n, p[24]; } q[12];
   int qh = 0, qt = 0;
   uint16_t waitOp = 0;
-  struct Out { uint16_t n; uint8_t d[360]; } aq[12];  // everything we send is small
+  struct Out { uint16_t n; uint8_t d[1028]; } aq[12];
   int ah = 0, at = 0;
   uint8_t asmB[1800];
   int asmN = 0;
@@ -406,6 +438,10 @@ class PanCore {
     go(PAN_SECURING);
     uint8_t p[2] = {(uint8_t)handle, (uint8_t)(handle >> 8)};
     cmd(0x0411, p, 2);
+  }
+  void head(Out &o, uint8_t pb, int len) {
+    o.d[0] = (uint8_t)handle; o.d[1] = (uint8_t)(handle >> 8 | pb);
+    o.d[2] = (uint8_t)len; o.d[3] = (uint8_t)(len >> 8);
   }
   // ---- L2CAP ----
   void l2send(uint16_t cid, const uint8_t *d, int n) {
@@ -686,9 +722,17 @@ class PanCore {
     rxFrames++;
     const uint16_t proto = be16(d + h - 2);
     if (d[0] & 0x80) for (bool m = true; m && h + 2 <= n;) { m = d[h] & 0x80; h += 2 + d[h + 1]; }
+    if (h > n) return;
     if (proto != 0x0806 && proto != 0x0800 && proto != lastE) { lastE = proto; tr('<', 'e', proto); }
     if (proto == 0x0806 && n >= h + 28) arpIn(d + h);
     if (proto == 0x0800) ipIn(d + h, n - h);
+    if (onFrame && st == PAN_UP && n > h) {
+      uint8_t e[14];
+      const uint8_t *src = t == 0 ? d + 7 : t == 3 ? d + 1 : nullptr, *dst = t == 0 || t == 4 ? d + 1 : nullptr;
+      for (int k = 0; k < 6; k++) { e[k] = dst ? dst[k] : own[5 - k]; e[6 + k] = src ? src[k] : peer[5 - k]; }
+      pb16(e + 12, proto);
+      onFrame(e, d + h, n - h);
+    }
   }
   // ---- just enough IP to be a normal guest: address (DHCP), ARP, ping ----
   uint8_t dSt = 0;  // 0 nothing, 1 asked, 2 took an offer, 3 have an address
@@ -820,7 +864,7 @@ class PanCore {
         memcpy(gwMac, a + 8, 6);
         if (!gwKnown) { gwKnown = true; tr('<', 'a', 2); arpAt = now - 14000; }
       }
-    } else if (a[7] == 1 && dSt == 3 && !memcmp(a + 24, ip, 4)) {
+    } else if (a[7] == 1 && dSt == 3 && !onFrame && !memcmp(a + 24, ip, 4)) {
       arpOut(2, a + 8, a + 14);  // "where are you?" - here
     }
   }
@@ -845,7 +889,7 @@ class PanCore {
     if (p[9] == 17 && be16(p + h + 2) == 68) dhcpIn(p + h + 8, l - h - 8);
     else if (p[9] == 1 && dSt == 3 && !memcmp(p + 16, ip, 4)) {
       if (p[h] == 0 && p[h + 4] == 'D') { if (++pongs == 1) tr('<', 'i', 0); }
-      else if (p[h] == 8 && gwKnown && l - h <= 120) {  // it pings us
+      else if (p[h] == 8 && gwKnown && !onFrame && l - h <= 120) {  // it pings us
         uint8_t f[15 + 20 + 120];
         const int il = l - h;
         ipHead(f + 15, 20 + il, 1, ip, p + 12);

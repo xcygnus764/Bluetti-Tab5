@@ -395,9 +395,20 @@ const char *bluetti_wifi_saved_pass(int slot) { return (slot == 0 || slot == 1) 
 int bluetti_wifi_slot(void) { return s_cur; }
 
 bool bluetti_wifi_available(void) { return s_avail; }
-bw_state_t bluetti_wifi_state(void) { return s_state; }
-const char *bluetti_wifi_ssid(void) { return s_ssid; }
-const char *bluetti_wifi_ip(void) { return s_ip; }
+// The rest of the program asks "is there a net, and at which address". The
+// iPhone's hotspot over Bluetooth (USB dongle) is one too. Who means the Wi-Fi
+// itself asks bluetti_wifi_real().
+static char s_btIp[16] = "";
+static volatile bool s_btNet = false;
+void bluetti_wifi_bt_net(const char *ip) {
+  if (ip && ip[0]) { snprintf(s_btIp, sizeof(s_btIp), "%s", ip); s_btNet = true; }
+  else s_btNet = false;
+}
+bool bluetti_wifi_real(void) { return s_state == BW_CONNECTED; }
+bool bluetti_net_is_bt(void) { return s_btNet && s_state != BW_CONNECTED; }
+bw_state_t bluetti_wifi_state(void) { return s_btNet ? BW_CONNECTED : s_state; }
+const char *bluetti_wifi_ssid(void) { return bluetti_net_is_bt() ? "Bluetooth" : s_ssid; }
+const char *bluetti_wifi_ip(void) { return bluetti_net_is_bt() ? s_btIp : s_ip; }
 
 void bluetti_wifi_scan_start(void) {
   if (!s_avail || s_scanning) return;

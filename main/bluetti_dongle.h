@@ -51,6 +51,7 @@ typedef struct {
 
 void bluetti_dongle_start(void);   // once; later calls do nothing
 void bluetti_dongle_boot(void);    // at start-up: starts it if it is switched on
+bool bluetti_dongle_is_on(void);
 void bluetti_dongle_set_on(bool on);
 void bluetti_dongle_pair(void);    // listen for phones for 2 min
 void bluetti_dongle_pick(int k);   // pair with that one

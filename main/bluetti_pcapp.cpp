@@ -179,7 +179,7 @@ void bluetti_pcapp_start(void) { start(false); }
 void bluetti_pcapp_tick(bool sdOk) {
   static int64_t next = 0, upSince = 0;
   int64_t now = esp_timer_get_time();
-  if (bluetti_wifi_state() != BW_CONNECTED) { upSince = 0; return; }
+  if (!bluetti_wifi_real()) { upSince = 0; return; }
   if (!upSince) upSince = now;
   if (!sdOk || s_state == PCAPP_BUSY || now - upSince < 120000000LL || now < next) return;
   if (bluetti_ota_state() == OTA_UPDATING || bluetti_ota_state() == OTA_CHECKING || bluetti_c6_busy() || bluetti_subfw_busy())

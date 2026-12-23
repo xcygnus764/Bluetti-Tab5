@@ -350,6 +350,7 @@ static void prefetch_task_body(void) {
 }
 static void prefetch_start(void) {
   if (s_pre == 1 || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) return;
+  if (!bluetti_wifi_real()) return;  // not over the Bluetooth hotspot: slow, and it is the phone's data
   // The check runs every 15 min: a version that failed 3 times rests for 3 h, so a
   // bad connection does not eat 5 MB again and again.
   static int tries = 0;
@@ -426,7 +427,7 @@ static void apply_task(void *) {
 
   // Wi-Fi power save (min modem) slows a long download down; full power while updating.
   esp_wifi_set_ps(WIFI_PS_NONE);
-  bluetti_ble_quiet(true);  // the C6 radio is shared: give the air to Wi-Fi
+  if (bluetti_wifi_real()) bluetti_ble_quiet(true);  // the C6 radio is shared: give the air to Wi-Fi (the USB dongle has its own)
 
   // Download the whole image into PSRAM first, then write the flash. Writing the
   // flash while downloading stalled Wi-Fi: during each erase / write the cache is
@@ -707,6 +708,7 @@ static volatile bool s_going = false;
 static bool roomy(int *kb) {
   size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (kb) *kb = (int)(lb / 1024);
+  if (bluetti_net_is_bt()) return true;  // a restart would lose that link
   return lb >= 40 * 1024 && bluetti_wifi_state() == BW_CONNECTED;
 }
 static void go_task(void *) {

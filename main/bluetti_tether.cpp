@@ -69,7 +69,9 @@ static void load() {
   nvs_handle_t h;
   if (nvs_open("tether", NVS_READONLY, &h) != ESP_OK) return;
   int32_t v = 0;
-  if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
+  // "on" is no longer read: calling the iPhone by BLE or by a Wi-Fi signal did not
+  // wake a resting hotspot. The USB dongle does (bluetti_dongle.cpp). What stays
+  // in use here is the moving between home and hotspot (WI-FI CHOICE: hotspot mode).
   size_t n = sizeof(s_peer);
   s_havePeer = nvs_get_blob(h, "peer", s_peer, &n) == ESP_OK && n == sizeof(s_peer);
   if (nvs_get_i32(h, "how", &v) == ESP_OK) s_method = v == 1 ? 1 : 0;
@@ -311,7 +313,7 @@ static void keep_alive(int64_t ms) {
   static uint16_t id = 1;
   static char ip[16] = "";
   const char *now = bluetti_wifi_ip();
-  if (bluetti_wifi_state() != BW_CONNECTED || strncmp(now, "172.20.10.", 10) != 0) {
+  if (!bluetti_wifi_real() || strncmp(now, "172.20.10.", 10) != 0) {
     if (fd >= 0) { close(fd); fd = -1; }
     ip[0] = 0;
     return;
@@ -364,7 +366,7 @@ static void task(void *) {
       continue;
     }
     const int hs = mode4 ? (bluetti_wifi_saved(1)[0] ? 1 : -1) : bluetti_wifi_hotspot_slot();
-    const bool online = bluetti_wifi_state() == BW_CONNECTED;
+    const bool online = bluetti_wifi_real();
     // Wi-Fi signal: a phone on our small network is the answer. It is remembered
     // after the network is taken down again (the phone needs its Wi-Fi back to
     // carry the hotspot).

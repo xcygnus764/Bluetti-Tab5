@@ -10,7 +10,7 @@ static std::deque<std::pair<uint16_t, V>> cmds;
 static std::deque<V> acls;
 static uint8_t PH[6] = {1, 2, 3, 4, 5, 6}, KEY[16] = {7};
 static int saved = 0, bad = 0;
-static int64_t T = 0; static int dh = 0, echo = 0, replies = 0;
+static V big; static int64_t T = 0; static int dh = 0, echo = 0, replies = 0;
 static uint16_t chk(const uint8_t *d, int n) { uint32_t s = 0; for (int k = 0; k < n; k += 2) s += d[k] << 8 | d[k + 1]; while (s >> 16) s = (s & 0xFFFF) + (s >> 16); return ~s; }
 #define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
 static bool known = true, near_ = true, refusePan = false, pendFirst = true; static bool linked = false;
@@ -45,6 +45,8 @@ static void world() {
       if (op == 0x0413) ev(8, {0, 0x0B, 0, 1});
       if (op == 0x0406 && linked) { linked = false; ev(5, {0, 0x0B, 0, 0x16}); }
     } else { V a = acls.front(); acls.pop_front(); sent++; ev(0x13, {1, 0x0B, 0, 1, 0});
+      if ((a[1] >> 4) == 1) { big.insert(big.end(), a.begin() + 4, a.end()); CK((size_t)(a[2] | a[3] << 8) == a.size() - 4); continue; }
+      if (a.size() > 1000) { CK((size_t)(a[2] | a[3] << 8) == a.size() - 4 && a.size() <= 1025); big = a; big[4] = 0; continue; }
       CK((size_t)(a[2] | a[3] << 8) == a.size() - 4 && (a[4] | a[5] << 8) == (int)a.size() - 8);
       uint16_t cid = a[6] | a[7] << 8; uint8_t *d = a.data() + 8; int n = a.size() - 8;
       if (cid == 1) { uint8_t id = d[1], *q = d + 4;
@@ -80,6 +82,10 @@ int main() {
   run(100); CK(c.st == PAN_UP && arps >= 1 && c.ip[3] == 7 && c.gw[3] == 1 && dh == 2 && echo >= 5 && (int)c.pongs == echo);
   { V q = {2, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1, 1, 1, 1, 1, 1, 1, 172, 20, 10, 1, 0, 0, 0, 0, 0, 0, 172, 20, 10, 7}; l2(panCid, q); world(); CK(replies == 1); }
   printf("%s\n", c.trace);
+  { static V got; c.onFrame = [](const uint8_t *e, const uint8_t *d, int n) { got = V(e, e + 14); got.insert(got.end(), d, d + n); };
+    V in = {2, 0x86, 0xDD}; in.resize(1503, 0x5A); l2(panCid, in, 339); CK(got.size() == 1514 && got[12] == 0x86 && got[1513] == 0x5A && got[6] == 6);
+    V f(1514); for (int k = 0; k < 1514; k++) f[k] = k * 7; f[12] = 0x86; f[13] = 0xDD; big.clear(); CK(c.sendFrame(f.data(), 1514)); world(); CK(big.size() == 1523 && big[8 - 4 + 0] == (uint8_t)0 && V(big.begin() + 9, big.end()) == f);
+    int ok = 0; for (int k = 0; k < 20; k++) ok += c.sendFrame(f.data(), 1514); CK(ok >= 4 && ok < 20); world(); }
   c.setWant(true); linked = false; ev(5, {0, 0x0B, 0, 8}); near_ = false; run(120); CK(c.st != PAN_UP && c.lastErr == 4);  // out of range
   near_ = true; run(40); CK(c.st == PAN_UP);                                                // back in the car
   c.setWant(false); world(); run(60); CK(c.st == PAN_IDLE && !linked);                      // home: let go and stay away

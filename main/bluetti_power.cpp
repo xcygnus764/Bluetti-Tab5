@@ -31,7 +31,7 @@ static void cfgMin(int mhz) {
 }
 static void wifiPs(bool deep) {
   static int now = -1;
-  if (bluetti_wifi_state() != BW_CONNECTED || now == (int)deep) return;
+  if (!bluetti_wifi_real() || now == (int)deep) return;
   if (s_jobs > 0) return;  // a download sets its own (none)
   if (esp_wifi_set_ps(deep ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM) == ESP_OK) now = deep;
 }

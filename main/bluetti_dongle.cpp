@@ -10,11 +10,15 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_ip_addr.h"
 #include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
+#include "mdns.h"
 #include "nvs.h"
 #include "usb/usb_helpers.h"
 #include "usb/usb_host.h"
@@ -397,6 +401,110 @@ static bool setup_radio() {
   set1("link policy", 0x080F, POLICY, 2);
   return set1("connectable", 0x0C1A, &SCAN, 1);
 }
+// ---------------- the network interface: lwIP <-> the link ----------------
+static esp_netif_t *s_nif = nullptr;
+static QueueHandle_t s_txq = nullptr;  // frames from lwIP, each its own block in PSRAM
+struct TxF { uint8_t *d; int n; };
+static bool s_nifUp = false, s_mdnsOn = false;
+static struct { esp_netif_driver_base_t base; } s_drv;
+static uint32_t s_txN = 0, s_rxN = 0;
+
+static esp_err_t nif_tx(void *, void *buf, size_t len) {  // on lwIP's task
+  if (!s_nifUp || len < 14 || len > 1514) return ESP_OK;
+  TxF t = {(uint8_t *)heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), (int)len};
+  if (!t.d) return ESP_ERR_NO_MEM;
+  memcpy(t.d, buf, len);
+  if (xQueueSend(s_txq, &t, 0) != pdTRUE) { heap_caps_free(t.d); return ESP_ERR_NO_MEM; }
+  usb_host_client_unblock(s_cl);  // the dongle task may be waiting for USB
+  return ESP_OK;
+}
+static esp_err_t nif_tx_wrap(void *h, void *buf, size_t len, void *) { return nif_tx(h, buf, len); }
+static void nif_free(void *, void *buf) { heap_caps_free(buf); }
+static esp_err_t nif_attach(esp_netif_t *n, void *args) {
+  s_drv.base.netif = n;
+  esp_netif_driver_ifconfig_t c = {};
+  c.handle = args;
+  c.transmit = nif_tx;
+  c.transmit_wrap = nif_tx_wrap;
+  c.driver_free_rx_buffer = nif_free;
+  return esp_netif_set_driver_config(n, &c);
+}
+static void nif_rx(const uint8_t *e, const uint8_t *d, int n) {
+  if (!s_nifUp) return;
+  const uint16_t proto = (uint16_t)(e[12] << 8 | e[13]);
+  if (proto != 0x0800 && proto != 0x0806) return;  // IPv4 only for now
+  uint8_t *b = (uint8_t *)heap_caps_malloc(n + 14, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!b) return;
+  memcpy(b, e, 14);
+  memcpy(b + 14, d, n);
+  s_rxN++;
+  if (esp_netif_receive(s_nif, b, n + 14, b) != ESP_OK) { /* freed by the stack */ }
+}
+static void nif_dns() {
+  esp_netif_dns_info_t dns = {};
+  dns.ip.type = ESP_IPADDR_TYPE_V4;
+  memcpy(&dns.ip.u_addr.ip4.addr, s_pan->gw, 4);
+  esp_netif_set_dns_info(s_nif, ESP_NETIF_DNS_MAIN, &dns);
+}
+static bool nif_up() {
+  if (!s_txq) s_txq = xQueueCreate(24, sizeof(TxF));
+  if (!s_txq) return false;
+  if (!s_nif) {
+    esp_netif_inherent_config_t ic = ESP_NETIF_INHERENT_DEFAULT_ETH();
+    ic.if_key = "BT_PAN";
+    ic.if_desc = "btpan";
+    ic.route_prio = 40;  // below the Wi-Fi (100): used when that is not there
+    esp_netif_config_t c = {};
+    c.base = &ic;
+    c.stack = ESP_NETIF_NETSTACK_DEFAULT_ETH;
+    s_nif = esp_netif_new(&c);
+    if (!s_nif) return false;
+    s_drv.base.post_attach = nif_attach;
+    if (esp_netif_attach(s_nif, &s_drv) != ESP_OK) { esp_netif_destroy(s_nif); s_nif = nullptr; return false; }
+  }
+  uint8_t mac[6];
+  memcpy(mac, s_i.mac, 6);
+  esp_netif_set_mac(s_nif, mac);
+  esp_netif_action_start(s_nif, nullptr, 0, nullptr);
+  esp_netif_dhcpc_stop(s_nif);  // the address is already there (bt_pan.h asked for it)
+  esp_netif_ip_info_t ip = {};
+  memcpy(&ip.ip.addr, s_pan->ip, 4);
+  memcpy(&ip.gw.addr, s_pan->gw, 4);
+  ip.netmask.addr = ESP_IP4TOADDR(255, 255, 255, 240);
+  if (esp_netif_set_ip_info(s_nif, &ip) != ESP_OK) return false;
+  s_nifUp = true;
+  esp_netif_action_connected(s_nif, nullptr, 0, nullptr);
+  if (!bluetti_wifi_real()) nif_dns();
+  char t[16];
+  snprintf(t, sizeof(t), "%d.%d.%d.%d", s_pan->ip[0], s_pan->ip[1], s_pan->ip[2], s_pan->ip[3]);
+  bluetti_wifi_bt_net(t);
+  s_txN = s_rxN = 0;
+  evlog("dongle: network over Bluetooth up, ip %s", t);
+  return true;
+}
+static void nif_down() {
+  if (!s_nifUp) return;
+  s_nifUp = false;
+  bluetti_wifi_bt_net(nullptr);
+  esp_netif_action_disconnected(s_nif, nullptr, 0, nullptr);
+  esp_netif_action_stop(s_nif, nullptr, 0, nullptr);
+  s_mdnsOn = false;
+  TxF t;
+  while (xQueueReceive(s_txq, &t, 0) == pdTRUE) heap_caps_free(t.d);
+  evlog("dongle: network over Bluetooth down (%u frames out, %u in)", (unsigned)s_txN, (unsigned)s_rxN);
+}
+static void nif_pump() {  // frames from lwIP to the link, as far as there is room
+  static TxF t = {nullptr, 0};
+  if (!s_nifUp && t.d) { heap_caps_free(t.d); t.d = nullptr; }
+  while (s_nifUp) {
+    if (!t.d && xQueueReceive(s_txq, &t, 0) != pdTRUE) return;
+    if (!s_pan->sendFrame(t.d, t.n)) return;
+    heap_caps_free(t.d);
+    t.d = nullptr;
+    s_txN++;
+  }
+}
+
 static void run_link() {
   PanCore &c = *s_pan;
   c.reset();
@@ -409,6 +517,9 @@ static void run_link() {
   s_reqPick = -1;
   unsigned phSig = 0;
   bool hadLink = false;
+  int64_t dnsAt = 0;
+  uint8_t nifIp[4] = {0};
+  s_pan->onFrame = nif_rx;
   int64_t pairEnd = 0, at = 0;
   while (!s_gone) {
     pump(20);
@@ -432,10 +543,31 @@ static void run_link() {
       evlog("dongle: iPhone forgotten");
     }
     c.tick(ms);
+    c.kick();
+    {
+      const bool net = c.st == PAN_UP && c.ip[0];
+      if (s_nifUp && (!net || memcmp(nifIp, c.ip, 4))) nif_down();
+      if (net && !s_nifUp && ms >= dnsAt) {
+        memcpy(nifIp, c.ip, 4);
+        if (!nif_up()) { evlog("dongle: network not started"); dnsAt = ms + 10000; }
+      }
+      nif_pump();
+      if (s_nifUp && ms >= dnsAt) {
+        dnsAt = ms + 5000;
+        if (!bluetti_wifi_real()) nif_dns();  // the Wi-Fi may have left its own behind
+        if (!s_mdnsOn) {                      // bluetti.local for the iPhone, once the web page is up
+          esp_err_t e = mdns_register_netif(s_nif);
+          if (e == ESP_OK || (e == ESP_ERR_INVALID_STATE && mdns_netif_action(s_nif, MDNS_EVENT_ENABLE_IP4) == ESP_OK)) {
+            mdns_netif_action(s_nif, (mdns_event_actions_t)(MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4));
+            s_mdnsOn = true;
+          }
+        }
+      }
+    }
     if (ms - at < 300) continue;
     at = ms;
     // On the home Wi-Fi the iPhone is left alone.
-    const bool home = bluetti_wifi_state() == BW_CONNECTED && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
+    const bool home = bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home);
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
@@ -470,6 +602,7 @@ static void run_link() {
       });
     phSig = c.phSig;
   }
+  nif_down();
   s_run = false;
 }
 
@@ -567,6 +700,7 @@ void bluetti_dongle_boot(void) {
     vTaskDeleteWithCaps(nullptr);
   }, "dongle_boot", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
+bool bluetti_dongle_is_on(void) { return s_on; }
 void bluetti_dongle_set_on(bool on) {
   s_on = on;
   if (!on) s_forceUntil = 0;

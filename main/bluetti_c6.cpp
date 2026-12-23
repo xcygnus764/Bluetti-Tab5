@@ -238,7 +238,7 @@ void bluetti_c6_probe(void) {
 static void start(uint32_t job, c6fw_state_t st) {
   if (bluetti_c6_busy() || s_state == C6FW_CHECKING) return;
   if (bluetti_ota_state() == OTA_UPDATING) return fail("the Tab5 is being updated");
-  if (bluetti_wifi_state() != BW_CONNECTED) return fail("Wi-Fi not connected");
+  if (!bluetti_wifi_real()) return fail("Wi-Fi not connected");
   if (!ensure_task()) return fail("low memory - restart the Tab5");
   s_error[0] = 0;
   s_pct = 0;

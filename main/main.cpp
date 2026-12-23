@@ -85,8 +85,8 @@ static int g_hiConUser = 0;  // the look chosen in SETUP (saved); the light sens
 // suffered. 1 turns it back on (SETUP > LIGHT SWITCH reappears).
 #define ALS_FEATURE 1
 static int g_alsEnable = ALS_FEATURE;  // camera light sensor (off for one boot after a freeze)
-static int g_alsTh = 30;     // colour: reading at or below = dark look (0 = never; saved as alsth)
-static int g_alsBriTh = 60;  // level: the reading at which the screen is at its normal level; below it the level
+static int g_alsTh = 17;     // colour: reading at or below = dark look (0 = never; saved as alsth)
+static int g_alsBriTh = 62;  // level: the reading at which the screen is at its normal level; below it the level
                              // goes down in a straight line to the dark level at 0 (0 = off: fixed level; alsfull)
 // level 2 (light) uses the standard palette and turns it over in TC() below
 #define HC3(a, b, c) (g_hiCon == 1 ? (c) : (a))  // normal / light, bright
@@ -3101,7 +3101,7 @@ static lv_obj_t *g_dimVal = nullptr;
 // Extra dim: the backlight cannot go dark enough on its own (it has a floor), so at
 // the dark end a black layer is laid over the whole screen, like a phone's "extra
 // dim". It takes no touches (they go to the screen below).
-static int g_extraDim = 70;  // % of black over the screen at the dark end (0 = off, saved "xdim")
+static int g_extraDim = 50;  // % of black over the screen at the dark end (0 = off, saved "xdim")
 static lv_obj_t *g_dimOv = nullptr;
 static int g_dimOvNow = 0;
 static uint32_t g_xdimHold = 0;  // lv_tick: show the slider's value until then (preview)
@@ -4937,14 +4937,14 @@ static void showAlsTh() {
   lv_obj_t *bl = lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(bl);
   clkFast(back, [](lv_event_t *) { g_alsNowLbl = nullptr; showSettings(); }, nullptr);
-  // the recommended values: colour 30, normal from 60, dark level 1 %, extra dim 70 %
+  // the recommended values: colour 17, normal from 62, dark level 1 %, extra dim 50 %
   lv_obj_t *def = panel(scr, 510, 626, 380, 64, 0x0C141B, C_AMBER);
   lv_obj_center(lbl(def, "DEFAULTS", C_AMBER, &lv_font_montserrat_28, 0, 0));
   clk(def, [](lv_event_t *) {
-    g_alsTh = 30;
-    g_alsBriTh = 60;
+    g_alsTh = 17;
+    g_alsBriTh = 62;
     g_dimBright = 1;
-    g_extraDim = 70;
+    g_extraDim = 50;
     g_alsBri = -1;  // the next reading goes straight to the new line
     ui_settings_save();
     bluetti_sound_tap();

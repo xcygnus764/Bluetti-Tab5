@@ -29,6 +29,7 @@ class BluettiCrypto {
 
   void reset();
   bool ready() const { return haveSecureKey_; }
+  int repeats() const { return repeats_; }  // key exchange messages the unit sent again this session
   size_t buffered() const { return buf_.size(); }
   // Drop any partial frame so a stray fragment can't misalign later frames.
   void clearBuffer() { buf_.clear(); }
@@ -46,6 +47,7 @@ class BluettiCrypto {
   Result decryptWhole(const uint8_t *data, size_t len, Bytes &out);
 
  private:
+  bool verifyPeer();
   Result handleKex(const uint8_t *msg, size_t len, Bytes &out);
   Bytes aesEncrypt(const Bytes &plain, const uint8_t *key, size_t keyBits, const uint8_t *fixedIv);
   bool aesDecrypt(const uint8_t *frame, size_t len, Bytes &out);
@@ -57,6 +59,10 @@ class BluettiCrypto {
   uint8_t unsecureKey_[16];
   uint8_t secureKey_[32];
   uint8_t peerPub_[64];
+  uint8_t peerSig_[64];
+  Bytes myReply_;           // our signed public key, made once per session
+  bool havePair_ = false;   // key pair made ahead (reset)
+  int repeats_ = 0;
   struct Ecc;
   Ecc *ecc_;
 };

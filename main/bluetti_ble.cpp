@@ -42,6 +42,7 @@
 #include "bluetti_dpc.h"
 #include "bluetti_remote.h"
 #include "bluetti_crypto.h"
+extern "C" void ui_event(int unit, const char *what, const char *src);  // a line in EVENTS
 #include "bluetti_modbus.h"
 #include "bluetti_relay.h"
 #include "relay_proto.h"
@@ -1208,6 +1209,7 @@ static void handle_notify(Link &lk, const uint8_t *data, uint16_t len) {
     case BluettiCrypto::Result::Ready:
       ESP_LOGI(T, "[conn %u] handshake complete", lk.conn);
       conn_log("crypto handshake complete — session secured, polling");
+      if (lk.crypto->repeats()) conn_log("the unit repeated a key message %d time(s) — answered with the same key", lk.crypto->repeats());
       lk.handshake_done = true;
       s_cfail[(int)(&lk - L)] = 0;
       lk.fail_count = 0;
@@ -2744,6 +2746,12 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
         conn_log("DISCONNECTED (reason=0x%02x=%d)%s", event->disconnect.reason, event->disconnect.reason,
                  dl->handshake_done ? "" : " — before handshake completed");
         if (!dl->handshake_done && !dl->relay) cfail_bump((int)(dl - L));
+        if (dl->handshake_done && !dl->session_has_data) {  // to EVENTS: a key that does not fit looks like this
+          char m[96];
+          snprintf(m, sizeof m, "link ended before the first answer (reason %d, key message repeated %d)", event->disconnect.reason,
+                   dl->crypto ? dl->crypto->repeats() : 0);
+          ui_event((int)(dl - L), m, "");
+        }
         free_link(*dl);
       }
       maybe_scan();

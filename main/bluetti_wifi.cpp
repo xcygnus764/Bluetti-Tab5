@@ -52,7 +52,12 @@ static int s_hs = -1;  // the saved network that is an iPhone hotspot (learned f
 static esp_netif_t *s_apNetif = nullptr;
 static volatile bool s_apOn = false;
 static volatile int s_apSta = 0;
-static int pref_slot() { return (s_mode == 1 || s_mode == 3) ? 1 : 0; }
+// While the hotspot helper works, the network that is not the hotspot is the
+// preferred one whatever WI-FI CHOICE says, and only the helper moves between
+// the two. Otherwise both did: with the hotspot set as "first" the Tab5 went
+// home and was pulled straight back to the hotspot, again and again.
+static volatile int s_autoPref = -1;
+static int pref_slot() { return s_autoPref >= 0 ? s_autoPref : (s_mode == 1 || s_mode == 3) ? 1 : 0; }
 static bool fixed_mode() { return s_mode == 0 || s_mode == 1; }
 static void connect_slot(int k) {
   if (!s_cs[k][0]) k = 1 - k;  // the wanted one isn't saved: use the other
@@ -148,7 +153,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         int delay_ms = (s_retry < 5) ? 1000 : (s_retry < 10) ? 5000 : 30000;
         if (s_retry < 1000000) s_retry++;
         // priority modes: after 3 failed tries, try the other saved network
-        if (!fixed_mode() && s_retry >= 3 && s_cs[1 - s_cur][0]) {
+        if (s_autoPref < 0 && !fixed_mode() && s_retry >= 3 && s_cs[1 - s_cur][0]) {
           int k = 1 - s_cur;
           ESP_LOGI(TAG, "no luck with %s, trying %s", s_cs[s_cur], s_cs[k]);
           wev("wifi: no luck with %s, trying %s", wname(s_cs[s_cur]), wname(s_cs[k]));
@@ -347,7 +352,7 @@ void bluetti_wifi_begin(void) {
 // UI loop, about once a second: while on the other network, look for the
 // preferred one every 3 minutes.
 void bluetti_wifi_tick(void) {
-  if (!s_avail || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
+  if (!s_avail || s_autoPref >= 0 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
   int64_t now = esp_timer_get_time();
   // Every 30 s: an iPhone's Personal Hotspot only shows for about 90 s while
   // nothing is joined to it, so 3 minutes often missed it (nonchan). The scan
@@ -444,6 +449,7 @@ void bluetti_wifi_forget(void) { bluetti_wifi_forget_slot(0); }
 
 // ---- for the hotspot helper ----
 int bluetti_wifi_hotspot_slot(void) { return s_hs; }
+void bluetti_wifi_auto_pref(int slot) { s_autoPref = (slot == 0 || slot == 1) && s_cs[slot][0] ? slot : -1; }
 void bluetti_wifi_hold(bool on) {
   if (!s_avail || on == s_hold) return;
   if (on) {

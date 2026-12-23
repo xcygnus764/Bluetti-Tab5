@@ -342,6 +342,7 @@ static void task(void *) {
     in.paused = s_pause || bluetti_ble_is_quiet();
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0;
     in.online = online;
+    bluetti_wifi_auto_pref(in.on && in.haveHome ? 1 - hs : -1);
     in.linked = linked;
     in.scan = bluetti_wifi_look_result();
     TetherOut o = s_logic.step(in);
@@ -401,8 +402,8 @@ static void task(void *) {
     bool want = pairing ? (wifiWay || c == BLE_HS_CONN_HANDLE_NONE) : o.adv;
     bool room = true;
     if (wifiWay) {
-      // up while calling; 6 s after the phone came it goes down again
-      bool up = pairing ? true : (o.adv || (s_sigAnswer != 0 && ms - s_sigAnswer < 6000));
+      // up while calling; 5 s after the phone came it goes down again, before the join starts
+      bool up = pairing ? true : (o.adv || (s_sigAnswer != 0 && ms - s_sigAnswer < 5000));
       if (up) signal_make();
       s_sigFail = up && !bluetti_wifi_signal(true, s_sigName, s_sigPass);
       if (!up) bluetti_wifi_signal(false, nullptr, nullptr);

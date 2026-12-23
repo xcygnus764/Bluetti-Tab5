@@ -96,7 +96,7 @@ struct TetherLogic {
         if (in >= 60000) o.act = look(i.ms, i.haveHome);
         break;
       case TS_LINKED:
-        if (!joinSent && in >= 4000) { joinSent = true; o.act = TA_JOIN_HS; }  // the Shortcut needs a moment
+        if (!joinSent && in >= 7000) { joinSent = true; o.act = TA_JOIN_HS; }  // the Shortcut needs a moment, and our signal network must be down
         if (in > 90000) {  // no hotspot came: let go, signal again later
           static const int64_t REST[4] = {60000, 180000, 600000, 600000};
           callAt = i.ms + REST[fails > 3 ? 3 : fails];

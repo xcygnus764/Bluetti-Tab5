@@ -1,7 +1,10 @@
-// A USB Bluetooth dongle on the Tab5's USB-A jack: first step, look at it.
-// Finds the dongle (USB class E0/01/01), asks its radio who it is and lets it
-// search for classic Bluetooth devices once. Nothing is paired or stored.
-// Started only when its screen is opened (SETTINGS > DIAGNOSTICS).
+// A USB Bluetooth dongle on the Tab5's USB-A jack (trial). The Tab5's own radio
+// has no classic Bluetooth; the dongle does. With it the Tab5 pairs with one
+// iPhone and links to its "Personal Hotspot over Bluetooth" by itself, again
+// and again, without touching the phone. For now the link carries no traffic of
+// the Tab5 (only a sign of life every 20 s): it is there to find out whether it
+// wakes the phone's Wi-Fi hotspot. The protocol part is bt_pan.h.
+// Started when its screen is opened, and at start-up once it is switched on.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,7 +20,6 @@ typedef enum {
   DG_OTHER,     // something is plugged in, but not a Bluetooth dongle
   DG_ASKING,
   DG_READY,
-  DG_SEARCHING,
   DG_FAILED,
 } dongle_state_t;
 
@@ -31,13 +33,24 @@ typedef struct {
   bool classic;           // the normal Bluetooth (BR/EDR), not only BLE
   uint16_t aclLen, aclNum;
   int rom;                // Realtek ROM version, -1 = not told
-  int found, phones;      // last search: devices, of them phones (-1 = none yet)
+  bool on;                // links by itself (kept over a restart)
+  bool paired, pairing, ask, keyLost;
+  uint32_t number;        // to compare, while ask
+  int pan;                // PanSt: 0 not linked, 1 calling, 2 securing, 3 opening, 4 up
+  int panErr;             // why not (0 = nothing wrong yet)
+  bool home;              // resting: the Tab5 is on another Wi-Fi than the hotspot
+  int upSec, answers;     // how long it is up, answers of the iPhone since then
   char err[48];
   unsigned sig;           // changes with any of the above
 } dongle_info_t;
 
 void bluetti_dongle_start(void);   // once; later calls do nothing
-void bluetti_dongle_search(void);  // about 6 s
+void bluetti_dongle_boot(void);    // at start-up: starts it if it is switched on
+void bluetti_dongle_set_on(bool on);
+void bluetti_dongle_pair(void);    // show up on the iPhone for 2 min
+void bluetti_dongle_answer(bool yes);
+void bluetti_dongle_forget(void);
+void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)
 void bluetti_dongle_info(dongle_info_t *out);
 
 #ifdef __cplusplus

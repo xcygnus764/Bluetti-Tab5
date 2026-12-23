@@ -1,8 +1,12 @@
 #include "bluetti_dongle.h"
 
+#include "bluetti_wifi.h"
+#include "bt_pan.h"
+
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -11,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "usb/usb_helpers.h"
 #include "usb/usb_host.h"
 
@@ -18,14 +23,22 @@ extern "C" void ui_event(int unit, const char *text, const char *src);
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static dongle_info_t s_i;
-static volatile bool s_started = false, s_wantSearch = false;
+static volatile bool s_started = false;
+static volatile bool s_reqPair = false, s_reqForget = false;
+static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
+static volatile bool s_on = false;
+static volatile int64_t s_forceUntil = 0;
+static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
+static bool s_run = false;            // the set-up is through: events go to s_pan
 
 static usb_host_client_handle_t s_cl;
 static usb_device_handle_t s_dev;
 static bool s_claimed = false;
-static uint8_t s_ifn = 0, s_evEp = 0;
+static uint8_t s_ifn = 0, s_evEp = 0, s_inEp = 0, s_outEp = 0;
 static int s_evMps = 16;
-static usb_transfer_t *s_ctl, *s_ev;
+static usb_transfer_t *s_ctl, *s_ev, *s_in, *s_out;
+#define IN_LEN 1088  // whole packets: 17 x 64
+static volatile bool s_inBusy = false, s_outBusy = false;
 static volatile bool s_ctlBusy = false, s_evBusy = false, s_gone = false, s_ctlOk = false;
 static volatile uint8_t s_newAddr = 0;
 
@@ -64,17 +77,6 @@ static volatile uint16_t s_waitOp = 0;
 static volatile bool s_done = false;
 static uint8_t s_rep[256];
 static int s_repn = 0;
-static volatile bool s_inqDone = false;
-static uint8_t s_seen[40][6];
-static int s_nseen = 0, s_nphone = 0;
-
-static void found(const uint8_t *addr, const uint8_t *cod) {
-  for (int k = 0; k < s_nseen; k++)
-    if (memcmp(s_seen[k], addr, 6) == 0) return;
-  if (s_nseen >= 40) return;
-  memcpy(s_seen[s_nseen++], addr, 6);
-  if ((cod[1] & 0x1F) == 2) s_nphone++;  // major device class: phone
-}
 static void on_event(const uint8_t *e, int n) {  // code, length, parameters
   const uint8_t code = e[0], len = e[1];
   const uint8_t *p = e + 2;
@@ -93,19 +95,8 @@ static void on_event(const uint8_t *e, int n) {  // code, length, parameters
       s_repn = 1;
       s_done = true;
     }
-  } else if (code == 0x02 && len >= 1) {  // inquiry result: arrays, one after the other
-    const int c = p[0];
-    if (len >= 1 + c * 14)
-      for (int k = 0; k < c; k++) found(p + 1 + k * 6, p + 1 + c * 9 + k * 3);
-  } else if (code == 0x22 && len >= 1) {  // with RSSI
-    const int c = p[0];
-    if (len >= 1 + c * 14)
-      for (int k = 0; k < c; k++) found(p + 1 + k * 6, p + 1 + c * 8 + k * 3);
-  } else if (code == 0x2F && len >= 15) {  // extended: always one
-    found(p + 1, p + 9);
-  } else if (code == 0x01) {
-    s_inqDone = true;
   }
+  if (s_run) s_pan->onEvent(e);
 }
 static void rx(const uint8_t *d, int n) {
   while (n > 0) {
@@ -131,6 +122,36 @@ static void ev_cb(usb_transfer_t *t) {
     rx(t->data_buffer, t->actual_num_bytes);
     if (!s_gone && s_claimed && usb_host_transfer_submit(t) == ESP_OK) s_evBusy = true;
   }
+}
+// data from the iPhone: HCI packets, one after the other
+static uint8_t *s_acl = nullptr;  // 1100 bytes + room for one transfer
+#define ACL_BUF 2300
+static int s_acln = 0;
+static void in_cb(usb_transfer_t *t) {
+  s_inBusy = false;
+  if (t->status != USB_TRANSFER_STATUS_COMPLETED) return;
+  const int n = t->actual_num_bytes;
+  if (s_acln + n > ACL_BUF) s_acln = 0;
+  memcpy(s_acl + s_acln, t->data_buffer, n);
+  s_acln += n;
+  while (s_acln >= 4) {
+    const int l = 4 + (s_acl[2] | s_acl[3] << 8);
+    if (l > 1100) { s_acln = 0; break; }  // out of step
+    if (s_acln < l) break;
+    if (s_run) s_pan->onAcl(s_acl, l);
+    memmove(s_acl, s_acl + l, s_acln - l);
+    s_acln -= l;
+  }
+  if (!s_gone && s_claimed && usb_host_transfer_submit(t) == ESP_OK) s_inBusy = true;
+}
+static void out_cb(usb_transfer_t *) { s_outBusy = false; }
+static bool send_acl(const uint8_t *d, int n) {
+  if (s_outBusy || s_gone || !s_claimed || n > IN_LEN) return false;
+  memcpy(s_out->data_buffer, d, n);
+  s_out->num_bytes = n;
+  s_outBusy = true;
+  if (usb_host_transfer_submit(s_out) != ESP_OK) { s_outBusy = false; return false; }
+  return true;
 }
 static void ctl_cb(usb_transfer_t *t) {
   s_ctlOk = t->status == USB_TRANSFER_STATUS_COMPLETED;
@@ -176,14 +197,42 @@ static int hci(uint16_t op, const uint8_t *par, int n, int ms) {
   }
   return -1;
 }
+// The core's commands: their answers come as events, nobody waits here.
+static uint8_t s_pend[40];
+static int s_pendn = 0;
+static void ctl_send() {
+  if (s_ctlBusy || !s_pendn || s_gone) return;
+  uint8_t *b = s_ctl->data_buffer;
+  b[0] = 0x20;
+  b[1] = b[2] = b[3] = b[4] = b[5] = b[7] = 0;
+  b[6] = (uint8_t)s_pendn;
+  memcpy(b + 8, s_pend, s_pendn);
+  s_ctl->device_handle = s_dev;
+  s_ctl->bEndpointAddress = 0;
+  s_ctl->callback = ctl_cb;
+  s_ctl->num_bytes = 8 + s_pendn;
+  s_pendn = 0;
+  s_ctlBusy = true;
+  if (usb_host_transfer_submit_control(s_cl, s_ctl) != ESP_OK) s_ctlBusy = false;
+}
+static void send_cmd(uint16_t op, const uint8_t *p, int n) {
+  if (n > (int)sizeof(s_pend) - 3) return;
+  s_pend[0] = (uint8_t)op;
+  s_pend[1] = (uint8_t)(op >> 8);
+  s_pend[2] = (uint8_t)n;
+  if (n) memcpy(s_pend + 3, p, n);
+  s_pendn = 3 + n;
+  ctl_send();
+}
 static void close_dev() {
   if (!s_dev) return;
-  s_claimed = false;  // ev_cb stops asking for more
-  if (s_evBusy && !s_gone) {
-    usb_host_endpoint_halt(s_dev, s_evEp);
-    usb_host_endpoint_flush(s_dev, s_evEp);
+  s_run = false;
+  s_claimed = false;  // the callbacks stop asking for more
+  if (!s_gone) {
+    const uint8_t ep[3] = {s_evEp, s_inEp, s_outEp};
+    for (uint8_t x : ep) if (x) { usb_host_endpoint_halt(s_dev, x); usb_host_endpoint_flush(s_dev, x); }
   }
-  for (int k = 0; k < 50 && (s_evBusy || s_ctlBusy); k++) pump(20);
+  for (int k = 0; k < 100 && (s_evBusy || s_ctlBusy || s_inBusy || s_outBusy); k++) pump(20);
   usb_host_interface_release(s_cl, s_dev, s_ifn);  // not claimed: an error, nothing else
   usb_host_device_close(s_cl, s_dev);
   s_dev = nullptr;
@@ -208,7 +257,7 @@ static bool open_dev(uint8_t addr) {
     const usb_intf_desc_t *q = usb_parse_interface_descriptor(cd, k, 0, &off);
     if (q && q->bInterfaceClass == 0xE0 && q->bInterfaceSubClass == 0x01 && q->bInterfaceProtocol == 0x01) in = q;
   }
-  s_evEp = 0;
+  s_evEp = s_inEp = s_outEp = 0;
   if (in)
     for (int k = 0; k < in->bNumEndpoints; k++) {
       int o2 = off;
@@ -217,9 +266,10 @@ static bool open_dev(uint8_t addr) {
         s_evEp = ep->bEndpointAddress;
         s_evMps = ep->wMaxPacketSize & 0x7FF;
       }
+      if (ep && (ep->bmAttributes & 3) == 2) (ep->bEndpointAddress & 0x80 ? s_inEp : s_outEp) = ep->bEndpointAddress;
     }
   const uint16_t vid = dd->idVendor, pid = dd->idProduct;
-  if (!in || !s_evEp || s_evMps < 1 || s_evMps > 64) {
+  if (!in || !s_evEp || !s_inEp || !s_outEp || s_evMps < 1 || s_evMps > 64) {
     put([&](dongle_info_t &i) { i.state = DG_OTHER; i.vid = vid; i.pid = pid; });
     usb_host_device_close(s_cl, s_dev);
     s_dev = nullptr;
@@ -233,7 +283,7 @@ static bool open_dev(uint8_t addr) {
     i.state = DG_ASKING;
     i.vid = vid;
     i.pid = pid;
-    i.rom = i.found = i.phones = -1;
+    i.rom = -1;
   });
   esp_err_t e = usb_host_interface_claim(s_cl, s_dev, s_ifn, 0);
   if (e != ESP_OK) { failed("the dongle's interface was not taken", e); return true; }
@@ -245,7 +295,17 @@ static bool open_dev(uint8_t addr) {
   s_ev->num_bytes = s_evMps;
   s_evBusy = true;
   e = usb_host_transfer_submit(s_ev);
-  if (e != ESP_OK) { s_evBusy = false; failed("the dongle's events did not start", e); }
+  if (e != ESP_OK) { s_evBusy = false; failed("the dongle's events did not start", e); return true; }
+  s_acln = s_pendn = 0;
+  s_in->device_handle = s_out->device_handle = s_dev;
+  s_in->bEndpointAddress = s_inEp;
+  s_in->callback = in_cb;
+  s_in->num_bytes = IN_LEN;
+  s_out->bEndpointAddress = s_outEp;
+  s_out->callback = out_cb;
+  s_inBusy = true;
+  e = usb_host_transfer_submit(s_in);
+  if (e != ESP_OK) { s_inBusy = false; failed("the dongle's data did not start", e); }
   return true;
 }
 static void ask() {
@@ -287,18 +347,110 @@ static void ask() {
   evlog("dongle: %04X:%04X maker %u hci %u.%04X lmp %u.%04X rom %d %s acl %ux%u", s_i.vid, s_i.pid, maker, v[1], s_i.hciRev,
         v[4], s_i.lmpSub, rom, classic ? "BR/EDR" : "BLE only", al, an);
 }
-static void search() {
-  s_nseen = s_nphone = 0;
-  s_inqDone = false;
-  state(DG_SEARCHING);
-  const uint8_t p[5] = {0x33, 0x8B, 0x9E, 5, 0};  // everybody, 5 x 1.28 s, no limit
-  int n = hci(0x0401, p, 5, 1000);
-  if (n < 1 || s_rep[0]) { if (!s_gone) failed("the search did not start", n < 1 ? -1 : s_rep[0]); return; }
-  const int64_t end = esp_timer_get_time() + 9000000;
-  while (!s_gone && !s_inqDone && esp_timer_get_time() < end) pump(50);
-  if (s_gone) return;
-  put([&](dongle_info_t &i) { i.found = s_nseen; i.phones = s_nphone; i.state = DG_READY; });
-  evlog("dongle: search %s - %d devices, %d phones", s_inqDone ? "done" : "without an end", s_nseen, s_nphone);  // no names or addresses
+// ---------------- pairing and the link ----------------
+static void save_all() {
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  if (s_pan->have) {
+    nvs_set_blob(h, "peer", s_pan->peer, 6);
+    nvs_set_blob(h, "key", s_pan->key, 16);
+  } else {
+    nvs_erase_key(h, "peer");
+    nvs_erase_key(h, "key");
+  }
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void load_all() {
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READONLY, &h) != ESP_OK) return;
+  size_t a = 6, b = 16;
+  s_pan->have = nvs_get_blob(h, "peer", s_pan->peer, &a) == ESP_OK && a == 6 && nvs_get_blob(h, "key", s_pan->key, &b) == ESP_OK && b == 16;
+  nvs_close(h);
+}
+static bool set1(const char *what, uint16_t op, const uint8_t *p, int n) {
+  int r = hci(op, p, n, 1500);
+  if (r >= 1 && s_rep[0] == 0) return true;
+  if (!s_gone) evlog("dongle: %s refused (%d)", what, r < 1 ? -1 : s_rep[0]);
+  return false;
+}
+static bool setup_radio() {
+  static const uint8_t MASK[8] = {0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D};  // also the pairing events
+  static const uint8_t COD[3] = {0x0C, 0x01, 0x2A};  // a computer, as a notebook says it: the iPhone lists those
+  static const uint8_t ONE = 1;
+  static const uint8_t PAGE[2] = {0x00, 0x20};       // call for 5 s
+  static const uint8_t POLICY[2] = {0x05, 0x00};     // role switch and sniff allowed
+  static const uint8_t SCAN = 2;
+  bool ok = set1("event mask", 0x0C01, MASK, 8) & set1("simple pairing", 0x0C56, &ONE, 1);
+  if (!ok) return false;
+  uint8_t big[248];
+  memset(big, 0, sizeof(big));
+  memcpy(big, "Display Plus", 12);
+  set1("name", 0x0C13, big, 248);
+  memset(big, 0, sizeof(big));
+  static const uint8_t EIR[] = {0, 13, 0x09, 'D', 'i', 's', 'p', 'l', 'a', 'y', ' ', 'P', 'l', 'u', 's', 3, 0x03, 0x15, 0x11};
+  memcpy(big, EIR, sizeof(EIR));
+  set1("name in the answer", 0x0C52, big, 241);
+  set1("class", 0x0C24, COD, 3);
+  set1("page time", 0x0C18, PAGE, 2);
+  set1("link policy", 0x080F, POLICY, 2);
+  return set1("connectable", 0x0C1A, &SCAN, 1);
+}
+static void run_link() {
+  PanCore &c = *s_pan;
+  c.reset();
+  c.aclLen = s_i.aclLen;
+  c.aclNum = c.credits = s_i.aclNum;
+  for (int k = 0; k < 6; k++) c.own[k] = s_i.mac[5 - k];
+  s_run = true;
+  s_reqPair = s_reqForget = false;
+  s_reqAnswer = 0;
+  int64_t pairEnd = 0, at = 0;
+  while (!s_gone) {
+    pump(20);
+    ctl_send();
+    const int64_t ms = esp_timer_get_time() / 1000;
+    if (s_reqPair) {
+      s_reqPair = false;
+      c.setWant(false);
+      c.setPairing(true);
+      pairEnd = ms + 120000;
+      evlog("dongle: pairing open");
+    }
+    if (c.pairing && ms > pairEnd) c.setPairing(false);
+    if (s_reqAnswer) { c.answer(s_reqAnswer == 1); s_reqAnswer = 0; }
+    if (s_reqForget) {
+      s_reqForget = false;
+      c.setWant(false);
+      c.have = c.keyLost = false;
+      save_all();
+      evlog("dongle: iPhone forgotten");
+    }
+    c.tick(ms);
+    if (ms - at < 300) continue;
+    at = ms;
+    // On the home Wi-Fi the iPhone is left alone.
+    const bool home = bluetti_wifi_state() == BW_CONNECTED && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
+    if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home);
+    const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
+    const dongle_info_t &o = s_i;
+    if (o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
+        o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
+      put([&](dongle_info_t &i) {
+        i.pan = c.st;
+        i.panErr = c.lastErr;
+        i.paired = c.have;
+        i.pairing = c.pairing;
+        i.ask = c.ask;
+        i.number = c.number;
+        i.keyLost = c.keyLost;
+        i.home = home;
+        i.on = s_on;
+        i.upSec = up;
+        i.answers = (int)c.arpAnswers;
+      });
+  }
+  s_run = false;
 }
 
 static void task(void *) {
@@ -317,14 +469,11 @@ static void task(void *) {
       if (open_dev(a)) {
         if (pm) esp_pm_lock_acquire(pm);
         if (s_i.state == DG_ASKING) ask();
-        s_wantSearch = false;
-        while (!s_gone) {
-          pump(100);
-          if (s_wantSearch) {
-            s_wantSearch = false;
-            if (s_i.state == DG_READY) search();
-          }
+        if (s_i.state == DG_READY && !s_gone) {
+          if (setup_radio()) run_link();
+          else if (!s_gone) failed("the dongle was not set up", 0);
         }
+        while (!s_gone) pump(100);
         close_dev();
         if (pm) esp_pm_lock_release(pm);
         evlog("dongle: unplugged");
@@ -336,6 +485,13 @@ static void task(void *) {
   }
 }
 
+static void load_on() {
+  nvs_handle_t h;
+  int32_t v = 0;
+  if (nvs_open("dongle", NVS_READONLY, &h) != ESP_OK) return;
+  if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
+  nvs_close(h);
+}
 static void nousb(esp_err_t e) {
   char t[sizeof(s_i.err)];
   snprintf(t, sizeof(t), "%s", esp_err_to_name(e));
@@ -343,7 +499,23 @@ static void nousb(esp_err_t e) {
 }
 void bluetti_dongle_start(void) {
   if (s_started) return;
-  s_i.rom = s_i.found = s_i.phones = -1;
+  s_i.rom = -1;
+  if (!s_pan) {
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    void *m = heap_caps_calloc(1, sizeof(PanCore), caps);
+    if (!s_acl) s_acl = (uint8_t *)heap_caps_malloc(ACL_BUF, caps);
+    if (!m || !s_acl) { heap_caps_free(m); return; }
+    s_pan = new (m) PanCore();
+    s_pan->sendCmd = send_cmd;
+    s_pan->sendAcl = send_acl;
+    s_pan->saveKey = [](const uint8_t *, const uint8_t *) {
+      save_all();
+      bluetti_dongle_now();  // show at once that it links, also at home
+    };
+    s_pan->log = [](const char *w, int v) { evlog("dongle: %s (%d)", w, v); };
+    load_all();
+    load_on();
+  }
   usb_host_client_config_t c = {};
   c.is_synchronous = false;
   c.max_num_event_msg = 5;
@@ -355,6 +527,8 @@ void bluetti_dongle_start(void) {
   }
   if (!s_ctl) e = usb_host_transfer_alloc(8 + 3 + 255, 0, &s_ctl);
   if (e == ESP_OK && !s_ev) e = usb_host_transfer_alloc(64, 0, &s_ev);
+  if (e == ESP_OK && !s_in) e = usb_host_transfer_alloc(IN_LEN, 0, &s_in);
+  if (e == ESP_OK && !s_out) e = usb_host_transfer_alloc(IN_LEN, 0, &s_out);
   if (e != ESP_OK) {
     usb_host_client_deregister(s_cl);
     nousb(e);
@@ -363,7 +537,29 @@ void bluetti_dongle_start(void) {
   s_started = true;
   xTaskCreateWithCaps(task, "dongle", 6144, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
-void bluetti_dongle_search(void) { s_wantSearch = true; }
+void bluetti_dongle_boot(void) {
+  load_on();
+  if (!s_on) return;
+  // Late: should it ever crash the Tab5, there is time to switch it off.
+  xTaskCreateWithCaps([](void *) {
+    vTaskDelay(pdMS_TO_TICKS(25000));
+    bluetti_dongle_start();
+    vTaskDeleteWithCaps(nullptr);
+  }, "dongle_boot", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+void bluetti_dongle_set_on(bool on) {
+  s_on = on;
+  if (!on) s_forceUntil = 0;
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "on", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+void bluetti_dongle_pair(void) { s_reqPair = true; }
+void bluetti_dongle_answer(bool yes) { s_reqAnswer = yes ? 1 : 2; }
+void bluetti_dongle_forget(void) { s_reqForget = true; }
+void bluetti_dongle_now(void) { s_forceUntil = esp_timer_get_time() / 1000 + 900000; }
 void bluetti_dongle_info(dongle_info_t *out) {
   taskENTER_CRITICAL(&s_mux);
   *out = s_i;

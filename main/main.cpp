@@ -7046,8 +7046,14 @@ static void showLogQr() {
   lbl(scr, "Inside: restart / operation history, connection log, OBD log,", C_DIM, &lv_font_montserrat_20, 640, 450);
   lbl(scr, "register surveys, frame logs, the last 3 days. No passwords.", C_DIM, &lv_font_montserrat_20, 640, 478);
 }
-// ---- a USB Bluetooth dongle on USB-A (trial, first step): who is it, does its radio hear anything ----
+// ---- a USB Bluetooth dongle on USB-A (trial): pair with the iPhone, link to its hotspot over Bluetooth ----
 static unsigned g_dongleSig = 0;
+static void dongleErr(char *b, size_t n, int e) {
+  if (e == 0x04) snprintf(b, n, "The iPhone did not answer (out of reach, or its Bluetooth is off)");
+  else if (e == 0x3000) snprintf(b, n, "No answer in time");
+  else if (e >= 0x1000) snprintf(b, n, "The iPhone refused the hotspot link (%X). Is Allow Others to Join on?", e);
+  else snprintf(b, n, "Last time it ended with code %d", e);
+}
 static void showDongle() {
   g_pendingShow = showDongle;
   g_screen = 2;
@@ -7059,38 +7065,69 @@ static void showDongle() {
   dongle_info_t d;
   bluetti_dongle_info(&d);
   g_dongleSig = d.sig;
+  const bool ok = d.state == DG_READY;
   const char *m = "";
   uint32_t col = C_AMBER;
+  char b[160];
   switch (d.state) {
     case DG_OFF:
     case DG_WAIT: m = "Plug the dongle into USB-A"; break;
     case DG_NOUSB: m = "The USB port did not start"; break;
     case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
     case DG_ASKING: m = "Dongle found - asking it..."; break;
-    case DG_READY: m = "The dongle works"; col = C_GREEN; break;
-    case DG_SEARCHING: m = "Searching for 6 seconds..."; col = C_SKY; break;
     case DG_FAILED: m = "The dongle does not answer properly"; break;
+    case DG_READY:
+      if (d.ask) m = "Does the iPhone show the same number?";
+      else if (d.pairing) m = "On the iPhone: Settings > Bluetooth > Display Plus";
+      else if (d.keyLost) m = "The iPhone has forgotten Display Plus: pair again";
+      else if (!d.paired) m = "The dongle works - pair the iPhone";
+      else if (d.pan == 4) { snprintf(b, sizeof(b), "Linked to the iPhone's hotspot for %d s", d.upSec / 10 * 10); m = b; col = C_GREEN; }
+      else if (d.pan) { m = "Calling the iPhone..."; col = C_SKY; }
+      else if (d.home) { m = "Paired. On the home Wi-Fi the iPhone is left alone"; col = C_GREEN; }
+      else if (d.on) m = "Paired - trying again in a moment";
+      else { m = "Paired"; col = C_GREEN; }
+      break;
   }
   lbl(scr, m, col, &lv_font_montserrat_28, 250, 126);
-  char b[96];
-  int y = 190;
-  auto line = [&](const char *t) { lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, y); y += 46; };
-  if (d.vid) { snprintf(b, sizeof(b), "USB ID: %04X:%04X", d.vid, d.pid); line(b); }
-  if (d.haveInfo) {
-    snprintf(b, sizeof(b), "Address: %02X:%02X:%02X:%02X:%02X:%02X", d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]);
-    line(b);
-    snprintf(b, sizeof(b), "Chip: maker %u, %04X, rev %04X, ROM %d", d.maker, d.lmpSub, d.hciRev, d.rom);
-    line(b);
-    line(d.classic ? "Normal Bluetooth (needed for the hotspot): yes" : "Normal Bluetooth (needed for the hotspot): no");
+  if (d.ask) {
+    snprintf(b, sizeof(b), "%03u %03u", (unsigned)(d.number / 1000), (unsigned)(d.number % 1000));
+    lbl(scr, b, C_LIGHT, &lv_font_montserrat_48, 250, 190);
+    clk(tetherBtn(scr, 250, 276, 240, "YES", C_GREEN, true), [](lv_event_t *) { bluetti_dongle_answer(true); }, LV_EVENT_CLICKED, nullptr);
+    clk(tetherBtn(scr, 506, 276, 240, "NO", C_AMBER, false), [](lv_event_t *) { bluetti_dongle_answer(false); }, LV_EVENT_CLICKED, nullptr);
+  } else if (ok) {
+    clk(tetherBtn(scr, 250, 190, 240, "PAIR IPHONE", d.pairing ? C_GREEN : C_CYAN, !d.paired), [](lv_event_t *) { bluetti_dongle_pair(); },
+        LV_EVENT_CLICKED, nullptr);
+    if (d.paired) {
+      clk(tetherBtn(scr, 506, 190, 330, d.on ? "LINK BY ITSELF: ON" : "LINK BY ITSELF: OFF", d.on ? C_GREEN : C_GRAY, false),
+          [](lv_event_t *) {
+            dongle_info_t n;
+            bluetti_dongle_info(&n);
+            bluetti_dongle_set_on(!n.on);
+          }, LV_EVENT_CLICKED, nullptr);
+      clk(tetherBtn(scr, 852, 190, 200, "LINK NOW", C_CYAN, true), [](lv_event_t *) { bluetti_dongle_now(); }, LV_EVENT_CLICKED, nullptr);
+      clk(tetherBtn(scr, 952, 648, 308, "FORGET (HOLD)", C_AMBER, false), [](lv_event_t *) { bluetti_dongle_forget(); }, LV_EVENT_LONG_PRESSED, nullptr);
+    }
   }
-  if (d.err[0]) line(d.err);
-  if (d.found >= 0) { snprintf(b, sizeof(b), "Last search: %d devices, %d of them phones", d.found, d.phones); line(b); }
-  if (d.state == DG_READY) {
-    lv_obj_t *s = panel(scr, 250, 560, 300, 64, 0x082630, C_CYAN);
-    lv_obj_set_style_border_width(s, 2, 0);
-    lv_obj_center(lbl(s, "SEARCH", C_CYAN, &lv_font_montserrat_28, 0, 0));
-    clk(s, [](lv_event_t *) { bluetti_dongle_search(); }, LV_EVENT_CLICKED, nullptr);
-    lbl(scr, "An iPhone shows up only while its Settings > Bluetooth page is open.", C_DIM, &lv_font_montserrat_20, 250, 640);
+  int y = d.ask ? 360 : 270;
+  auto line = [&](const char *t, uint32_t c) {
+    lv_obj_t *l = lbl(scr, t, c, &lv_font_montserrat_20, 250, y);
+    lv_obj_set_width(l, 1000);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_update_layout(l);
+    y += lv_obj_get_height(l) + 12;
+  };
+  if (d.pan == 4) { snprintf(b, sizeof(b), "Signs of life answered by the iPhone: %d", d.answers); line(b, C_LIGHT); }
+  else if (d.panErr && ok && !d.keyLost) { dongleErr(b, sizeof(b), d.panErr); line(b, C_AMBER); }
+  if (d.err[0]) line(d.err, C_AMBER);
+  if (ok && !d.ask) {
+    line("1. PAIR IPHONE, then on the iPhone: Settings > Bluetooth > Display Plus. Compare the number and press YES here.", C_LIGHT);
+    line("2. On the iPhone leave Personal Hotspot > Allow Others to Join on.", C_LIGHT);
+    line("3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.", C_LIGHT);
+    line("Trial: the link is only there to wake the hotspot. The Tab5 itself still uses Wi-Fi.", C_DIM);
+  }
+  if (d.haveInfo) {
+    snprintf(b, sizeof(b), "Dongle %04X:%04X   %04X rev %04X ROM %d", d.vid, d.pid, d.lmpSub, d.hciRev, d.rom);
+    lbl(scr, b, C_DIM, &lv_font_montserrat_20, 250, 676);
   }
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
@@ -8575,6 +8612,7 @@ static void uiMain(void *) {
   // keeps running even if the radio path isn't ready.
   if (updBoot) bluetti_ble_quiet(true);  // the radio path comes up as usual, but no scan and no stations
   bluetti_ble_start();
+  if (!updBoot) bluetti_dongle_boot();  // USB Bluetooth dongle: only if it is switched on
   if (!updBoot) bluetti_c6_mem_start();  // the radio chip's own RAM, for the FIRMWARE screen
   if (!updBoot) bluetti_dpc_begin();
 

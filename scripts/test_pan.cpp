@@ -1,0 +1,77 @@
+// g++ -std=c++17 -I main scripts/test_pan.cpp -o t && ./t     A pretend iPhone and controller.
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <vector>
+#include "bt_pan.h"
+typedef std::vector<uint8_t> V;
+static PanCore c;
+static std::deque<std::pair<uint16_t, V>> cmds;
+static std::deque<V> acls;
+static uint8_t PH[6] = {1, 2, 3, 4, 5, 6}, KEY[16] = {7};
+static int saved = 0, bad = 0;
+static int64_t T = 0;
+#define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
+static bool known = true, near_ = true, refusePan = false, pendFirst = true; static bool linked = false;
+static uint16_t panCid = 0; static int arps = 0; static bool scanned = false; static V sdpAns; static int sent = 0;
+static void ev(uint8_t code, V p) { V e = {code, (uint8_t)p.size()}; e.insert(e.end(), p.begin(), p.end()); c.onEvent(e.data()); }
+static V mac(V tail = {}) { V v(PH, PH + 6); v.insert(v.end(), tail.begin(), tail.end()); return v; }
+static void l2(uint16_t cid, V d, int split = 0) {
+  V p = {(uint8_t)d.size(), (uint8_t)(d.size() >> 8), (uint8_t)cid, (uint8_t)(cid >> 8)}; p.insert(p.end(), d.begin(), d.end());
+  size_t cut = split ? split : p.size();
+  for (size_t o = 0; o < p.size(); o += cut) { size_t n = std::min(cut, p.size() - o);
+    V a = {0x0B, (uint8_t)(o ? 0x10 : 0x20), (uint8_t)n, (uint8_t)(n >> 8)}; a.insert(a.end(), p.begin() + o, p.begin() + o + n); c.onAcl(a.data(), a.size()); } }
+static void sig(uint8_t code, uint8_t id, V d) { V s = {code, id, (uint8_t)d.size(), 0}; s.insert(s.end(), d.begin(), d.end()); l2(1, s); }
+static void complete(uint8_t st) { V p = {st, 0x0B, 0}; V m = mac({1, 0}); p.insert(p.end(), m.begin(), m.end()); ev(3, p); linked = st == 0; }
+static void world() {
+  for (int k = 0; k < 400 && (!cmds.empty() || !acls.empty()); k++) {
+    if (!cmds.empty()) { auto [op, p] = cmds.front(); cmds.pop_front();
+      bool status = op == 0x0405 || op == 0x0409 || op == 0x040A || op == 0x0411 || op == 0x0413 || op == 0x0406;
+      if (status) ev(0x0F, {0, 1, (uint8_t)op, (uint8_t)(op >> 8)}); else ev(0x0E, {1, (uint8_t)op, (uint8_t)(op >> 8), 0});
+      if (op == 0x0C1A) scanned = p[0] & 1;
+      if (op == 0x0405) complete(near_ ? 0 : 4);
+      if (op == 0x0409) { complete(0); ev(0x31, mac()); ev(0x32, mac({1, 0, 5})); }
+      if (op == 0x042B) { CK(p[6] == 1 && p[8] == 5); ev(0x33, mac({0x40, 0xE2, 0x01, 0})); }
+      if (op == 0x042C) { ev(0x36, {0, 1, 2, 3, 4, 5, 6}); V m = mac(); m.insert(m.end(), KEY, KEY + 16); m.push_back(5); ev(0x18, m); ev(8, {0, 0x0B, 0, 1}); known = true;
+        sig(0x0A, 1, {2, 0}); sig(0x0A, 2, {3, 0}); sig(2, 3, {1, 0, 0x70, 0}); }
+      if (op == 0x042D) ev(0x36, {5, 1, 2, 3, 4, 5, 6});
+      if (op == 0x0411) { ev(0x17, mac()); }
+      if (op == 0x040B) { CK(!memcmp(p.data() + 6, KEY, 16)); if (known) ev(6, {0, 0x0B, 0}); else ev(6, {6, 0x0B, 0}); }
+      if (op == 0x0413) ev(8, {0, 0x0B, 0, 1});
+      if (op == 0x0406 && linked) { linked = false; ev(5, {0, 0x0B, 0, 0x16}); }
+    } else { V a = acls.front(); acls.pop_front(); sent++; ev(0x13, {1, 0x0B, 0, 1, 0});
+      CK((size_t)(a[2] | a[3] << 8) == a.size() - 4 && (a[4] | a[5] << 8) == (int)a.size() - 8);
+      uint16_t cid = a[6] | a[7] << 8; uint8_t *d = a.data() + 8; int n = a.size() - 8;
+      if (cid == 1) { uint8_t id = d[1], *q = d + 4;
+        if (d[0] == 2) { CK(q[0] == 0x0F); if (refusePan) { sig(3, id, {0, 0, q[2], q[3], 2, 0, 0, 0}); continue; } if (pendFirst) sig(3, id, {0, 0, q[2], q[3], 1, 0, 0, 0}); panCid = q[2] | q[3] << 8; sig(3, id, {0x71, 0, q[2], q[3], 0, 0, 0, 0}); sig(4, 9, {q[2], q[3], 0, 0, 1, 2, 0x9B, 6}); }
+        if (d[0] == 3 && q[4] == 0) { sig(4, 8, {q[0], q[1], 0, 0}); }
+        if (d[0] == 4) { bool sdp = q[0] == 0x70; uint8_t mine = sdp ? 0x40 : panCid; sig(5, id, {mine, 0, 0, 0, 0, 0});
+          if (sdp) { l2(0x40, {6, 0, 1, 0, 17, 0x35, 5, 0x1A, 0, 0, 1, 0, 3, 0xF0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0}, 9); } } }
+      else if (cid == 0x70) sdpAns = V(d, d + n);
+      else if (cid == 0x71) { if (d[0] == 1 && d[1] == 1) { V want = {1, 1, 2, 0x11, 0x16, 0x11, 0x15}; CK(V(d, d + n) == want); l2(panCid, {1, 3, 0, 0}); l2(panCid, {1, 2, 0, 0}); }
+        else if (d[0] == 0 && d[13] == 8 && d[14] == 6) { arps++; V r = {2, 8, 6, 0, 1, 8, 0, 6, 4, 0, 2}; r.resize(31); l2(panCid, r); } }
+    } }
+  CK(cmds.empty() && acls.empty()); }
+static void run(int s) { for (int k = 0; k < s * 10; k++) { T += 100; c.tick(T); world(); } }
+int main() {
+  c.sendCmd = [](uint16_t op, const uint8_t *p, int n) { cmds.push_back({op, V(p, p + n)}); };
+  c.sendAcl = [](const uint8_t *p, int n) { acls.push_back(V(p, p + n)); return true; };
+  c.saveKey = [](const uint8_t *, const uint8_t *k) { saved++; CK(!memcmp(k, KEY, 16)); };
+  c.reset(); run(5);
+  ev(4, mac({0x0C, 2, 0x7A, 1})); world(); CK(!linked);                                    // a stranger while closed
+  c.setPairing(true); world(); CK(scanned);
+  ev(4, mac({0x0C, 2, 0x7A, 1})); world(); CK(linked && c.ask && c.number == 123456 && !c.have);
+  c.answer(true); world(); CK(saved == 1 && c.have && !c.pairing && !scanned);
+  CK(sdpAns.size() > 60 && sdpAns[0] == 7 && sdpAns[4] == sdpAns.size() - 5 && sdpAns[6] == sdpAns.size() - 8 && sdpAns[8] == sdpAns.size() - 10);
+  run(6); CK(c.st == PAN_UP);                                                               // goes on to the network link
+  run(100); CK(c.st == PAN_UP && arps >= 5 && (int)c.arpAnswers == arps);
+  c.setWant(true); linked = false; ev(5, {0, 0x0B, 0, 8}); near_ = false; run(120); CK(c.st != PAN_UP && c.lastErr == 4);  // out of range
+  near_ = true; run(40); CK(c.st == PAN_UP);                                                // back in the car
+  c.setWant(false); world(); run(60); CK(c.st == PAN_IDLE && !linked);                      // home: let go and stay away
+  c.setWant(true); refusePan = true; run(30); CK(c.lastErr == 0x1002 && c.st != PAN_UP); refusePan = false; run(40); CK(c.st == PAN_UP);
+  c.setWant(false); world(); c.setWant(true); T += 60000; c.tick(T); c.setWant(false); world(); CK(!linked && c.st == PAN_IDLE); c.setWant(true); run(40); CK(c.st == PAN_UP);
+  linked = false; ev(5, {0, 0x0B, 0, 8}); known = false; run(30); CK(c.keyLost && c.st != PAN_UP);
+  c.setPairing(true); world(); if (!linked) { ev(4, mac({0x0C, 2, 0x7A, 1})); world(); } CK(c.ask); c.answer(false); world(); CK(saved == 1);
+  srand(1); for (int k = 0; k < 300000; k++) { V a(rand() % 60 + 1); for (auto &b : a) b = rand(); if (a.size() > 8 && k % 2) { a[0] = 0x0B; a[1] = 0x20; a[2] = a.size() - 4; a[3] = 0; a[4] = a.size() - 8; a[5] = 0; a[6] = k % 4 ? 1 : 0x40 + k % 3; a[7] = 0; } c.onAcl(a.data(), a.size()); acls.clear(); cmds.clear(); c.credits = 4; } c.credits = 0; c.reset(); complete(0); CK(c.credits == c.aclNum);
+  printf(bad ? "%d NG\n" : "all OK\n", bad); return bad;
+}

@@ -1,0 +1,573 @@
+// The small part of classic Bluetooth the hotspot needs, written for this
+// project from the public specifications: pairing with one iPhone (number
+// comparison), L2CAP, a one-record SDP answer, and a BNEP link to the phone's
+// network access point ("Bluetooth tethering"). No ESP-IDF here: the USB side
+// (bluetti_dongle.cpp) moves the bytes, scripts/test_pan.cpp runs it on a PC.
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+enum PanSt { PAN_IDLE = 0, PAN_CALLING, PAN_SECURING, PAN_OPENING, PAN_UP };
+
+class PanCore {
+ public:
+  // ---- given by the owner ----
+  void (*sendCmd)(uint16_t op, const uint8_t *p, int n) = nullptr;         // only when cmdFree()
+  bool (*sendAcl)(const uint8_t *pkt, int n) = nullptr;                    // whole HCI ACL packet; false = busy, try again
+  void (*saveKey)(const uint8_t mac[6], const uint8_t key[16]) = nullptr;  // a new pairing
+  void (*log)(const char *what, int v) = nullptr;
+  // ---- set before start ----
+  uint8_t own[6] = {0};   // as in HCI (lowest byte first)
+  uint8_t peer[6] = {0}, key[16] = {0};
+  bool have = false;
+  int aclLen = 1021, aclNum = 4;  // the controller's buffers
+  int credits = 4;
+  // ---- to read ----
+  PanSt st = PAN_IDLE;
+  bool pairing = false;       // window open
+  bool ask = false;           // a number waits for the person's yes
+  uint32_t number = 0;
+  int lastErr = 0;            // HCI status, or 0x1000 + L2CAP result, 0x2000 + BNEP result, 0x3000 = no answer in time
+  bool keyLost = false;       // the iPhone does not know us any more: pair again
+  uint32_t rxFrames = 0, arpAnswers = 0;
+  int64_t upSince = 0;
+
+  void reset() {
+    st = PAN_IDLE; pairing = ask = keyLost = want = false;
+    handle = 0xFFFF; enc = false; qh = qt = 0; waitOp = 0; ah = at = 0; asmN = 0;
+    lastErr = 0; now = t0 = nextTry = 0; tries = 0;
+    memset(ch, 0, sizeof(ch));
+  }
+  void setPairing(bool on) {
+    pairing = on;
+    if (!on && ask) answer(false);
+    uint8_t v = on ? 3 : 2;
+    cmd(0x0C1A, &v, 1);  // 3 = shown in lists and connectable, 2 = connectable
+  }
+  void setWant(bool on) {
+    if (want == on) return;
+    want = on;
+    tries = 0;
+    nextTry = now;
+    if (!on && handle != 0xFFFF) hangup();
+  }
+  bool wanted() const { return want; }
+  void answer(bool yes) {
+    if (!ask) return;
+    ask = false;
+    cmd(yes ? 0x042C : 0x042D, askMac, 6);
+  }
+  bool cmdFree() const { return waitOp == 0; }
+
+  // ---- once in a while ----
+  void tick(int64_t ms) {
+    now = ms;
+    if (waitOp && now - cmdAt > 3000) waitOp = 0;  // lost answer: go on
+    pumpCmd();
+    pumpAcl();
+    if (handle == 0xFFFF && st == PAN_IDLE && want && have && !keyLost && !pairing && now >= nextTry) {
+      go(PAN_CALLING);
+      uint8_t p[13];
+      memcpy(p, peer, 6);
+      p[6] = 0x18; p[7] = 0xCC; p[8] = 1; p[9] = 0; p[10] = p[11] = 0; p[12] = 1;
+      cmd(0x0405, p, 13);
+    }
+    if (openAt && now >= openAt) {
+      openAt = 0;
+      if (handle != 0xFFFF && (want || justPaired) && st != PAN_UP) secureOrOpen();
+    }
+    if (st != PAN_IDLE && st != PAN_UP && now - t0 > 20000) fail(0x3000);
+    if (st == PAN_UP && now - arpAt > 20000) {  // a sign of life: the iPhone drops a silent guest
+      arpAt = now;
+      arp();
+    }
+  }
+
+  // ---- HCI event: code, length, parameters ----
+  void onEvent(const uint8_t *e) {
+    const int len = e[1];
+    const uint8_t *p = e + 2;
+    switch (e[0]) {
+      case 0x0E: if (len >= 3) cmdDone(le16(p + 1)); break;
+      case 0x0F:
+        if (len >= 4) {
+          const uint16_t op = le16(p + 2);
+          cmdDone(op);
+          if (p[0] && op == 0x0405) { st = PAN_IDLE; later(p[0]); }
+        }
+        break;
+      case 0x13:  // packets sent on
+        if (len >= 1 && len >= 1 + p[0] * 4)
+          for (int k = 0; k < p[0]; k++) credits += le16(p + 1 + k * 4 + 2);
+        pumpAcl();
+        break;
+      case 0x04:  // somebody calls
+        if (len >= 10) {
+          uint8_t q[7];
+          memcpy(q, p, 6);
+          const bool ok = p[9] == 1 && handle == 0xFFFF && (pairing || (have && !memcmp(p, peer, 6)));
+          q[6] = ok ? 1 : 0x0F;
+          cmd(ok ? 0x0409 : 0x040A, q, 7);
+        }
+        break;
+      case 0x03:  // connected
+        if (len < 11) break;
+        if (p[0]) { if (st == PAN_CALLING) { st = PAN_IDLE; later(p[0]); } break; }
+        if (p[9] != 1) break;
+        handle = le16(p + 1) & 0x0FFF;
+        memcpy(mac, p + 3, 6);
+        enc = justPaired = false;
+        credits = aclNum;  // one link only: all buffers are free again
+        note("link", 0);
+        if (st == PAN_CALLING && !want) { st = PAN_IDLE; hangup(); }  // no longer wanted
+        else if (st == PAN_CALLING) secureOrOpen();
+        else if (want && have && !memcmp(mac, peer, 6)) openAt = now + 2500;
+        break;
+      case 0x05:
+        if (len >= 4 && (le16(p + 1) & 0x0FFF) == handle) down(p[3]);
+        break;
+      case 0x17: {  // link key wanted
+        uint8_t q[22];
+        memcpy(q, p, 6);
+        if (have && !keyLost && !memcmp(p, peer, 6)) { memcpy(q + 6, key, 16); cmd(0x040B, q, 22); }
+        else cmd(0x040C, q, 6);
+        break;
+      }
+      case 0x16: cmd(0x040E, p, 6); break;  // old PIN pairing: no
+      case 0x31: {  // which keys / screen do you have
+        uint8_t q[9];
+        memcpy(q, p, 6);
+        if (pairing) { q[6] = 1; q[7] = 0; q[8] = 5; cmd(0x042B, q, 9); }  // screen and yes/no, bonding, protected
+        else { q[6] = 0x18; cmd(0x0434, q, 7); }
+        break;
+      }
+      case 0x33:  // compare the number
+        memcpy(askMac, p, 6);
+        if (pairing) { number = le16(p + 6) | (uint32_t)le16(p + 8) << 16; ask = true; }
+        else cmd(0x042D, askMac, 6);
+        break;
+      case 0x34: cmd(0x042F, p, 6); break;  // passkey entry: no
+      case 0x36:
+        ask = false;
+        if (p[0]) { lastErr = p[0]; note("pairing refused", p[0]); }
+        break;
+      case 0x18:  // the new key
+        if (len >= 23 && (pairing || (have && !memcmp(p, peer, 6)))) {
+          memcpy(peer, p, 6);
+          memcpy(key, p + 6, 16);
+          have = true;
+          keyLost = false;
+          if (saveKey) saveKey(peer, key);
+          if (pairing) { setPairing(false); justPaired = true; openAt = now + 4000; }  // first let the iPhone look at us
+          note("paired", p[22]);
+        }
+        break;
+      case 0x06:  // authenticated
+        if (len < 3 || (le16(p + 1) & 0x0FFF) != handle) break;
+        if (p[0]) {
+          if (p[0] == 0x05 || p[0] == 0x06) keyLost = true;
+          fail(p[0]);
+        } else if (!enc) {
+          uint8_t q[3] = {(uint8_t)handle, (uint8_t)(handle >> 8), 1};
+          cmd(0x0413, q, 3);
+        }
+        break;
+      case 0x08:  // encryption
+        if (len < 4 || (le16(p + 1) & 0x0FFF) != handle) break;
+        enc = !p[0] && p[3];
+        if (st == PAN_SECURING) { if (enc) openPan(); else fail(p[0] ? p[0] : 0x25); }
+        break;
+    }
+  }
+
+  // ---- one HCI ACL packet: header (4) and data ----
+  void onAcl(const uint8_t *a, int n) {
+    if (n < 4 || (le16(a) & 0x0FFF) != handle) return;
+    const int pb = a[1] >> 4 & 3;
+    a += 4; n -= 4;
+    if (pb != 1) asmN = 0;            // a new L2CAP packet
+    else if (asmN == 0) return;       // its start got lost
+    if (asmN + n > (int)sizeof(asmB)) { asmN = 0; return; }
+    memcpy(asmB + asmN, a, n);
+    asmN += n;
+    if (asmN < 4) return;
+    const int want_ = le16(asmB) + 4;
+    if (asmN < want_) return;
+    asmN = 0;
+    l2(le16(asmB + 2), asmB + 4, want_ - 4);
+  }
+
+ private:
+  struct Ch { bool used, weAsked, cfgIn, cfgOut; uint16_t cid, far, psm, mtu; };
+  Ch ch[4];
+  bool want = false, enc = false, justPaired = false;
+  uint16_t handle = 0xFFFF;
+  uint8_t mac[6], askMac[6];
+  int64_t now = 0, t0 = 0, nextTry = 0, cmdAt = 0, openAt = 0, arpAt = 0;
+  int tries = 0;
+  struct Cmd { uint16_t op; uint8_t n, p[24]; } q[12];
+  int qh = 0, qt = 0;
+  uint16_t waitOp = 0;
+  struct Out { uint16_t n; uint8_t d[340]; } aq[12];  // everything we send is small
+  int ah = 0, at = 0;
+  uint8_t asmB[1800];
+  int asmN = 0;
+  uint8_t sigId = 0;
+
+  static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+  static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+  void note(const char *w, int v) { if (log) log(w, v); }
+  void go(PanSt s) { st = s; t0 = now; }
+  void cmd(uint16_t op, const uint8_t *p, int n) {
+    if ((qt + 1) % 12 == qh) return;
+    q[qt].op = op; q[qt].n = (uint8_t)n; memcpy(q[qt].p, p, n);
+    qt = (qt + 1) % 12;
+    pumpCmd();
+  }
+  void pumpCmd() {
+    if (waitOp || qh == qt) return;
+    const int k = qh;
+    qh = (qh + 1) % 12;
+    waitOp = q[k].op;
+    cmdAt = now;
+    sendCmd(q[k].op, q[k].p, q[k].n);
+  }
+  void cmdDone(uint16_t op) { if (op == waitOp) { waitOp = 0; pumpCmd(); } }
+  void pumpAcl() {
+    while (ah != at && credits > 0) {
+      if (!sendAcl(aq[ah].d, aq[ah].n)) return;
+      credits--;
+      ah = (ah + 1) % 12;
+    }
+  }
+  void later(int err) {
+    lastErr = err;
+    static const int S[5] = {5, 10, 20, 30, 30};
+    nextTry = now + S[tries > 4 ? 4 : tries] * 1000;
+    if (tries < 5) tries++;
+  }
+  void hangup() {
+    uint8_t p[3] = {(uint8_t)handle, (uint8_t)(handle >> 8), 0x13};
+    cmd(0x0406, p, 3);
+  }
+  void fail(int err) {
+    note("no link", err);
+    lastErr = err;
+    if (handle != 0xFFFF) hangup();
+    if (st == PAN_CALLING && handle == 0xFFFF) cmd(0x0408, peer, 6);
+    st = PAN_IDLE;
+    later(err);
+    // if the answer to the hang-up never comes, start clean
+    if (err == 0x3000) handle = 0xFFFF;
+  }
+  void down(int reason) {
+    note("link ended", reason);
+    const bool wasUp = st == PAN_UP;
+    handle = 0xFFFF;
+    enc = justPaired = false;
+    openAt = 0;
+
+    ah = at;
+    asmN = 0;
+    memset(ch, 0, sizeof(ch));
+    if (st != PAN_IDLE) {
+      st = PAN_IDLE;
+      if (wasUp) { tries = 0; }
+      later(reason);
+    }
+  }
+  void secureOrOpen() {
+    if (enc) { openPan(); return; }
+    go(PAN_SECURING);
+    uint8_t p[2] = {(uint8_t)handle, (uint8_t)(handle >> 8)};
+    cmd(0x0411, p, 2);
+  }
+  // ---- L2CAP ----
+  void l2send(uint16_t cid, const uint8_t *d, int n) {
+    if ((at + 1) % 12 == ah || n + 8 > (int)sizeof(aq[0].d) || n + 4 > aclLen) return;
+    Out &o = aq[at];
+    o.d[0] = (uint8_t)handle; o.d[1] = (uint8_t)(handle >> 8 | 0x20);  // first part, may be dropped late
+    o.d[2] = (uint8_t)(n + 4); o.d[3] = (uint8_t)((n + 4) >> 8);
+    o.d[4] = (uint8_t)n; o.d[5] = (uint8_t)(n >> 8);
+    o.d[6] = (uint8_t)cid; o.d[7] = (uint8_t)(cid >> 8);
+    memcpy(o.d + 8, d, n);
+    o.n = (uint16_t)(n + 8);
+    at = (at + 1) % 12;
+    pumpAcl();
+  }
+  void sig(uint8_t code, uint8_t id, const uint8_t *d, int n) {
+    uint8_t b[64];
+    b[0] = code; b[1] = id; b[2] = (uint8_t)n; b[3] = 0;
+    memcpy(b + 4, d, n);
+    l2send(1, b, n + 4);
+  }
+  uint8_t nid() { if (++sigId == 0) sigId = 1; return sigId; }
+  Ch *byCid(uint16_t c) { for (auto &k : ch) if (k.used && k.cid == c) return &k; return nullptr; }
+  Ch *newCh(uint16_t psm) {
+    for (int k = 0; k < 4; k++)
+      if (!ch[k].used) {
+        memset(&ch[k], 0, sizeof(Ch));
+        ch[k].used = true;
+        ch[k].psm = psm;
+        ch[k].cid = (uint16_t)(0x40 + k);
+        ch[k].mtu = 672;
+        return &ch[k];
+      }
+    return nullptr;
+  }
+  void openPan() {
+    go(PAN_OPENING);
+    Ch *c = newCh(0x000F);
+    if (!c) { fail(0x1FFF); return; }
+    c->weAsked = true;
+    uint8_t d[4] = {0x0F, 0, (uint8_t)c->cid, (uint8_t)(c->cid >> 8)};
+    sig(0x02, nid(), d, 4);
+  }
+  void cfgReq(Ch *c) {
+    uint8_t d[8] = {(uint8_t)c->far, (uint8_t)(c->far >> 8), 0, 0, 0x01, 2, 0x9B, 0x06};  // we take 1691 bytes
+    sig(0x04, nid(), d, c->psm == 0x000F ? 8 : 4);
+  }
+  void chReady(Ch *c) {
+    if (!c->cfgIn || !c->cfgOut) return;
+    if (c->psm == 0x000F && c->weAsked) {
+      static const uint8_t S[7] = {0x01, 0x01, 0x02, 0x11, 0x16, 0x11, 0x15};  // to its access point, as a user of it
+      l2send(c->far, S, 7);
+    }
+  }
+  void l2(uint16_t cid, const uint8_t *d, int n) {
+    if (cid == 1) {
+      while (n >= 4) {
+        const int l = le16(d + 2);
+        if (l > n - 4) return;
+        signal(d[0], d[1], d + 4, l);
+        if (handle == 0xFFFF) return;
+        d += 4 + l; n -= 4 + l;
+      }
+      return;
+    }
+    Ch *c = byCid(cid);
+    if (!c) return;
+    if (c->psm == 0x0001) sdp(c, d, n);
+    else if (c->psm == 0x000F) bnep(c, d, n);
+  }
+  void signal(uint8_t code, uint8_t id, const uint8_t *d, int n) {
+    switch (code) {
+      case 0x02: {  // it opens a channel to us: only the service list
+        if (n < 4) break;
+        const uint16_t psm = le16(d), far = le16(d + 2);
+        Ch *c = psm == 0x0001 ? newCh(psm) : nullptr;
+        uint8_t r[8] = {0, 0, d[2], d[3], (uint8_t)(c ? 0 : psm == 1 ? 4 : 2), 0, 0, 0};
+        if (c) { c->far = far; r[0] = (uint8_t)c->cid; r[1] = (uint8_t)(c->cid >> 8); }
+        sig(0x03, id, r, 8);
+        if (c) cfgReq(c);
+        break;
+      }
+      case 0x03: {
+        if (n < 8) break;
+        Ch *c = byCid(le16(d + 2));
+        const int res = le16(d + 4);
+        if (!c || res == 1) break;  // 1 = wait
+        if (res) { c->used = false; if (st == PAN_OPENING) fail(0x1000 + res); break; }
+        c->far = le16(d);
+        cfgReq(c);
+        break;
+      }
+      case 0x04: {
+        if (n < 4) break;
+        Ch *c = byCid(le16(d));
+        if (!c) break;
+        for (int k = 4; k + 2 <= n; k += 2 + d[k + 1])
+          if ((d[k] & 0x7F) == 1 && d[k + 1] == 2 && k + 4 <= n) c->mtu = le16(d + k + 2);
+        const bool more = d[2] & 1;
+        uint8_t r[6] = {(uint8_t)c->far, (uint8_t)(c->far >> 8), (uint8_t)(more ? 1 : 0), 0, 0, 0};
+        sig(0x05, id, r, 6);
+        if (!more && !c->cfgIn) { c->cfgIn = true; chReady(c); }
+        break;
+      }
+      case 0x05: {
+        if (n < 6) break;
+        Ch *c = byCid(le16(d));
+        if (!c) break;
+        const int res = le16(d + 4);
+        if (res == 4) break;  // pending
+        if (res) { if (c->psm == 0x000F) fail(0x1100 + res); break; }
+        if (!c->cfgOut) { c->cfgOut = true; chReady(c); }
+        break;
+      }
+      case 0x06: {
+        if (n < 4) break;
+        Ch *c = byCid(le16(d));
+        sig(0x07, id, d, 4);
+        if (c) {
+          const bool pan = c->psm == 0x000F;
+          c->used = false;
+          if (pan && st != PAN_IDLE) fail(0x2FFF);  // it closed the network link
+        }
+        break;
+      }
+      case 0x07: break;
+      case 0x08: sig(0x09, id, d, n > 40 ? 40 : n); break;
+      case 0x0A: {
+        if (n < 2) break;
+        const uint16_t t = le16(d);
+        uint8_t r[12] = {d[0], d[1], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        if (t == 2) { r[4] = 0x80; sig(0x0B, id, r, 8); }       // fixed channels, nothing else
+        else if (t == 3) { r[4] = 0x02; sig(0x0B, id, r, 12); }  // signalling only
+        else { r[2] = 1; sig(0x0B, id, r, 4); }
+        break;
+      }
+      case 0x01: case 0x09: case 0x0B: case 0x03 | 0x80: break;
+      default: { uint8_t r[2] = {0, 0}; sig(0x01, id, r, 2); break; }
+    }
+  }
+  // ---- SDP: one record, "network user" ----
+  static bool hasUuid(const uint8_t *d, int n) {  // does the search pattern hold only what our record has
+    static const uint16_t OURS[] = {0x1115, 0x0100, 0x000F, 0x1002};
+    if (n < 2) return false;
+    int l, o;
+    if (d[0] == 0x35) { l = d[1]; o = 2; }
+    else if (d[0] == 0x36 && n >= 3) { l = be16(d + 1); o = 3; }
+    else return false;
+    if (o + l > n || l == 0) return false;
+    for (int k = o; k < o + l;) {
+      uint16_t u; int z;
+      if (d[k] == 0x19) { z = 3; if (k + z > o + l) return false; u = be16(d + k + 1); }
+      else if (d[k] == 0x1A) { z = 5; if (k + z > o + l) return false; if (be16(d + k + 1)) return false; u = be16(d + k + 3); }
+      else if (d[k] == 0x1C) {
+        static const uint8_t B[12] = {0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB};
+        z = 17;
+        if (k + z > o + l || be16(d + k + 1) || memcmp(d + k + 5, B, 12)) return false;
+        u = be16(d + k + 3);
+      } else return false;
+      bool in = false;
+      for (uint16_t x : OURS) in |= x == u;
+      if (!in) return false;
+      k += z;
+    }
+    return true;
+  }
+  static int seqLen(const uint8_t *d, int n) {
+    if (n >= 2 && d[0] == 0x35) return 2 + d[1];
+    if (n >= 3 && d[0] == 0x36) return 3 + be16(d + 1);
+    return -1;
+  }
+  static bool wantsAttr(const uint8_t *d, int n, uint16_t id) {
+    int l = seqLen(d, n);
+    if (l < 0 || l > n) return false;
+    for (int k = d[0] == 0x35 ? 2 : 3; k < l;) {
+      if (d[k] == 0x09 && k + 3 <= l) { if (be16(d + k + 1) == id) return true; k += 3; }
+      else if (d[k] == 0x0A && k + 5 <= l) { if (be16(d + k + 1) <= id && id <= be16(d + k + 3)) return true; k += 5; }
+      else return false;
+    }
+    return false;
+  }
+  static int record(uint8_t *o, const uint8_t *ids, int n) {  // the wanted attributes as one sequence
+    static const uint8_t A0[] = {0x0A, 0, 1, 0, 0};
+    static const uint8_t A1[] = {0x35, 3, 0x19, 0x11, 0x15};
+    static const uint8_t A4[] = {0x35, 24, 0x35, 6, 0x19, 0x01, 0x00, 0x09, 0x00, 0x0F, 0x35, 14, 0x19, 0x00, 0x0F, 0x09, 0x01, 0x00,
+                                 0x35, 6, 0x09, 0x08, 0x00, 0x09, 0x08, 0x06};
+    static const uint8_t A5[] = {0x35, 3, 0x19, 0x10, 0x02};
+    static const uint8_t A9[] = {0x35, 8, 0x35, 6, 0x19, 0x11, 0x15, 0x09, 0x01, 0x00};
+    static const uint8_t AN[] = {0x25, 12, 'D', 'i', 's', 'p', 'l', 'a', 'y', ' ', 'P', 'l', 'u', 's'};
+    static const struct { uint16_t id; const uint8_t *d; uint8_t n; } R[] = {
+        {0x0000, A0, sizeof(A0)}, {0x0001, A1, sizeof(A1)}, {0x0004, A4, sizeof(A4)},
+        {0x0005, A5, sizeof(A5)}, {0x0009, A9, sizeof(A9)}, {0x0100, AN, sizeof(AN)}};
+    int w = 2;
+    for (auto &r : R)
+      if (wantsAttr(ids, n, r.id)) {
+        o[w++] = 0x09; o[w++] = (uint8_t)(r.id >> 8); o[w++] = (uint8_t)r.id;
+        memcpy(o + w, r.d, r.n);
+        w += r.n;
+      }
+    o[0] = 0x35; o[1] = (uint8_t)(w - 2);
+    return w;
+  }
+  void sdp(Ch *c, const uint8_t *d, int n) {
+    if (n < 5) return;
+    uint8_t o[200];
+    const uint8_t pdu = d[0];
+    o[1] = d[1]; o[2] = d[2];
+    const uint8_t *p = d + 5;
+    int l = n - 5, w = 5;
+    if (pdu == 0x02) {
+      const bool hit = hasUuid(p, l);
+      o[0] = 0x03;
+      o[w++] = 0; o[w++] = hit; o[w++] = 0; o[w++] = hit;
+      if (hit) { o[w++] = 0; o[w++] = 1; o[w++] = 0; o[w++] = 0; }
+      o[w++] = 0;
+    } else if (pdu == 0x04 && l >= 6) {
+      if (be16(p) == 1 && be16(p + 2) == 0) {
+        o[0] = 0x05;
+        const int r = record(o + w + 2, p + 6, l - 6);
+        o[w] = 0; o[w + 1] = (uint8_t)r;
+        w += 2 + r;
+        o[w++] = 0;
+      } else { o[0] = 0x01; o[w++] = 0; o[w++] = 2; }
+    } else if (pdu == 0x06) {
+      const int sl = seqLen(p, l);
+      if (sl < 0 || sl + 2 > l) { o[0] = 0x01; o[w++] = 0; o[w++] = 3; }
+      else {
+        o[0] = 0x07;
+        int r = 0;
+        if (hasUuid(p, l)) r = record(o + w + 4, p + sl + 2, l - sl - 2);
+        o[w] = 0; o[w + 1] = (uint8_t)(r + 2);
+        o[w + 2] = 0x35; o[w + 3] = (uint8_t)r;
+        w += 4 + r;
+        o[w++] = 0;
+      }
+    } else { o[0] = 0x01; o[w++] = 0; o[w++] = 3; }
+    o[3] = 0; o[4] = (uint8_t)(w - 5);
+    l2send(c->far, o, w);
+  }
+  // ---- BNEP: Ethernet over the link ----
+  void bnep(Ch *c, const uint8_t *d, int n) {
+    if (n < 1) return;
+    const uint8_t t = d[0] & 0x7F;
+    if (t == 1) {
+      if (n < 2) return;
+      if (d[1] == 0x02 && n >= 4) {  // answer to our request
+        const int res = be16(d + 2);
+        if (res) { fail(0x2000 + res); return; }
+        if (st != PAN_UP) {
+          go(PAN_UP);
+          tries = 0;
+          lastErr = 0;
+          upSince = now;
+          arpAt = now - 18000;
+          note("up", 0);
+        }
+      } else if (d[1] == 0x03 || d[1] == 0x05) {  // filters: taken
+        const uint8_t r[4] = {0x01, (uint8_t)(d[1] + 1), 0, 0};
+        l2send(c->far, r, 4);
+      } else if (d[1] == 0x01) {
+        static const uint8_t r[4] = {0x01, 0x02, 0, 4};  // not the other way round
+        l2send(c->far, r, 4);
+      } else if (d[1] > 0x06) {
+        const uint8_t r[3] = {0x01, 0x00, d[1]};
+        l2send(c->far, r, 3);
+      }
+      return;
+    }
+    static const uint8_t H[5] = {15, 0, 3, 9, 9};
+    if (t > 4) return;
+    int h = H[t];
+    if (n < h) return;
+    rxFrames++;
+    const uint16_t proto = be16(d + h - 2);
+    if (d[0] & 0x80) for (bool m = true; m && h + 2 <= n;) { m = d[h] & 0x80; h += 2 + d[h + 1]; }
+    if (proto == 0x0806 && n >= h + 28 && d[h + 7] == 2) arpAnswers++;
+  }
+  void arp() {  // "who has 172.20.10.1": the phone itself answers
+    Ch *c = nullptr;
+    for (auto &k : ch) if (k.used && k.psm == 0x000F) c = &k;
+    if (!c) return;
+    uint8_t f[15 + 28] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    for (int k = 0; k < 6; k++) f[7 + k] = own[5 - k];
+    f[13] = 0x08; f[14] = 0x06;
+    static const uint8_t H[8] = {0, 1, 8, 0, 6, 4, 0, 1};
+    memcpy(f + 15, H, 8);
+    memcpy(f + 23, f + 7, 6);
+    f[39] = 172; f[40] = 20; f[41] = 10; f[42] = 1;  // sender address stays 0.0.0.0: a probe
+    l2send(c->far, f, sizeof(f));
+  }
+};

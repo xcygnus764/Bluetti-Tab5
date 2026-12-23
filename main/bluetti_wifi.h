@@ -42,6 +42,14 @@ int bluetti_wifi_mode(void);               // 0 master only, 1 slave only, 2 mas
 void bluetti_wifi_set_mode(int m);
 void bluetti_wifi_tick(void);              // call about once a second (UI loop)
 
+// For the hotspot helper (bluetti_tether.cpp).
+int bluetti_wifi_hotspot_slot(void);       // the saved network that is an iPhone hotspot, -1 = not known yet
+void bluetti_wifi_hold(bool on);           // the helper drives: the usual retries rest
+void bluetti_wifi_look(int slot);          // is that saved network in range? (while held, or while connected)
+int bluetti_wifi_look_result(void);        // -1 still looking, 0 no, 1 yes
+int bluetti_wifi_look_rssi(void);          // its signal, when it was there
+void bluetti_wifi_join(int slot);          // join it and keep trying (takes the hold)
+
 #ifdef __cplusplus
 }
 #endif

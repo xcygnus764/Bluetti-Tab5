@@ -29,6 +29,7 @@
 #include "freertos/semphr.h"
 
 #include "nimble/nimble_port.h"
+#include "bluetti_tether.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -639,11 +640,12 @@ static bool route_room(int i, bool relay) {
   }
   if (!relay) used += bluetti_obd_links();  // the OBD adapter (Prius page) holds one too
   if (!relay) used += bluetti_dpc_links();  // and each linked standalone CoreS3
+  if (!relay) used += bluetti_tether_links();  // and the iPhone, for the seconds it answers the hotspot call
   return used < cap;
 }
 // Links still free on the Tab5's own radio (units, OBD adapter and CoreS3s share them).
 int bluetti_ble_free_links(void) {
-  int used = bluetti_obd_links() + bluetti_dpc_links();
+  int used = bluetti_obd_links() + bluetti_dpc_links() + bluetti_tether_links();
   for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
     if (L[k].in_use && !L[k].relay) used++;
   return used < DIRECT_MAX ? DIRECT_MAX - used : 0;
@@ -858,7 +860,7 @@ void bluetti_ble_quiet(bool on) {
 // own radio has room left after the registered stations: BLUETTI comes first.
 bool bluetti_ble_ext_connect(const ble_addr_t *addr, ble_gap_event_fn *cb, void *arg) {
   if (s_connecting || s_shutdown) return false;
-  int used = 0, waiting = 0;
+  int used = bluetti_tether_links(), waiting = 0;
   for (int k = 0; k < BLUETTI_MAX_UNITS; k++) {
     if (L[k].in_use && !L[k].relay) used++;
     else if (!L[k].in_use && slots[k].valid && s_route[k] == BT_ROUTE_TAB5) waiting++;  // keeps its place
@@ -2863,6 +2865,13 @@ bool bluetti_ble_other_get(int i, char *line, int n) {
 }
 
 static int scan_gap_event(struct ble_gap_event *event, void *arg) {
+  // The host stopped the scan itself (it does so while it stores a paired
+  // phone's keys): start it again, or no unit would ever be found again.
+  if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
+    s_scanning = false;
+    maybe_scan();
+    return 0;
+  }
   if (event->type != BLE_GAP_EVENT_DISC) return 0;
   if (bluetti_remote_on_adv(&event->disc)) return 0;  // the pocket remote (StickS3)
   if (bluetti_obd_on_adv(&event->disc)) return 0;  // an OBD-II adapter, not a BLUETTI
@@ -3016,6 +3025,7 @@ static void on_sync(void) {
   ble_att_set_preferred_mtu(256);
   ESP_LOGI(T, "NimBLE synced with controller (C6 link OK)");
   bluetti_c6_probe();  // how many links the C6 firmware holds (3 factory, 8 our build)
+  bluetti_tether_synced();
   if (!s_quiet) start_scan();  // an update start-up keeps the radio quiet
 }
 static void on_reset(int reason) {
@@ -3224,6 +3234,7 @@ void bluetti_ble_start(void) {
   }
   ble_hs_cfg.sync_cb = on_sync;
   ble_hs_cfg.reset_cb = on_reset;
+  bluetti_tether_setup();  // iPhone hotspot helper: only if it is switched on
   nimble_port_freertos_init(host_task);
   // priority 1 == the LVGL/UI task: polling never preempts the UI, so touch and
   // screen transitions stay responsive while BLE runs in the background.

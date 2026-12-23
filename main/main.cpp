@@ -40,6 +40,7 @@
 #include "bluetti_obd.h"
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
+#include "bluetti_tether.h"
 #include "bluetti_logsend.h"
 #include "bluetti_camhold.h"
 #include "bluetti_sdpath.h"
@@ -3903,6 +3904,90 @@ static void showWifi() {
   g_screenTick = wifiTick;  // refresh status + scan list in place
 }
 
+// ---- IPHONE HOTSPOT: the Tab5 calls the paired iPhone when it has no Wi-Fi ----
+static const char *tetherText(char *b, size_t n) {
+  switch (bluetti_tether_state()) {
+    case TET_OFF: return "Off";
+    case TET_RESTART: return "On from the next start - press RESTART";
+    case TET_UNPAIRED: return "No iPhone paired yet - press PAIR";
+    case TET_PAIRING: snprintf(b, n, "Pairing: %d s left - tap Display Plus on the iPhone", bluetti_tether_pair_left()); return b;
+    case TET_NO_HS: return "Paired. Join the iPhone's hotspot once (WI-FI) so the Tab5 knows it";
+    case TET_ONLINE: return "Ready - on Wi-Fi now, the iPhone is left alone";
+    case TET_LOOKING: return "No Wi-Fi - looking for the saved networks";
+    case TET_CALLING: return "No Wi-Fi - calling the iPhone";
+    case TET_NO_LINK: return "No Wi-Fi - no Bluetooth link free to call the iPhone";
+    case TET_LINKED: return "The iPhone answered - waiting for its hotspot";
+  }
+  return "";
+}
+static unsigned tetherSig() {
+  return (unsigned)bluetti_tether_state() * 1000u + (unsigned)bluetti_tether_pair_left() + (bluetti_tether_paired() ? 500000u : 0u) +
+         (unsigned)bluetti_tether_calls() * 1000003u;
+}
+static unsigned g_tetherSig = 0;
+static void showTether() {
+  g_pendingShow = showTether;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "IPHONE HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  g_tetherSig = tetherSig();
+  const tether_state_t st = bluetti_tether_state();
+  const bool on = bluetti_tether_enabled();
+  char b[96];
+  lv_obj_t *sl = lbl(scr, tetherText(b, sizeof(b)), st == TET_ONLINE ? C_GREEN : st == TET_OFF ? C_DIM : C_AMBER, &lv_font_montserrat_28, 250, 124);
+  lv_obj_set_width(sl, 1000);
+  lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
+
+  lv_obj_t *ob = panel(scr, 250, 214, 200, 64, 0x0C141B, on ? C_GREEN : C_GRAY);
+  lv_obj_set_style_border_width(ob, 2, 0);
+  lv_obj_center(lbl(ob, on ? "ON" : "OFF", on ? C_GREEN : C_LIGHT, &lv_font_montserrat_28, 0, 0));
+  clk(ob, [](lv_event_t *) { bluetti_tether_set_enabled(!bluetti_tether_enabled()); showTether(); }, LV_EVENT_CLICKED, nullptr);
+  if (st == TET_RESTART) {
+    lv_obj_t *rb = panel(scr, 470, 214, 240, 64, 0x082630, C_CYAN);
+    lv_obj_set_style_border_width(rb, 2, 0);
+    lv_obj_center(lbl(rb, "RESTART", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(rb, [](lv_event_t *) { esp_restart(); }, LV_EVENT_CLICKED, nullptr);
+  } else if (on) {
+    const bool pr = bluetti_tether_pair_left() > 0;
+    lv_obj_t *pb = panel(scr, 470, 214, 240, 64, 0x082630, pr ? C_GREEN : C_CYAN);
+    lv_obj_set_style_border_width(pb, 2, 0);
+    lv_obj_center(lbl(pb, "PAIR IPHONE", pr ? C_GREEN : C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(pb, [](lv_event_t *) { bluetti_tether_pair_start(); showTether(); }, LV_EVENT_CLICKED, nullptr);
+    if (bluetti_tether_paired()) {
+      lv_obj_t *fb = panel(scr, 730, 214, 310, 64, 0x0C141B, C_AMBER);
+      lv_obj_center(lbl(fb, "FORGET (HOLD)", C_AMBER, &lv_font_montserrat_28, 0, 0));
+      clk(fb, [](lv_event_t *) { bluetti_tether_forget(); showTether(); }, LV_EVENT_LONG_PRESSED, nullptr);
+    }
+  }
+  lv_obj_t *bk = panel(scr, 1060, 214, 200, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(bk, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(bk, [](lv_event_t *) { showSettings(); }, nullptr);
+
+  static const char *const HOW[] = {
+      "1. PAIR here, then on the iPhone: Settings > Bluetooth > Display Plus.",
+      "2. Join the iPhone's hotspot once on the WI-FI screen. The Tab5 remembers which network it is.",
+      "3. iPhone: Shortcuts > Automation > Bluetooth > Display Plus > Run Immediately > Set Personal Hotspot: On.",
+      "Away from the other saved Wi-Fi the Tab5 calls the iPhone by itself. Near it, it does not.",
+      "It takes one Bluetooth link for a few seconds. Trial: it may not work with every iOS version."};
+  int y = 304;
+  for (const char *t : HOW) {
+    lv_obj_t *l = lbl(scr, t, C_LIGHT, &lv_font_montserrat_20, 250, y);
+    lv_obj_set_width(l, 1000);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_update_layout(l);
+    y += lv_obj_get_height(l) + 14;
+  }
+  if (bluetti_tether_calls() > 0) {
+    snprintf(b, sizeof(b), "The iPhone answered %d times since the start", bluetti_tether_calls());
+    lbl(scr, b, C_DIM, &lv_font_montserrat_20, 250, y + 6);
+  }
+  g_screenTick = []() {
+    if (tetherSig() != g_tetherSig && !uiBusy()) showTether();
+  };
+}
+
 // ---- on-device QR (iCloud Siri shortcut) rendered as an LVGL image ----
 static const char *SIRI_SHORTCUT_URL = "https://www.icloud.com/shortcuts/8c1cdf497e0949328f3370f88861e1ef";
 EXT_RAM_BSS_ATTR static uint8_t g_qrm[64 * 64];
@@ -4016,6 +4101,7 @@ static void onRestoreNow(lv_event_t *) {
   }
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
+static void showTether();  // iPhone hotspot helper (defined below)
 static void showAlsTh();  // light switch level (defined below)
 static void showUpdate();
 static void showVersions();              // beta version picker / downgrade (defined below)
@@ -4657,6 +4743,11 @@ static void showSettings() {
     });
   }
   setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
+  {
+    const tether_state_t ts = bluetti_tether_state();
+    setRow(list, y, "IPHONE HOTSPOT", ts == TET_OFF ? "off  -  switches the hotspot on by itself (trial)" : ts == TET_ONLINE ? "on  -  ready" : ts == TET_RESTART ? "on from the next start" : ts == TET_UNPAIRED ? "on  -  no iPhone paired yet" : "on",
+           ts == TET_OFF ? C_LIGHT : C_GREEN, true, [](lv_event_t *) { showTether(); });
+  }
   {
     char nk[24];
     bluetti_logsend_nick(nk, sizeof(nk));
@@ -8446,6 +8537,7 @@ static void uiMain(void *) {
     bluetti_power_tick(lv_display_get_inactive_time(NULL), g_slept);
     // listen hard for nearby devices only while a screen that lists them is open
     bluetti_ble_scan_full(g_lastShow == showDevice || g_lastShow == showDpcPair || g_lastShow == showChildNear);
+    bluetti_tether_pause(g_screenTick == wifiTick);  // the Wi-Fi screen has the Wi-Fi to itself
     bb_mark(BB_MAIN, 2);
     sdLogTick();  // CSV logging to SD, once a minute
     bb_mark(BB_MAIN, 3);

@@ -109,6 +109,9 @@ CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
 CONFIG_BT_NIMBLE_TRANSPORT_UART=n
 # Up to 4 BLUETTI units connected at once (default is 3).
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=8
+# iPhone hotspot helper (off by default): the paired iPhone's keys are kept, so
+# it is recognised after a restart. Nothing is read or stored while it is off.
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
 
 # AFTER `idf.py set-target esp32p4`, the "Hosted SDIO Configuration" menu now
 # appears (Transport is SDIO). Set the Tab5 GPIOs there, then Save, then Build:

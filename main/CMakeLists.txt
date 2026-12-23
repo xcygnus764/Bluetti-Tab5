@@ -16,6 +16,7 @@ idf_component_register(
         "bluetti_stats.cpp"
         "bluetti_trend.cpp"
         "bluetti_wifi.cpp"
+        "bluetti_tether.cpp"
         "bluetti_web.cpp"
         "bluetti_sound.cpp"
         "bluetti_power.cpp"

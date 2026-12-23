@@ -589,3 +589,30 @@ JA.update({"SCREEN BRIGHTNESS IN A BRIGHT PLACE": "明るい場所での画面�
 JA.update({"No free Bluetooth link: units take them all. The CoreS3 needs one. Forget a unit in DEVICE (or switch one off), then try again.": "Tab5 の接続の枠がいっぱいです。CoreS3 用に1つ空けてください。「機器」で号機を1台削除してから、もう一度お試しください。"})
 
 JA.update({"UPDATE THE CORES3 (WI-FI)": "CoreS3 を更新（Wi-Fi）", "SURE? ITS UNITS PAUSE 3 MIN": "もう一度で開始（号機は約3分停止）", "now %s": "今の版 %s"})
+
+JA.update({
+ "IPHONE HOTSPOT": "iPhone テザリング",
+ "off  -  switches the hotspot on by itself (trial)": "オフ - テザリングを自動で入れる（試験）",
+ "on  -  ready": "オン - 準備OK",
+ "on from the next start": "次の起動からオン",
+ "on  -  no iPhone paired yet": "オン - iPhone が未登録",
+ "Off": "オフ",
+ "On from the next start - press RESTART": "次の起動から有効です。「再起動」を押してください",
+ "No iPhone paired yet - press PAIR": "iPhone が未登録です。「ペアリング」を押してください",
+ "Pairing: %d s left - tap Display Plus on the iPhone": "ペアリング中（あと %d 秒）- iPhone で Display Plus をタップ",
+ "Paired. Join the iPhone's hotspot once (WI-FI) so the Tab5 knows it": "登録済み。Wi-Fi 画面で一度テザリングにつないでください（Tab5 が覚えます）",
+ "Ready - on Wi-Fi now, the iPhone is left alone": "準備OK - いまは Wi-Fi につながっているので、iPhone は呼びません",
+ "No Wi-Fi - looking for the saved networks": "Wi-Fi なし - 保存したネットワークを探しています",
+ "No Wi-Fi - calling the iPhone": "Wi-Fi なし - iPhone を呼んでいます",
+ "No Wi-Fi - no Bluetooth link free to call the iPhone": "Wi-Fi なし - iPhone を呼ぶ Bluetooth の枠が空いていません",
+ "The iPhone answered - waiting for its hotspot": "iPhone が応答 - テザリングを待っています",
+ "RESTART": "再起動",
+ "PAIR IPHONE": "ペアリング",
+ "FORGET (HOLD)": "登録を消す（長押し）",
+ "1. PAIR here, then on the iPhone: Settings > Bluetooth > Display Plus.": "1. ここで「ペアリング」を押し、iPhone の 設定 > Bluetooth で Display Plus をタップ。",
+ "2. Join the iPhone's hotspot once on the WI-FI screen. The Tab5 remembers which network it is.": "2. Wi-Fi 画面で、iPhone のテザリングに一度つなぐ。どれがテザリングかを Tab5 が覚えます。",
+ "3. iPhone: Shortcuts > Automation > Bluetooth > Display Plus > Run Immediately > Set Personal Hotspot: On.": "3. iPhone の ショートカット > オートメーション > Bluetooth > Display Plus > すぐに実行 >「インターネット共有を設定：オン」。",
+ "Away from the other saved Wi-Fi the Tab5 calls the iPhone by itself. Near it, it does not.": "もう一方の保存済み Wi-Fi（家など）が近くにないときだけ、Tab5 が自動で iPhone を呼びます。",
+ "It takes one Bluetooth link for a few seconds. Trial: it may not work with every iOS version.": "Bluetooth の枠を数秒だけ1本使います。試験機能です。iOS の版によっては動かないことがあります。",
+ "The iPhone answered %d times since the start": "起動してから iPhone が %d 回応答",
+})

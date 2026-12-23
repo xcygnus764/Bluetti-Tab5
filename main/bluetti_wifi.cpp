@@ -39,6 +39,14 @@ static int s_cur = 0;  // the slot being used / tried now
 static int64_t s_lastPrefScan = 0;
 static volatile bool s_prefScan = false;  // a background scan for the preferred network
 static void do_connect(const char *ssid, const char *pass);
+// The hotspot helper (bluetti_tether.cpp) drives the Wi-Fi while it looks for
+// the home network and the iPhone's hotspot: the usual retries rest meanwhile.
+static volatile bool s_hold = false, s_holdJoin = false;
+static volatile int s_look = 0;  // -1 looking, 0 not there, 1 there
+static volatile bool s_lookScan = false;
+static char s_lookSsid[33] = "";
+static volatile int s_lookRssi = 0;
+static int s_hs = -1;  // the saved network that is an iPhone hotspot (learned from its address range)
 static int pref_slot() { return (s_mode == 1 || s_mode == 3) ? 1 : 0; }
 static bool fixed_mode() { return s_mode == 0 || s_mode == 1; }
 static void connect_slot(int k) {
@@ -125,6 +133,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
           wev("wifi: %s not joined (%s %d) try %d", wname(s_ssid), wreason(r), r, s_evFails);
       }
       if (s_switching) return;  // do_connect connects again itself
+      if (s_hold) {  // the hotspot helper decides what comes next
+        if (s_holdJoin) schedule_reconnect(3000);
+        return;
+      }
       if (s_state == BW_CONNECTING || s_state == BW_CONNECTED) {
         s_state = BW_CONNECTING;
         // Escalating backoff, then retry indefinitely (never give up).
@@ -155,6 +167,16 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
       else
         s_ap_n = 0;
       s_scanning = false;
+      if (s_lookScan) {
+        s_lookScan = false;
+        int f = 0;
+        for (int i = 0; i < s_ap_n; i++)
+          if (strcmp((char *)s_aps[i].ssid, s_lookSsid) == 0) {
+            f = 1;
+            s_lookRssi = s_aps[i].rssi;
+          }
+        s_look = f;
+      }
       // on the other network and the preferred one is in range: move back
       if (s_prefScan) {
         s_prefScan = false;
@@ -174,6 +196,20 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
     s_state = BW_CONNECTED;
     s_retry = 0;
+    s_hold = false;
+    s_holdJoin = false;
+    // An iPhone's Personal Hotspot always hands out 172.20.10.x: remember which
+    // saved network that is.
+    if (strncmp(s_ip, "172.20.10.", 10) == 0 && s_hs != s_cur) {
+      s_hs = s_cur;
+      nvs_handle_t h;
+      if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "hs", s_hs);
+        nvs_commit(h);
+        nvs_close(h);
+      }
+      wev("wifi: %s is an iPhone hotspot (remembered)", wname(s_ssid));
+    }
     ESP_LOGI(TAG, "connected, ip=%s", s_ip);
     {
       wifi_ap_record_t ap;
@@ -202,10 +238,22 @@ static void load_all(void) {
   }
   int32_t m = 0;
   if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 3) s_mode = m;
+  if (nvs_get_i32(h, "hs", &m) == ESP_OK && (m == 0 || m == 1) && s_cs[m][0]) s_hs = m;
   nvs_close(h);
 }
 
+static void forget_hs(int k) {  // that slot holds another network now
+  if (s_hs != k) return;
+  s_hs = -1;
+  nvs_handle_t h;
+  if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_erase_key(h, "hs");
+    nvs_commit(h);
+    nvs_close(h);
+  }
+}
 static void save_slot(int k, const char *ssid, const char *pass) {
+  if (strcmp(s_cs[k], ssid) != 0) forget_hs(k);
   snprintf(s_cs[k], sizeof(s_cs[k]), "%s", ssid);
   snprintf(s_cp[k], sizeof(s_cp[k]), "%s", pass);
   nvs_handle_t h;
@@ -365,6 +413,7 @@ void bluetti_wifi_connect(const char *ssid, const char *pass) { bluetti_wifi_con
 
 void bluetti_wifi_forget_slot(int slot) {
   if (slot < 0 || slot > 1) return;
+  forget_hs(slot);
   s_cs[slot][0] = 0;
   s_cp[slot][0] = 0;
   nvs_handle_t h;
@@ -383,3 +432,66 @@ void bluetti_wifi_forget_slot(int slot) {
   if (s_avail && s_cs[1 - slot][0]) connect_slot(1 - slot);  // fall over to the other saved one
 }
 void bluetti_wifi_forget(void) { bluetti_wifi_forget_slot(0); }
+
+// ---- for the hotspot helper ----
+int bluetti_wifi_hotspot_slot(void) { return s_hs; }
+void bluetti_wifi_hold(bool on) {
+  if (!s_avail || on == s_hold) return;
+  if (on) {
+    s_hold = true;
+    s_holdJoin = false;
+    if (s_reco_timer) esp_timer_stop(s_reco_timer);
+    s_state = BW_CONNECTING;
+    esp_wifi_disconnect();
+  } else {
+    s_hold = false;
+    s_holdJoin = false;
+    if (s_state != BW_CONNECTED) connect_slot(pref_slot());  // the usual rule again
+  }
+}
+// Is that saved network in range? One short look for its name only.
+void bluetti_wifi_look(int slot) {
+  s_look = 0;
+  if (!s_avail || slot < 0 || slot > 1 || !s_cs[slot][0] || s_scanning) return;
+  if (s_hold) {
+    s_holdJoin = false;
+    if (s_reco_timer) esp_timer_stop(s_reco_timer);
+    esp_wifi_disconnect();  // a look does not start while a join is under way
+  } else if (s_state != BW_CONNECTED) {
+    return;
+  }
+  snprintf(s_lookSsid, sizeof(s_lookSsid), "%s", s_cs[slot]);
+  wifi_scan_config_t sc;
+  memset(&sc, 0, sizeof(sc));
+  sc.ssid = (uint8_t *)s_lookSsid;
+  sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+  sc.scan_time.active.min = 40;
+  sc.scan_time.active.max = 80;
+  s_ap_n = 0;
+  s_look = -1;
+  s_lookScan = true;
+  s_scanning = true;
+  // Right after letting go of a join the Wi-Fi may still refuse: a look that
+  // did not start must not count as "not in range" (the home network would be
+  // taken for gone), so it is tried for 2 s.
+  esp_err_t e = esp_wifi_scan_start(&sc, false);
+  for (int i = 0; i < 6 && e != ESP_OK; i++) {
+    vTaskDelay(pdMS_TO_TICKS(350));
+    e = esp_wifi_scan_start(&sc, false);
+  }
+  if (e != ESP_OK) {
+    wev("wifi: could not look for %s (%s)", wname(s_lookSsid), esp_err_to_name(e));
+    s_scanning = false;
+    s_lookScan = false;
+    s_look = 0;
+  }
+}
+int bluetti_wifi_look_result(void) { return s_look; }
+int bluetti_wifi_look_rssi(void) { return s_lookRssi; }
+void bluetti_wifi_join(int slot) {
+  if (!s_avail || slot < 0 || slot > 1 || !s_cs[slot][0]) return;
+  bluetti_wifi_hold(true);
+  s_holdJoin = true;
+  s_cur = slot;
+  do_connect(s_cs[slot], s_cp[slot]);
+}

@@ -28,6 +28,7 @@ class LeCore {
   uint32_t advs = 0;       // adverts heard
   int scanErr = 0;         // the answer to "listen", if it was refused
   bool scanning = false;
+  int deaf = 0;            // times in a row that listening for 10 s brought nothing at all
   int limit = MAXL;        // the dongle takes no more links than this (found out by trying)
 
   void reset() {
@@ -35,7 +36,7 @@ class LeCore {
     for (auto &l : k) l.handle = NOH;
     on = scanning = false;
     conCh = -1; cancelAt = 0; nextScan = 0;
-    ah = at = 0; credits = aclNum; advs = 0; scanErr = 0; limit = MAXL;
+    ah = at = 0; credits = aclNum; advs = 0; scanErr = 0; limit = MAXL; deaf = 0; quietAt = 0;
   }
   void setOn(bool v) {
     on = v;
@@ -89,6 +90,11 @@ class LeCore {
       if (l.st >= MTU && l.st < UP && now - l.t > 6000) { note("no answer", c, l.st); drop(c); }
       if (l.st == LEAVING && now - l.t > 5000) gone(c, 0xFD);
     }
+    if (scanning && now - quietAt > 10000) {  // not one advert: stop and start listening again
+      deaf++;
+      scan(false);
+      nextScan = now + 300;
+    }
     if (on && !scanning && conCh < 0 && now >= nextScan) scan(true);
   }
   void onEvent(const uint8_t *e) {
@@ -108,7 +114,9 @@ class LeCore {
       for (int c = 0; c < MAXL; c++)
         if (k[c].st && k[c].handle == h) gone(c, p[3]);
     } else if (e[0] == 0x0E && len >= 4 && le16(p + 1) == 0x200C) {
-      if (p[3] && scanning && p[3] != 0x0C) { scanning = false; scanErr = p[3]; nextScan = now + 5000; }
+      if (p[3] && p[3] != scanErr) note("listening refused", 0, p[3]);
+      if (p[3]) scanErr = p[3];
+      if (p[3] && scanning && p[3] != 0x0C) { scanning = false; nextScan = now + 5000; }
     } else if (e[0] == 0x0F && len >= 4 && le16(p + 2) == 0x200D && p[0]) {
       if (conCh >= 0) { const int c = conCh; conCh = -1; gone(c, p[0]); }
     } else if (e[0] == 0x3E && len >= 1) {
@@ -119,7 +127,8 @@ class LeCore {
           const int n = p[o + 8];
           if (o + 10 + n > len) break;
           advs++;
-          scanErr = 0;
+          scanErr = deaf = 0;
+          quietAt = now;
           if (adv) adv(p + o + 2, p[o + 1], (int8_t)p[o + 9 + n], p + o + 9, n);
           o += 10 + n;
         }
@@ -159,7 +168,7 @@ class LeCore {
   } k[MAXL];
   bool on = false;
   int conCh = -1;
-  int64_t now = 0, cancelAt = 0, nextScan = 0;
+  int64_t now = 0, cancelAt = 0, nextScan = 0, quietAt = 0;
   struct Out { uint16_t h, n; uint8_t d[256]; } q[32];
   int ah = 0, at = 0;
 
@@ -175,6 +184,7 @@ class LeCore {
     const uint8_t e[2] = {v, 0};
     sendCmd(0x200C, e, 2);
     scanning = v;
+    quietAt = now;
   }
   void drop(int c) {
     L &l = k[c];

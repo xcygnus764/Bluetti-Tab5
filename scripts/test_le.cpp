@@ -72,6 +72,7 @@ int main() {
     reach = 1; mute = 1; con(2, 0x30); run(8); CK(cnt(relay::R_CONNECT_FAIL, 2) == 3 && st.empty()); mute = 0; }
   layout = 2; con(4, 0x31); run(1); CK(cnt(relay::R_CONNECT_FAIL, 4) == 1 && !c.busy()); layout = 0;
   c.setOn(false); world(); run(3); CK(!c.scanning); c.setOn(true); run(1); CK(c.scanning);
+  run(12); CK(c.deaf == 1 && c.scanning); run(11); CK(c.deaf == 2 && c.scanning); ev(0x3E, {2, 1, 0, 0, 9, 2, 3, 4, 5, 6, 0, 0xC0}); CK(c.deaf == 0);  // hears nothing: starts listening anew
   fz = 1; srand(1); for (int k = 0; k < 8; k++) con(k, 0x20 + k);
   for (int k = 0; k < 400000; k++) { V a(rand() % 60 + 1); for (auto &b : a) b = rand(); if (k & 1) { if (a.size() > 8) { a[0] = st.empty() ? 0x10 : st.begin()->first + rand() % 8; a[1] = 0x20; a[2] = a.size() - 4; a[3] = 0; a[4] = a.size() - 8; a[5] = 0; a[6] = 4 + rand() % 3; a[7] = 0; if (k & 2) a[8] = 1 + rand() % 10; } c.onAcl(a.data(), a.size()); }
     else { V e = {(uint8_t)(k & 2 ? 0x3E : k & 4 ? 0x13 : 0x0E), (uint8_t)a.size()}; e.insert(e.end(), a.begin(), a.end()); if (k & 2) e[2] = 1 + rand() % 5; c.onEvent(e.data()); } acls.clear(); cmds.clear(); if (k % 50 == 0) { T += 100; c.tick(T); } if (k % 5000 == 0) { st.clear(); c.reset(); c.setOn(true); for (int j = 0; j < 8; j++) con(j, 0x20 + j); } }

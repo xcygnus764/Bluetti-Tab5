@@ -289,8 +289,10 @@ static bool open_dev(uint8_t addr) {
       if (ep && (ep->bmAttributes & 3) == 2) (ep->bEndpointAddress & 0x80 ? s_inEp : s_outEp) = ep->bEndpointAddress;
     }
   const uint16_t vid = dd->idVendor, pid = dd->idProduct;
+  const uint8_t dcl = dd->bDeviceClass, icl = cd->bNumInterfaces;
   if (!in || !s_evEp || !s_inEp || !s_outEp || s_evMps < 1 || s_evMps > 64) {
     put([&](dongle_info_t &i) { i.state = DG_OTHER; i.vid = vid; i.pid = pid; });
+    evlog("dongle: %04X:%04X on USB-A is no Bluetooth dongle (class %02X, %d interfaces)", vid, pid, dcl, icl);
     usb_host_device_close(s_cl, s_dev);
     s_dev = nullptr;
     return false;
@@ -567,11 +569,13 @@ static void le_task(void *) {
     heap_caps_free(f);
   }
 }
+static uint32_t s_leMine = 0;     // adverts of BLUETTI stations
 static void le_adv(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d, int n) {
   char name[32];
   int inUse;
   uint16_t dev;
   if (!bluetti_ble_adv_check(d, n, name, sizeof(name), &inUse, &dev)) return;
+  s_leMine++;
   // each station once a second is enough (a report with a name goes through at once)
   static struct { uint8_t mac[6]; int64_t at[2]; } T[24];
   const int64_t now = esp_timer_get_time();
@@ -594,6 +598,28 @@ static void le_adv(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d,
   const size_t l = strlen(name);
   memcpy(b + 11, name, l);
   if (uxQueueMessagesWaiting(s_leRx) < 40) fr_put(s_leRx, relay::R_ADV, 0, b, 11 + l);
+}
+static bool s_again = false;       // set the dongle up from the start
+static void le_watch(int64_t ms, bool on) {  // how listening goes, for the log
+  static int64_t onAt = 0;
+  static int told = 0, resets = 0;
+  static uint32_t a0 = 0, m0 = 0;
+  LeCore &e = *s_le;
+  if (!on) { onAt = 0; return; }
+  if (!onAt) { onAt = ms; told = 0; a0 = e.advs; m0 = s_leMine; return; }
+  static const int AT[3] = {10000, 60000, 600000};
+  if (told < 3 && ms - onAt > AT[told]) {
+    told++;
+    evlog("dongle: BLE after %d s: %u adverts heard, %u of BLUETTI, %d links, deaf %d, refused %d", (int)((ms - onAt) / 1000),
+          (unsigned)(e.advs - a0), (unsigned)(s_leMine - m0), e.links(), e.deaf, e.scanErr);
+  }
+  if (e.advs && !e.deaf) resets = 0;
+  if (e.deaf >= 2 && resets < 2 && !e.busy() && s_pan->st == PAN_IDLE && !s_pan->pairing) {
+    resets++;
+    a0 = 0;  // the count starts anew with it
+    s_again = true;
+    evlog("dongle: hears nothing at all - setting it up again (%d)", resets);
+  }
 }
 static void le_pump(int64_t ms, bool on) {
   static bool up = false;
@@ -642,7 +668,8 @@ static void run_link() {
   uint8_t nifIp[4] = {0};
   s_pan->onFrame = nif_rx;
   int64_t pairEnd = 0, at = 0;
-  while (!s_gone) {
+  s_again = false;
+  while (!s_gone && !s_again) {
     pump(20);
     ctl_send();
     const int64_t ms = esp_timer_get_time() / 1000;
@@ -666,6 +693,7 @@ static void run_link() {
     c.tick(ms);
     c.kick();
     le_pump(ms, s_leOn && s_i.le);
+    le_watch(ms, s_leOn && s_i.le && !s_bye);
     {
       const bool net = c.st == PAN_UP && c.ip[0];
       if (s_nifUp && (!net || memcmp(nifIp, c.ip, 4))) nif_down();
@@ -744,6 +772,7 @@ static void task(void *) {
   int n = 0;
   if (usb_host_device_addr_list_fill(8, list, &n) == ESP_OK && n > 0) s_newAddr = list[0];  // plugged in before
   state(DG_WAIT);
+  evlog("dongle: looking on USB-A (%d devices there)", n);
   for (;;) {
     pump(100);
     if (s_newAddr && !s_dev) {
@@ -754,8 +783,15 @@ static void task(void *) {
         if (pm) esp_pm_lock_acquire(pm);
         if (s_i.state == DG_ASKING) ask();
         if (s_i.state == DG_READY && !s_gone) {
-          if (setup_radio()) run_link();
-          else if (!s_gone) failed("the dongle was not set up", 0);
+          do {
+            if (!setup_radio()) { if (!s_gone) failed("the dongle was not set up", 0); break; }
+            run_link();
+            if (s_gone) break;
+            for (int k = 0; k < 50 && s_ctlBusy; k++) pump(20);
+            s_pqh = s_pqt = 0;
+            s_cmdOut = false;
+            ask();  // resets it
+          } while (s_i.state == DG_READY && !s_gone);
         }
         while (!s_gone) pump(100);
         close_dev();

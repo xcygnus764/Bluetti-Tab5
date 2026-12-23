@@ -47,6 +47,11 @@ static volatile bool s_lookScan = false;
 static char s_lookSsid[33] = "";
 static volatile int s_lookRssi = 0;
 static int s_hs = -1;  // the saved network that is an iPhone hotspot (learned from its address range)
+// A small network of the Tab5's own, only as a signal: the iPhone joins it by
+// itself and its Shortcut ("when I join ...") switches the hotspot on.
+static esp_netif_t *s_apNetif = nullptr;
+static volatile bool s_apOn = false;
+static volatile int s_apSta = 0;
 static int pref_slot() { return (s_mode == 1 || s_mode == 3) ? 1 : 0; }
 static bool fixed_mode() { return s_mode == 0 || s_mode == 1; }
 static void connect_slot(int k) {
@@ -160,6 +165,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         }
         schedule_reconnect(delay_ms);
       }
+    } else if (id == WIFI_EVENT_AP_STACONNECTED) {
+      s_apSta = s_apSta + 1;
+    } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
+      if (s_apSta > 0) s_apSta = s_apSta - 1;
     } else if (id == WIFI_EVENT_SCAN_DONE) {
       uint16_t n = 20;
       if (esp_wifi_scan_get_ap_records(&n, s_aps) == ESP_OK)
@@ -495,3 +504,40 @@ void bluetti_wifi_join(int slot) {
   s_cur = slot;
   do_connect(s_cs[slot], s_cp[slot]);
 }
+
+// The signal network. Its name and password come from bluetti_tether.cpp
+// (made on this Tab5, never logged).
+bool bluetti_wifi_signal(bool on, const char *ssid, const char *pass) {
+  if (!s_avail) return false;
+  if (on == s_apOn) return true;
+  if (!on) {
+    s_apOn = false;
+    s_apSta = 0;
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    wev("wifi: signal network off");
+    return true;
+  }
+  if (!ssid || !pass || strlen(pass) < 8) return false;
+  if (!s_apNetif) s_apNetif = esp_netif_create_default_wifi_ap();
+  wifi_config_t c;
+  memset(&c, 0, sizeof(c));
+  snprintf((char *)c.ap.ssid, sizeof(c.ap.ssid), "%s", ssid);
+  c.ap.ssid_len = (uint8_t)strlen((char *)c.ap.ssid);
+  snprintf((char *)c.ap.password, sizeof(c.ap.password), "%s", pass);
+  c.ap.channel = 6;
+  c.ap.authmode = WIFI_AUTH_WPA2_PSK;
+  c.ap.max_connection = 2;
+  c.ap.beacon_interval = 100;
+  esp_err_t e = esp_wifi_set_mode(WIFI_MODE_APSTA);
+  if (e == ESP_OK) e = esp_wifi_set_config(WIFI_IF_AP, &c);
+  if (e != ESP_OK) {
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    wev("wifi: signal network not started (%s)", esp_err_to_name(e));
+    return false;
+  }
+  s_apSta = 0;
+  s_apOn = true;
+  wev("wifi: signal network on");
+  return true;
+}
+int bluetti_wifi_signal_stations(void) { return s_apOn ? (int)s_apSta : 0; }

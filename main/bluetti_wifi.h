@@ -49,6 +49,8 @@ void bluetti_wifi_look(int slot);          // is that saved network in range? (w
 int bluetti_wifi_look_result(void);        // -1 still looking, 0 no, 1 yes
 int bluetti_wifi_look_rssi(void);          // its signal, when it was there
 void bluetti_wifi_join(int slot);          // join it and keep trying (takes the hold)
+bool bluetti_wifi_signal(bool on, const char *ssid, const char *pass);  // the Tab5's own small network, as a signal to the iPhone
+int bluetti_wifi_signal_stations(void);    // phones on it now
 
 #ifdef __cplusplus
 }

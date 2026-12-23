@@ -7,6 +7,7 @@
 #include "bluetti_ble.h"
 #include "bluetti_wifi.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -25,7 +26,20 @@ static const char *T = "tether";
 #define NAME "Display Plus"
 
 static bool s_on = false;       // the switch (NVS)
-static bool s_started = false;  // services registered at this start
+static bool s_started = false;  // Bluetooth part registered at this start
+static bool s_task = false;
+static int s_method = 0;        // 0 Bluetooth, 1 Wi-Fi signal
+static int s_look = 0;          // Bluetooth: which kind of device
+static const struct { uint16_t code; const char *name; } LOOKS[] = {
+    {0x03C0, "input device"}, {0x0087, "tablet"}, {0x0080, "computer"}, {0x0040, "phone"},
+    {0x00C0, "watch"}, {0x0280, "media player"}, {0x0943, "headphones"}, {0x0841, "speaker"}};
+#define NLOOKS ((int)(sizeof(LOOKS) / sizeof(LOOKS[0])))
+// Wi-Fi signal: name and password made on this Tab5 (NVS), a phone has joined it once
+static char s_sigName[24] = "", s_sigPass[16] = "";
+static volatile bool s_sigKnown = false;
+static volatile int64_t s_sigAnswer = 0;  // when the phone last came to it (0 = not)
+static volatile bool s_sigFail = false;
+static volatile bool s_setupSeen = false;
 static volatile bool s_synced = false, s_pause = false;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_enc = false;
@@ -55,6 +69,36 @@ static void load() {
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   size_t n = sizeof(s_peer);
   s_havePeer = nvs_get_blob(h, "peer", s_peer, &n) == ESP_OK && n == sizeof(s_peer);
+  if (nvs_get_i32(h, "how", &v) == ESP_OK) s_method = v == 1 ? 1 : 0;
+  if (nvs_get_i32(h, "look", &v) == ESP_OK && v >= 0 && v < NLOOKS) s_look = v;
+  if (nvs_get_i32(h, "sigk", &v) == ESP_OK) s_sigKnown = v == 1;
+  n = sizeof(s_sigName);
+  if (nvs_get_str(h, "sign", s_sigName, &n) != ESP_OK) s_sigName[0] = 0;
+  n = sizeof(s_sigPass);
+  if (nvs_get_str(h, "sigp", s_sigPass, &n) != ESP_OK) s_sigPass[0] = 0;
+  nvs_close(h);
+}
+static void save_i(const char *k, int v) {
+  nvs_handle_t h;
+  if (nvs_open("tether", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, k, v);
+  nvs_commit(h);
+  nvs_close(h);
+}
+// The signal network's name and password: random, made once, kept on this Tab5.
+static void signal_make() {
+  if (s_sigName[0] && strlen(s_sigPass) >= 8) return;
+  static const char A[] = "abcdefghjkmnpqrstuvwxyz23456789";  // no look-alikes
+  uint8_t r[12];
+  esp_fill_random(r, sizeof(r));
+  snprintf(s_sigName, sizeof(s_sigName), "DisplayPlus-%02X%02X", r[10], r[11]);
+  for (int i = 0; i < 10; i++) s_sigPass[i] = A[r[i] % (sizeof(A) - 1)];
+  s_sigPass[10] = 0;
+  nvs_handle_t h;
+  if (nvs_open("tether", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_str(h, "sign", s_sigName);
+  nvs_set_str(h, "sigp", s_sigPass);
+  nvs_commit(h);
   nvs_close(h);
 }
 static void save_peer(bool have) {
@@ -229,7 +273,7 @@ static void adv(bool want, bool fast) {
   struct ble_hs_adv_fields f;
   memset(&f, 0, sizeof(f));
   f.flags = (fast ? BLE_HS_ADV_F_DISC_GEN : 0) | BLE_HS_ADV_F_BREDR_UNSUP;
-  f.appearance = 0x03C0;  // generic HID
+  f.appearance = LOOKS[s_look].code;
   f.appearance_is_present = 1;
   f.uuids16 = U;
   f.num_uuids16 = 1;
@@ -261,6 +305,7 @@ static void task(void *) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     const int64_t ms = now_ms();
     const bool pairing = ms < s_pairUntil;
+    const bool wifiWay = s_method == 1;
     uint16_t c = s_conn;
     // a link that does not get secured: a stranger, or keys that no longer match
     if (c != BLE_HS_CONN_HANDLE_NONE && !s_enc && ms - s_connAt > (pairing ? 60000 : 12000)) {
@@ -269,10 +314,30 @@ static void task(void *) {
     }
     const int hs = bluetti_wifi_hotspot_slot();
     const bool online = bluetti_wifi_state() == BW_CONNECTED;
-    const bool linked = c != BLE_HS_CONN_HANDLE_NONE && s_enc;
+    // Wi-Fi signal: a phone on our small network is the answer. It is remembered
+    // after the network is taken down again (the phone needs its Wi-Fi back to
+    // carry the hotspot).
+    if (wifiWay && bluetti_wifi_signal_stations() > 0) {
+      if (pairing) {
+        if (!s_setupSeen) {
+          s_setupSeen = true;
+          s_sigKnown = true;
+          save_i("sigk", 1);
+          s_pairUntil = ms + 8000;  // the QR stays a moment, then the network goes down again
+          evlog("tether: an iPhone joined the signal network (set up)");
+        }
+      } else if (!s_sigAnswer && !online) {
+        s_sigAnswer = ms;
+        s_calls = s_calls + 1;
+        evlog("tether: iPhone came to the signal network (%d)", (int)s_calls);
+      }
+    }
+    if (online || !wifiWay || pairing) s_sigAnswer = 0;
+    const bool linked = wifiWay ? (s_sigAnswer != 0 && !pairing) : (c != BLE_HS_CONN_HANDLE_NONE && s_enc);
+    const bool known = wifiWay ? (bool)s_sigKnown : (bool)s_havePeer;
     TetherIn in;
     in.ms = ms;
-    in.on = s_on && s_havePeer && hs >= 0 && !pairing;
+    in.on = s_on && known && hs >= 0 && !pairing && (wifiWay || s_started);
     in.paused = s_pause || bluetti_ble_is_quiet();
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0;
     in.online = online;
@@ -288,6 +353,7 @@ static void task(void *) {
       default: break;
     }
     if (o.drop && c != BLE_HS_CONN_HANDLE_NONE && !pairing) ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
+    if (o.drop) s_sigAnswer = 0;
     // On the hotspot with the home network saved: look for home once a minute
     // and go back when it is there with a good signal, or the Tab5 would stay
     // on the phone's data at home.
@@ -310,14 +376,27 @@ static void task(void *) {
         backLook = false;
       }
     }
-    bool want = pairing ? c == BLE_HS_CONN_HANDLE_NONE : o.adv;
-    const bool room = bluetti_ble_free_links() >= 1;
-    adv(want && room, pairing);
+    bool want = pairing ? (wifiWay || c == BLE_HS_CONN_HANDLE_NONE) : o.adv;
+    bool room = true;
+    if (wifiWay) {
+      // up while calling; 6 s after the phone came it goes down again
+      bool up = pairing ? true : (o.adv || (s_sigAnswer != 0 && ms - s_sigAnswer < 6000));
+      if (up) signal_make();
+      s_sigFail = up && !bluetti_wifi_signal(true, s_sigName, s_sigPass);
+      if (!up) bluetti_wifi_signal(false, nullptr, nullptr);
+      if (s_started) adv(false, false);
+    } else {
+      bluetti_wifi_signal(false, nullptr, nullptr);
+      room = bluetti_ble_free_links() >= 1;
+      if (s_started) adv(want && room, pairing);
+    }
 
     tether_state_t st;
     if (!s_on) st = TET_OFF;
+    else if (!wifiWay && !s_started) st = TET_RESTART;
+    else if (wifiWay && s_sigFail) st = TET_NO_SIGNAL;
     else if (pairing) st = TET_PAIRING;
-    else if (!s_havePeer) st = TET_UNPAIRED;
+    else if (!known) st = TET_UNPAIRED;
     else if (hs < 0) st = TET_NO_HS;
     else if (online) st = TET_ONLINE;
     else if (linked) st = TET_LINKED;
@@ -328,7 +407,7 @@ static void task(void *) {
     if (st != shown) {
       static const char *const N[] = {"off", "restart", "not paired", "pairing", "hotspot network not known yet", "online",
                                       "looking for the networks", "calling the iPhone", "no Bluetooth link free",
-                                      "iPhone answered - waiting for its hotspot"};
+                                      "iPhone answered - waiting for its hotspot", "signal network did not start"};
       if (st != TET_ONLINE || shown >= TET_LOOKING) evlog("tether: %s", N[st]);
       shown = st;
     }
@@ -336,13 +415,20 @@ static void task(void *) {
 }
 
 // ---------------- API ----------------
+static void start_task() {
+  if (s_task) return;
+  s_task = true;
+  xTaskCreate(task, "tether", 6144, nullptr, 1, nullptr);
+}
 void bluetti_tether_setup(void) {
   load();
   if (!s_on) return;
+  start_task();
+  if (s_method != 0) return;  // the Wi-Fi way needs nothing from Bluetooth
   ble_svc_gap_init();
   ble_svc_gatt_init();
   ble_svc_gap_device_name_set(NAME);
-  ble_svc_gap_device_appearance_set(0x03C0);
+  ble_svc_gap_device_appearance_set(LOOKS[s_look].code);
   if (!add_services()) return;
   // keys of the paired iPhone are kept (NVS), so it is recognised after a restart
   ble_store_config_init();
@@ -355,7 +441,6 @@ void bluetti_tether_setup(void) {
   ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
   s_started = true;
   s_state = s_havePeer ? TET_LOOKING : TET_UNPAIRED;
-  xTaskCreate(task, "tether", 6144, nullptr, 1, nullptr);
   ESP_LOGI(T, "hotspot helper on (%s)", s_havePeer ? "paired" : "not paired");
 }
 void bluetti_tether_synced(void) { s_synced = true; }
@@ -369,17 +454,69 @@ void bluetti_tether_set_enabled(bool on) {
     nvs_close(h);
   }
   if (!on) s_pairUntil = 0;
-  if (!s_started) s_state = on ? TET_RESTART : TET_OFF;
+  if (on) start_task();  // the Wi-Fi way works at once; Bluetooth after a restart
+  if (!s_task) s_state = TET_OFF;
 }
 void bluetti_tether_pair_start(void) {
-  if (s_started && s_on) s_pairUntil = now_ms() + 120000;
+  if (!s_on) return;
+  if (s_method == 1) {
+    s_sigAnswer = 0;
+    s_setupSeen = false;
+    s_pairUntil = now_ms() + 180000;
+  } else if (s_started) {
+    s_pairUntil = now_ms() + 120000;
+  }
 }
 int bluetti_tether_pair_left(void) {
   int64_t l = s_pairUntil - now_ms();
   return l > 0 ? (int)(l / 1000) + 1 : 0;
 }
-bool bluetti_tether_paired(void) { return s_havePeer; }
+bool bluetti_tether_paired(void) { return s_method == 1 ? (bool)s_sigKnown : (bool)s_havePeer; }
+int bluetti_tether_method(void) { return s_method; }
+void bluetti_tether_set_method(int m) {
+  m = m == 1 ? 1 : 0;
+  if (m == s_method) return;
+  s_pairUntil = 0;
+  s_sigAnswer = 0;
+  s_method = m;
+  save_i("how", m);
+  if (m == 1 && s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+}
+int bluetti_tether_look(void) { return s_look; }
+int bluetti_tether_look_count(void) { return NLOOKS; }
+const char *bluetti_tether_look_name(int i) { return (i >= 0 && i < NLOOKS) ? LOOKS[i].name : ""; }
+void bluetti_tether_set_look(int i) {
+  if (i < 0 || i >= NLOOKS || i == s_look) return;
+  s_look = i;
+  save_i("look", i);
+  bluetti_tether_forget();  // the iPhone remembers the old kind: pair again
+  if (s_started) {
+    ble_svc_gap_device_appearance_set(LOOKS[i].code);
+    if (ble_gap_adv_active()) ble_gap_adv_stop();
+  }
+  evlog("tether: shown as %s", LOOKS[i].name);
+}
+const char *bluetti_tether_signal_name(void) {
+  signal_make();
+  return s_sigName;
+}
+void bluetti_tether_signal_qr(char *out, int n) {
+  signal_make();
+  snprintf(out, n, "WIFI:T:WPA;S:%s;P:%s;;", s_sigName, s_sigPass);
+}
 void bluetti_tether_forget(void) {
+  if (s_method == 1) {
+    if (!s_sigKnown) return;
+    s_sigKnown = false;
+    save_i("sigk", 0);
+    // a new name and password: the old ones stop working
+    s_sigName[0] = 0;
+    s_sigPass[0] = 0;
+    bluetti_wifi_signal(false, nullptr, nullptr);
+    signal_make();
+    evlog("tether: signal network renewed");
+    return;
+  }
   if (!s_havePeer) return;
   s_havePeer = false;
   save_peer(false);

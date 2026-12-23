@@ -4773,12 +4773,12 @@ static void showSettings() {
            showWifi();
          });
   {
-    static const char *const MODES[4] = {"home only", "phone only", "home first", "phone first"};
+    static const char *const MODES[5] = {"home only", "phone only", "home first", "phone first", "hotspot mode"};
     char wm[96];
     const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
-    snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() & 3], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
+    snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() % 5], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
     setRow(list, y, "WI-FI CHOICE", wm, C_LIGHT, false, [](lv_event_t *) {
-      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 4);  // home only -> phone only -> home first -> phone first
+      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 5);  // home only -> phone only -> home first -> phone first -> hotspot mode
       showSettings();
     });
   }
@@ -6384,7 +6384,7 @@ static void onCsCopyWifi(lv_event_t *) {
   urlEnc(bluetti_wifi_saved(1), s2, sizeof(s2));
   urlEnc(bluetti_wifi_saved_pass(1), p2, sizeof(p2));
   static char path[320];
-  int n = snprintf(path, sizeof(path), "/api/setwifi?s1=%s&p1=%s&s2=%s&p2=%s&pref=%d", s1, p1, s2, p2, bluetti_wifi_mode());
+  int n = snprintf(path, sizeof(path), "/api/setwifi?s1=%s&p1=%s&s2=%s&p2=%s&pref=%d", s1, p1, s2, p2, bluetti_wifi_mode_child());
   if (n >= (int)sizeof(path) || (!s1[0] && !s2[0])) { bluetti_sound_error(); return; }
   csSend(path);
 }

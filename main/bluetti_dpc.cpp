@@ -463,7 +463,7 @@ bool bluetti_dpc_pair(int i) {
     if (*q == '\n' || *q == '\r') *q = ' ';
   snprintf(s_payload, sizeof(s_payload), "DP2\nTab5\n%d\n%s\n%s\n%s\n%s\n%s\n%d\n%s\n%d\n", s_pnum, s_pkey,
            bluetti_wifi_saved(0), bluetti_wifi_saved_pass(0), bluetti_wifi_saved(1), bluetti_wifi_saved_pass(1),
-           bluetti_wifi_mode(), nick, bluetti_logsend_auto() ? 1 : 0);
+           bluetti_wifi_mode_child(), nick, bluetti_logsend_auto() ? 1 : 0);
   memcpy(s_pmac, s_near[i].mac, 6);
   s_pair = DPC_PAIR_CONNECTING;
   s_pwantAt = esp_timer_get_time();

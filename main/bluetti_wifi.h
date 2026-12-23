@@ -38,7 +38,11 @@ void bluetti_wifi_forget_slot(int slot);
 const char *bluetti_wifi_saved(int slot);  // saved SSID ("" if none)
 const char *bluetti_wifi_saved_pass(int slot);  // its password (only for handing to a paired CoreS3)
 int bluetti_wifi_slot(void);               // slot in use / being tried
-int bluetti_wifi_mode(void);               // 0 master only, 1 slave only, 2 master first, 3 slave first
+// 0 home only, 1 phone only, 2 home first, 3 phone first, 4 hotspot mode: home
+// whenever it is in range, else the phone's hotspot, looked for all the time
+// (bluetti_tether.cpp moves between the two)
+int bluetti_wifi_mode(void);
+int bluetti_wifi_mode_child(void);         // the same for a CoreS3
 void bluetti_wifi_set_mode(int m);
 void bluetti_wifi_tick(void);              // call about once a second (UI loop)
 

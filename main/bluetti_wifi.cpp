@@ -251,7 +251,7 @@ static void load_all(void) {
     if (nvs_get_str(h, KP[k], s_cp[k], &b) != ESP_OK) s_cp[k][0] = 0;
   }
   int32_t m = 0;
-  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 3) s_mode = m;
+  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 4) s_mode = m;
   if (nvs_get_i32(h, "hs", &m) == ESP_OK && (m == 0 || m == 1) && s_cs[m][0]) s_hs = m;
   nvs_close(h);
 }
@@ -373,8 +373,9 @@ void bluetti_wifi_tick(void) {
 }
 
 int bluetti_wifi_mode(void) { return s_mode; }
+int bluetti_wifi_mode_child(void) { return s_mode == 4 ? 2 : s_mode; }  // a CoreS3 knows 0 to 3 only
 void bluetti_wifi_set_mode(int m) {
-  if (m < 0 || m > 3) return;
+  if (m < 0 || m > 4) return;
   s_mode = m;
   nvs_handle_t h;
   if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {

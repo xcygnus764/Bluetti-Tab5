@@ -651,7 +651,7 @@ static esp_err_t h_child(httpd_req_t *req) {
     } else if (act == "wifi") {
       std::string p = "/api/setwifi?s1=" + encUrl(bluetti_wifi_saved(0)) + "&p1=" + encUrl(bluetti_wifi_saved_pass(0)) +
                       "&s2=" + encUrl(bluetti_wifi_saved(1)) + "&p2=" + encUrl(bluetti_wifi_saved_pass(1)) +
-                      "&pref=" + std::to_string(bluetti_wifi_mode());
+                      "&pref=" + std::to_string(bluetti_wifi_mode_child());
       if (p.size() < sizeof path) snprintf(path, sizeof path, "%s", p.c_str());
       else msg = "Wi-Fi の名前かパスワードが長すぎます";
     } else if (act == "log") {

@@ -671,3 +671,4 @@ JA.update({
 })
 
 JA.update({"%s  -  home: %s  phone: %s": "%s  -  自宅: %s  スマホ: %s"})
+JA.update({"hotspot mode": "テザリング専用"})

@@ -350,7 +350,10 @@ static void task(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     const int64_t ms = now_ms();
-    if (s_on) keep_alive(ms);
+    // WI-FI CHOICE "hotspot mode": the same moving between home and hotspot, with
+    // or without calling the iPhone. The phone network is the hotspot by definition.
+    const bool mode4 = bluetti_wifi_mode() == 4;
+    if (s_on || mode4) keep_alive(ms);
     const bool pairing = ms < s_pairUntil;
     const bool wifiWay = s_method == 1;
     uint16_t c = s_conn;
@@ -359,7 +362,7 @@ static void task(void *) {
       ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
       continue;
     }
-    const int hs = bluetti_wifi_hotspot_slot();
+    const int hs = mode4 ? (bluetti_wifi_saved(1)[0] ? 1 : -1) : bluetti_wifi_hotspot_slot();
     const bool online = bluetti_wifi_state() == BW_CONNECTED;
     // Wi-Fi signal: a phone on our small network is the answer. It is remembered
     // after the network is taken down again (the phone needs its Wi-Fi back to
@@ -384,7 +387,9 @@ static void task(void *) {
     const bool known = wifiWay ? (bool)s_sigKnown : (bool)s_havePeer;
     TetherIn in;
     in.ms = ms;
-    in.on = s_on && known && hs >= 0 && !pairing && (wifiWay || s_started);
+    const bool calls = s_on && known && (wifiWay || s_started);  // may call the iPhone
+    in.on = (calls || mode4) && hs >= 0 && !pairing;
+    in.quick = mode4;
     in.paused = s_pause || bluetti_ble_is_quiet();
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0;
     in.online = online;
@@ -392,6 +397,7 @@ static void task(void *) {
     in.linked = linked;
     in.scan = bluetti_wifi_look_result();
     TetherOut o = s_logic.step(in);
+    if (!calls) o.adv = false;
     switch (o.act) {
       case TA_LOOK_HOME: bluetti_wifi_hold(true); bluetti_wifi_look(1 - hs); break;
       case TA_LOOK_HS: bluetti_wifi_hold(true); bluetti_wifi_look(hs); break;
@@ -597,7 +603,10 @@ void bluetti_tether_forget(void) {
   }
   evlog("tether: iPhone forgotten");
 }
-void bluetti_tether_pause(bool on) { s_pause = on; }
+void bluetti_tether_pause(bool on) {  // called about once a second
+  s_pause = on;
+  if (bluetti_wifi_mode() == 4) start_task();
+}
 bool bluetti_tether_on_hotspot(void) { return s_onHs; }
 void bluetti_tether_go_home(void) { s_goHome = true; }
 tether_state_t bluetti_tether_state(void) { return s_state; }

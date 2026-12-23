@@ -433,6 +433,11 @@ bool bluetti_dpc_pair(int i) {
     bump();
     return false;
   }
+  if (bluetti_ble_free_links() < 1 && !(k >= 0 && s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE)) {
+    s_pair = DPC_PAIR_NOROOM;  // it would only time out
+    bump();
+    return false;
+  }
   // child number: the one it had, else the lowest free one
   s_pnum = k >= 0 ? s_reg[k].num : 0;
   for (int n = 1; s_pnum == 0 && n <= 9; n++) {

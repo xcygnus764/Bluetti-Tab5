@@ -34,6 +34,7 @@ typedef enum {
   DPC_PAIR_DONE,
   DPC_PAIR_REFUSED,
   DPC_PAIR_FAILED,      // no Bluetooth link, or no answer
+  DPC_PAIR_NOROOM,      // every Bluetooth link of the Tab5 is taken by units
   DPC_PAIR_FULL,        // DPC_MAX CoreS3s registered already
 } dpc_pair_t;
 bool bluetti_dpc_pair(int nearIdx);

@@ -641,6 +641,13 @@ static bool route_room(int i, bool relay) {
   if (!relay) used += bluetti_dpc_links();  // and each linked standalone CoreS3
   return used < cap;
 }
+// Links still free on the Tab5's own radio (units, OBD adapter and CoreS3s share them).
+int bluetti_ble_free_links(void) {
+  int used = bluetti_obd_links() + bluetti_dpc_links();
+  for (int k = 0; k < BLUETTI_MAX_UNITS; k++)
+    if (L[k].in_use && !L[k].relay) used++;
+  return used < DIRECT_MAX ? DIRECT_MAX - used : 0;
+}
 static bool route_allows(int i, bool relay, int64_t now) {
   if (relay && !bluetti_relay_up()) return false;
   if (s_route[i] == BT_ROUTE_TAB5) return !relay && route_room(i, false);

@@ -586,3 +586,4 @@ JA.update({"DOWNLOAD %d%%": "ダウンロード %d%%", "WRITE %d%%": "書き込�
 
 JA.update({"WIDE": "大きい", "Write the standalone program? Its settings on the CoreS3 stay.": "単体版を書き込みますか？ CoreS3 の設定（号機・Wi-Fi・登録）は残ります。"})
 JA.update({"SCREEN BRIGHTNESS IN A BRIGHT PLACE": "明るい場所での画面の明るさ"})
+JA.update({"No free Bluetooth link: units take them all. The CoreS3 needs one. Forget a unit in DEVICE (or switch one off), then try again.": "Tab5 の接続の枠がいっぱいです。CoreS3 用に1つ空けてください。「機器」で号機を1台削除してから、もう一度お試しください。"})

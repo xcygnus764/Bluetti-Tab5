@@ -6079,13 +6079,16 @@ static void showDpcPair() {
       break;
     case DPC_PAIR_REFUSED: msg = "Refused on the CoreS3."; col = C_AMBER; break;
     case DPC_PAIR_FAILED: msg = "Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again."; col = C_AMBER; break;
+    case DPC_PAIR_NOROOM: msg = "No free Bluetooth link: units take them all. The CoreS3 needs one. Forget a unit in DEVICE (or switch one off), then try again."; col = C_AMBER; break;
     case DPC_PAIR_FULL: msg = "4 CoreS3s are registered. Forget one first (CORES3 >)."; col = C_AMBER; break;
     default: msg = ""; break;
   }
-  lbl(scr, msg, col, &lv_font_montserrat_28, 250, 200);
+  lv_obj_t *ml = lbl(scr, msg, col, &lv_font_montserrat_28, 250, 190);
+  lv_obj_set_width(ml, 1000);
+  lv_label_set_long_mode(ml, LV_LABEL_LONG_WRAP);
   (void)t;
   lbl(scr, "The Tab5 links to it over Bluetooth and copies its Wi-Fi to it once. The CoreS3 works on its own too.", C_DIM,
-      &lv_font_montserrat_20, 250, 270);
+      &lv_font_montserrat_20, 250, 330);
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, onDpcPairBack, nullptr);

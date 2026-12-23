@@ -244,6 +244,7 @@ bool bluetti_ble_is_quiet(void);
 // lightly (30 ms in 1.28 s) and the radio sleeps far more.
 void bluetti_ble_scan_full(bool on);
 bool bluetti_ble_scan_light(void);  // the light scan is on now  // a firmware download has the radio  // firmware download: no scan, keepalives only
+int bluetti_ble_free_links(void);    // links still free on the Tab5's own radio
 
 // other brands heard (EcoFlow), for NEARBY.TXT only
 int bluetti_ble_other_count(void);

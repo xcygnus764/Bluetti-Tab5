@@ -36,6 +36,8 @@ typedef struct {
   bool on;                // links by itself (kept over a restart)
   bool paired, pairing, ask, keyLost;
   uint32_t number;        // to compare, while ask
+  int nph;                // phones heard while pairing
+  char ph[4][32];         // their names ("" = not known yet)
   int pan;                // PanSt: 0 not linked, 1 calling, 2 securing, 3 opening, 4 up
   int panErr;             // why not (0 = nothing wrong yet)
   bool home;              // resting: the Tab5 is on another Wi-Fi than the hotspot
@@ -47,7 +49,8 @@ typedef struct {
 void bluetti_dongle_start(void);   // once; later calls do nothing
 void bluetti_dongle_boot(void);    // at start-up: starts it if it is switched on
 void bluetti_dongle_set_on(bool on);
-void bluetti_dongle_pair(void);    // show up on the iPhone for 2 min
+void bluetti_dongle_pair(void);    // listen for phones for 2 min
+void bluetti_dongle_pick(int k);   // pair with that one
 void bluetti_dongle_answer(bool yes);
 void bluetti_dongle_forget(void);
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)

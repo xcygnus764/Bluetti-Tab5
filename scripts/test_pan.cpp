@@ -13,7 +13,7 @@ static int saved = 0, bad = 0;
 static int64_t T = 0;
 #define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
 static bool known = true, near_ = true, refusePan = false, pendFirst = true; static bool linked = false;
-static uint16_t panCid = 0; static int arps = 0; static bool scanned = false; static V sdpAns; static int sent = 0;
+static uint16_t panCid = 0; static int arps = 0; static bool scanned = false; static V sdpAns; static int sent = 0, inqs = 0;
 static void ev(uint8_t code, V p) { V e = {code, (uint8_t)p.size()}; e.insert(e.end(), p.begin(), p.end()); c.onEvent(e.data()); }
 static V mac(V tail = {}) { V v(PH, PH + 6); v.insert(v.end(), tail.begin(), tail.end()); return v; }
 static void l2(uint16_t cid, V d, int split = 0) {
@@ -26,16 +26,20 @@ static void complete(uint8_t st) { V p = {st, 0x0B, 0}; V m = mac({1, 0}); p.ins
 static void world() {
   for (int k = 0; k < 400 && (!cmds.empty() || !acls.empty()); k++) {
     if (!cmds.empty()) { auto [op, p] = cmds.front(); cmds.pop_front();
-      bool status = op == 0x0405 || op == 0x0409 || op == 0x040A || op == 0x0411 || op == 0x0413 || op == 0x0406;
+      bool status = op == 0x0405 || op == 0x0401 || op == 0x0419 || op == 0x0409 || op == 0x040A || op == 0x0411 || op == 0x0413 || op == 0x0406;
       if (status) ev(0x0F, {0, 1, (uint8_t)op, (uint8_t)(op >> 8)}); else ev(0x0E, {1, (uint8_t)op, (uint8_t)(op >> 8), 0});
       if (op == 0x0C1A) scanned = p[0] & 1;
       if (op == 0x0405) complete(near_ ? 0 : 4);
-      if (op == 0x0409) { complete(0); ev(0x31, mac()); ev(0x32, mac({1, 0, 5})); }
+      if (op == 0x0409) { complete(0); }
+      if (op == 0x0401) { inqs++; V x(255, 0); V h = {1}; V m = mac({1, 0, 0x04, 0x01, 0x1C, 0x34, 0x12, 0xC0}); h.insert(h.end(), m.begin(), m.end()); std::copy(h.begin(), h.end(), x.begin()); x[4] = 99; ev(0x2F, x);  // a computer: not listed
+        ev(0x22, [] { V v = {1}; V m = mac({1, 0, 0x0C, 0x02, 0x7A, 0x34, 0x12, 0xC0}); v.insert(v.end(), m.begin(), m.end()); return v; }()); ev(1, {0}); }
+      if (op == 0x0419) { CK(p[8] == 0x34 && p[9] == 0x92); V v = {0}; V m = mac({'M', 'y', 0xE3, 0x81, 0x82}); v.insert(v.end(), m.begin(), m.end()); v.resize(255); ev(7, v); }
       if (op == 0x042B) { CK(p[6] == 1 && p[8] == 5); ev(0x33, mac({0x40, 0xE2, 0x01, 0})); }
-      if (op == 0x042C) { ev(0x36, {0, 1, 2, 3, 4, 5, 6}); V m = mac(); m.insert(m.end(), KEY, KEY + 16); m.push_back(5); ev(0x18, m); ev(8, {0, 0x0B, 0, 1}); known = true;
+      if (op == 0x042C) { ev(0x36, {0, 1, 2, 3, 4, 5, 6}); V m = mac(); m.insert(m.end(), KEY, KEY + 16); m.push_back(5); ev(0x18, m); known = true; ev(6, {0, 0x0B, 0});
         sig(0x0A, 1, {2, 0}); sig(0x0A, 2, {3, 0}); sig(2, 3, {1, 0, 0x70, 0}); }
       if (op == 0x042D) ev(0x36, {5, 1, 2, 3, 4, 5, 6});
       if (op == 0x0411) { ev(0x17, mac()); }
+      if (op == 0x040C) { ev(0x31, mac()); ev(0x32, mac({1, 0, 5})); }
       if (op == 0x040B) { CK(!memcmp(p.data() + 6, KEY, 16)); if (known) ev(6, {0, 0x0B, 0}); else ev(6, {6, 0x0B, 0}); }
       if (op == 0x0413) ev(8, {0, 0x0B, 0, 1});
       if (op == 0x0406 && linked) { linked = false; ev(5, {0, 0x0B, 0, 0x16}); }
@@ -59,9 +63,10 @@ int main() {
   c.saveKey = [](const uint8_t *, const uint8_t *k) { saved++; CK(!memcmp(k, KEY, 16)); };
   c.reset(); run(5);
   ev(4, mac({0x0C, 2, 0x7A, 1})); world(); CK(!linked);                                    // a stranger while closed
-  c.setPairing(true); world(); CK(scanned);
-  ev(4, mac({0x0C, 2, 0x7A, 1})); world(); CK(linked && c.ask && c.number == 123456 && !c.have);
-  c.answer(true); world(); CK(saved == 1 && c.have && !c.pairing && !scanned);
+  c.setPairing(true); run(3); CK(inqs >= 1 && c.nph == 1 && !strcmp(c.ph[0].name, "My\xE3\x81\x82"));
+  ev(4, mac({0x0C, 2, 0x7A, 1})); world(); CK(!linked);                                    // not from its side
+  c.pick(0); world(); CK(linked && c.ask && c.number == 123456 && !c.have); run(30); CK(c.ask && linked);
+  c.answer(true); world(); CK(saved == 1 && c.have && !c.pairing && c.st == PAN_UP);
   CK(sdpAns.size() > 60 && sdpAns[0] == 7 && sdpAns[4] == sdpAns.size() - 5 && sdpAns[6] == sdpAns.size() - 8 && sdpAns[8] == sdpAns.size() - 10);
   run(6); CK(c.st == PAN_UP);                                                               // goes on to the network link
   run(100); CK(c.st == PAN_UP && arps >= 5 && (int)c.arpAnswers == arps);
@@ -71,7 +76,7 @@ int main() {
   c.setWant(true); refusePan = true; run(30); CK(c.lastErr == 0x1002 && c.st != PAN_UP); refusePan = false; run(40); CK(c.st == PAN_UP);
   c.setWant(false); world(); c.setWant(true); T += 60000; c.tick(T); c.setWant(false); world(); CK(!linked && c.st == PAN_IDLE); c.setWant(true); run(40); CK(c.st == PAN_UP);
   linked = false; ev(5, {0, 0x0B, 0, 8}); known = false; run(30); CK(c.keyLost && c.st != PAN_UP);
-  c.setPairing(true); world(); if (!linked) { ev(4, mac({0x0C, 2, 0x7A, 1})); world(); } CK(c.ask); c.answer(false); world(); CK(saved == 1);
+  c.setWant(false); c.setPairing(true); run(3); c.pick(0); world(); CK(c.ask); c.answer(false); world(); CK(saved == 1);
   srand(1); for (int k = 0; k < 300000; k++) { V a(rand() % 60 + 1); for (auto &b : a) b = rand(); if (a.size() > 8 && k % 2) { a[0] = 0x0B; a[1] = 0x20; a[2] = a.size() - 4; a[3] = 0; a[4] = a.size() - 8; a[5] = 0; a[6] = k % 4 ? 1 : 0x40 + k % 3; a[7] = 0; } c.onAcl(a.data(), a.size()); acls.clear(); cmds.clear(); c.credits = 4; } c.credits = 0; c.reset(); complete(0); CK(c.credits == c.aclNum);
   printf(bad ? "%d NG\n" : "all OK\n", bad); return bad;
 }

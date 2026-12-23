@@ -650,7 +650,6 @@ JA.update({
 
 JA.update({
  "Does the iPhone show the same number?": "iPhone にも同じ数字が出ていますか？",
- "On the iPhone: Settings > Bluetooth > Display Plus": "iPhone の 設定 > Bluetooth で Display Plus をタップ",
  "The iPhone has forgotten Display Plus: pair again": "iPhone 側の登録が消えています。ペアリングし直してください",
  "The dongle works - pair the iPhone": "ドングルは動いています - iPhone をペアリングしてください",
  "Linked to the iPhone's hotspot for %d s": "iPhone のテザリングに Bluetooth で接続中（%d 秒）",
@@ -664,7 +663,6 @@ JA.update({
  "The iPhone refused the hotspot link (%X). Is Allow Others to Join on?": "iPhone がテザリングを断りました（%X）。「ほかの人の接続を許可」はオンですか？",
  "Last time it ended with code %d": "前回は番号 %d で終わりました",
  "Signs of life answered by the iPhone: %d": "iPhone からの返事：%d 回",
- "1. PAIR IPHONE, then on the iPhone: Settings > Bluetooth > Display Plus. Compare the number and press YES here.": "1. 「ペアリング」を押し、iPhone の 設定 > Bluetooth で Display Plus をタップ。数字を見比べて、ここで「はい」。",
  "2. On the iPhone leave Personal Hotspot > Allow Others to Join on.": "2. iPhone の インターネット共有 >「ほかの人の接続を許可」はオンのままにする。",
  "3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.": "3. 「今つなぐ」は家でも15分間つなぎます（試験用）。「自動でつなぐ」は、家の Wi-Fi がないときにいつもつなぎます。",
  "Trial: the link is only there to wake the hotspot. The Tab5 itself still uses Wi-Fi.": "試験：この接続はテザリングを起こすためだけのもので、Tab5 の通信は今までどおり Wi-Fi です。",
@@ -672,3 +670,9 @@ JA.update({
 
 JA.update({"%s  -  home: %s  phone: %s": "%s  -  自宅: %s  スマホ: %s"})
 JA.update({"hotspot mode": "テザリング専用"})
+JA.update({
+ "Tap your iPhone": "自分の iPhone をタップしてください",
+ "Open Settings > Bluetooth on the iPhone. Listening...": "iPhone の 設定 > Bluetooth を開いてください。さがしています…",
+ "(asking for its name)": "（名前を確認中）",
+ "1. PAIR IPHONE, open Settings > Bluetooth on the iPhone, then tap the iPhone in the list here (not Display Plus on the iPhone). Compare the number and press YES on both.": "1. 「ペアリング」を押し、iPhone の 設定 > Bluetooth を開く。この画面に出た iPhone をタップ（iPhone 側の Display Plus は押さない）。数字を見比べて、両方で「はい」。",
+})

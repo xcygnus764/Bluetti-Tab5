@@ -30,19 +30,37 @@ class PanCore {
   int lastErr = 0;            // HCI status, or 0x1000 + L2CAP result, 0x2000 + BNEP result, 0x3000 = no answer in time
   bool keyLost = false;       // the iPhone does not know us any more: pair again
   uint32_t rxFrames = 0, arpAnswers = 0;
+  // phones heard while the pairing window is open (their Bluetooth page is open)
+  struct Phone { uint8_t mac[6], psrm, asked; uint16_t clk; char name[32]; } ph[4];
+  int nph = 0;
+  unsigned phSig = 0;
   int64_t upSince = 0;
 
   void reset() {
     st = PAN_IDLE; pairing = ask = keyLost = want = false;
     handle = 0xFFFF; enc = false; qh = qt = 0; waitOp = 0; ah = at = 0; asmN = 0;
     lastErr = 0; now = t0 = nextTry = 0; tries = 0;
+    inq = picked = false; naming = -1; nph = 0; nextInq = 0;
     memset(ch, 0, sizeof(ch));
   }
   void setPairing(bool on) {
+    // The Tab5 starts the pairing, as a computer does. Started from the iPhone's
+    // own list it is refused ("not supported"): the iPhone then insists on a
+    // headset, a keyboard or the like.
+    if (pairing && !on) {
+      if (ask) answer(false);
+      if (inq) cmd(0x0402, nullptr, 0);
+      inq = false;
+    }
     pairing = on;
-    if (!on && ask) answer(false);
-    uint8_t v = on ? 3 : 2;
-    cmd(0x0C1A, &v, 1);  // 3 = shown in lists and connectable, 2 = connectable
+    if (on) { nph = 0; phSig++; nextInq = now; naming = -1; }
+  }
+  void pick(int k) {  // pair with that one
+    if (!pairing || k < 0 || k >= nph || st != PAN_IDLE || handle != 0xFFFF) return;
+    if (inq) { cmd(0x0402, nullptr, 0); inq = false; }
+    picked = true;
+    lastErr = 0;
+    call(ph[k].mac, ph[k].psrm, ph[k].clk);
   }
   void setWant(bool on) {
     if (want == on) return;
@@ -66,17 +84,36 @@ class PanCore {
     pumpCmd();
     pumpAcl();
     if (handle == 0xFFFF && st == PAN_IDLE && want && have && !keyLost && !pairing && now >= nextTry) {
-      go(PAN_CALLING);
-      uint8_t p[13];
-      memcpy(p, peer, 6);
-      p[6] = 0x18; p[7] = 0xCC; p[8] = 1; p[9] = 0; p[10] = p[11] = 0; p[12] = 1;
-      cmd(0x0405, p, 13);
+      call(peer, 1, 0);
     }
+    if (pairing && st == PAN_IDLE && handle == 0xFFFF && !inq && now >= nextInq) {
+      // first the names that did not come with the answer, then listen again
+      if (naming >= 0 && now - nameAt > 8000) naming = -1;
+      if (naming < 0) {
+        for (int k = 0; k < nph && naming < 0; k++)
+          if (!ph[k].name[0] && ph[k].asked < 2) {
+            ph[k].asked++;
+            naming = k;
+            nameAt = now;
+            uint8_t p[10];
+            memcpy(p, ph[k].mac, 6);
+            p[6] = ph[k].psrm; p[7] = 0; p[8] = (uint8_t)ph[k].clk; p[9] = (uint8_t)(ph[k].clk >> 8 | 0x80);
+            cmd(0x0419, p, 10);
+          }
+        if (naming < 0) {
+          static const uint8_t P[5] = {0x33, 0x8B, 0x9E, 4, 0};  // everybody, 5 s
+          inq = true;
+          inqAt = now;
+          cmd(0x0401, P, 5);
+        }
+      }
+    }
+    if (inq && now - inqAt > 9000) inq = false;
     if (openAt && now >= openAt) {
       openAt = 0;
-      if (handle != 0xFFFF && (want || justPaired) && st != PAN_UP) secureOrOpen();
+      if (handle != 0xFFFF && want && st == PAN_IDLE) secureOrOpen();
     }
-    if (st != PAN_IDLE && st != PAN_UP && now - t0 > 20000) fail(0x3000);
+    if (st != PAN_IDLE && st != PAN_UP && now - t0 > (picked && st == PAN_SECURING ? 60000 : 20000)) fail(0x3000);  // comparing numbers takes a while
     if (st == PAN_UP && now - arpAt > 20000) {  // a sign of life: the iPhone drops a silent guest
       arpAt = now;
       arp();
@@ -93,7 +130,9 @@ class PanCore {
         if (len >= 4) {
           const uint16_t op = le16(p + 2);
           cmdDone(op);
-          if (p[0] && op == 0x0405) { st = PAN_IDLE; later(p[0]); }
+          if (p[0] && op == 0x0405) { st = PAN_IDLE; picked = false; later(p[0]); }
+          if (p[0] && op == 0x0401) { inq = false; nextInq = now + 2000; }
+          if (p[0] && op == 0x0419) naming = -1;
         }
         break;
       case 0x13:  // packets sent on
@@ -101,25 +140,43 @@ class PanCore {
           for (int k = 0; k < p[0]; k++) credits += le16(p + 1 + k * 4 + 2);
         pumpAcl();
         break;
+      case 0x01: inq = false; nextInq = now + 300; break;  // listened
+      case 0x02:
+        if (len >= 1 && len >= 1 + p[0] * 14)
+          for (int k = 0, c = p[0]; k < c; k++) heard(p + 1 + k * 6, p[1 + c * 6 + k], p + 1 + c * 9 + k * 3, le16(p + 1 + c * 12 + k * 2), nullptr, 0);
+        break;
+      case 0x22:
+        if (len >= 1 && len >= 1 + p[0] * 14)
+          for (int k = 0, c = p[0]; k < c; k++) heard(p + 1 + k * 6, p[1 + c * 6 + k], p + 1 + c * 8 + k * 3, le16(p + 1 + c * 11 + k * 2), nullptr, 0);
+        break;
+      case 0x2F:
+        if (len >= 15) heard(p + 1, p[7], p + 9, le16(p + 12), p + 15, len - 15);
+        break;
+      case 0x07:  // a name
+        naming = -1;
+        if (len >= 8 && !p[0])
+          for (int k = 0; k < nph; k++)
+            if (!memcmp(ph[k].mac, p + 1, 6)) setName(k, p + 7, len - 7);
+        break;
       case 0x04:  // somebody calls
         if (len >= 10) {
           uint8_t q[7];
           memcpy(q, p, 6);
-          const bool ok = p[9] == 1 && handle == 0xFFFF && (pairing || (have && !memcmp(p, peer, 6)));
+          const bool ok = p[9] == 1 && handle == 0xFFFF && st == PAN_IDLE && !pairing && have && !memcmp(p, peer, 6);
           q[6] = ok ? 1 : 0x0F;
           cmd(ok ? 0x0409 : 0x040A, q, 7);
         }
         break;
       case 0x03:  // connected
         if (len < 11) break;
-        if (p[0]) { if (st == PAN_CALLING) { st = PAN_IDLE; later(p[0]); } break; }
+        if (p[0]) { if (st == PAN_CALLING) { st = PAN_IDLE; picked = false; later(p[0]); } break; }
         if (p[9] != 1) break;
         handle = le16(p + 1) & 0x0FFF;
         memcpy(mac, p + 3, 6);
         enc = justPaired = false;
         credits = aclNum;  // one link only: all buffers are free again
         note("link", 0);
-        if (st == PAN_CALLING && !want) { st = PAN_IDLE; hangup(); }  // no longer wanted
+        if (st == PAN_CALLING && !want && !picked) { st = PAN_IDLE; hangup(); }  // no longer wanted
         else if (st == PAN_CALLING) secureOrOpen();
         else if (want && have && !memcmp(mac, peer, 6)) openAt = now + 2500;
         break;
@@ -129,7 +186,7 @@ class PanCore {
       case 0x17: {  // link key wanted
         uint8_t q[22];
         memcpy(q, p, 6);
-        if (have && !keyLost && !memcmp(p, peer, 6)) { memcpy(q + 6, key, 16); cmd(0x040B, q, 22); }
+        if (have && !keyLost && !picked && !memcmp(p, peer, 6)) { memcpy(q + 6, key, 16); cmd(0x040B, q, 22); }
         else cmd(0x040C, q, 6);
         break;
       }
@@ -158,7 +215,7 @@ class PanCore {
           have = true;
           keyLost = false;
           if (saveKey) saveKey(peer, key);
-          if (pairing) { setPairing(false); justPaired = true; openAt = now + 4000; }  // first let the iPhone look at us
+          if (pairing) setPairing(false);  // the link goes on by itself: authenticated, encrypted, opened
           note("paired", p[22]);
         }
         break;
@@ -204,6 +261,9 @@ class PanCore {
   uint16_t handle = 0xFFFF;
   uint8_t mac[6], askMac[6];
   int64_t now = 0, t0 = 0, nextTry = 0, cmdAt = 0, openAt = 0, arpAt = 0;
+  bool inq = false, picked = false;
+  int naming = -1;
+  int64_t nextInq = 0, inqAt = 0, nameAt = 0;
   int tries = 0;
   struct Cmd { uint16_t op; uint8_t n, p[24]; } q[12];
   int qh = 0, qt = 0;
@@ -218,6 +278,40 @@ class PanCore {
   static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
   void note(const char *w, int v) { if (log) log(w, v); }
   void go(PanSt s) { st = s; t0 = now; }
+  void call(const uint8_t *m, uint8_t psrm, uint16_t clk) {
+    go(PAN_CALLING);
+    uint8_t p[13];
+    memcpy(p, m, 6);
+    memcpy(calling, m, 6);
+    p[6] = 0x18; p[7] = 0xCC; p[8] = psrm; p[9] = 0;
+    p[10] = (uint8_t)clk; p[11] = clk ? (uint8_t)(clk >> 8 | 0x80) : 0;
+    p[12] = 1;
+    cmd(0x0405, p, 13);
+  }
+  uint8_t calling[6] = {0};
+  void setName(int k, const uint8_t *d, int n) {
+    int i = 0;
+    while (i < n && i < 31 && d[i]) { ph[k].name[i] = (char)d[i]; i++; }
+    while (i > 0 && i == 31 && (ph[k].name[i - 1] & 0x80)) i--;  // no half character at the end
+    ph[k].name[i] = 0;
+    phSig++;
+  }
+  void heard(const uint8_t *m, uint8_t psrm, const uint8_t *cod, uint16_t clk, const uint8_t *x, int xn) {
+    if (!pairing || (cod[1] & 0x1F) != 2) return;  // phones only
+    int k = 0;
+    while (k < nph && memcmp(ph[k].mac, m, 6)) k++;
+    if (k == nph) {
+      if (nph >= 4) return;
+      memset(&ph[k], 0, sizeof(Phone));
+      memcpy(ph[k].mac, m, 6);
+      nph++;
+      phSig++;
+    }
+    ph[k].psrm = psrm;
+    ph[k].clk = clk & 0x7FFF;
+    for (int o = 0; !ph[k].name[0] && o + 1 < xn && x[o]; o += 1 + x[o])
+      if ((x[o + 1] == 8 || x[o + 1] == 9) && o + 1 + x[o] <= xn) setName(k, x + o + 2, x[o] - 1);
+  }
   void cmd(uint16_t op, const uint8_t *p, int n) {
     if ((qt + 1) % 12 == qh) return;
     q[qt].op = op; q[qt].n = (uint8_t)n; memcpy(q[qt].p, p, n);
@@ -254,8 +348,9 @@ class PanCore {
     note("no link", err);
     lastErr = err;
     if (handle != 0xFFFF) hangup();
-    if (st == PAN_CALLING && handle == 0xFFFF) cmd(0x0408, peer, 6);
+    if (st == PAN_CALLING && handle == 0xFFFF) cmd(0x0408, calling, 6);
     st = PAN_IDLE;
+    picked = false;
     later(err);
     // if the answer to the hang-up never comes, start clean
     if (err == 0x3000) handle = 0xFFFF;
@@ -264,7 +359,7 @@ class PanCore {
     note("link ended", reason);
     const bool wasUp = st == PAN_UP;
     handle = 0xFFFF;
-    enc = justPaired = false;
+    enc = justPaired = picked = false;
     openAt = 0;
 
     ah = at;
@@ -530,6 +625,7 @@ class PanCore {
         if (res) { fail(0x2000 + res); return; }
         if (st != PAN_UP) {
           go(PAN_UP);
+          picked = false;
           tries = 0;
           lastErr = 0;
           upSince = now;

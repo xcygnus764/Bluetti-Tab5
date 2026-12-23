@@ -25,6 +25,7 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static dongle_info_t s_i;
 static volatile bool s_started = false;
 static volatile bool s_reqPair = false, s_reqForget = false;
+static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = false;
 static volatile int64_t s_forceUntil = 0;
@@ -405,6 +406,8 @@ static void run_link() {
   s_run = true;
   s_reqPair = s_reqForget = false;
   s_reqAnswer = 0;
+  s_reqPick = -1;
+  unsigned phSig = 0;
   int64_t pairEnd = 0, at = 0;
   while (!s_gone) {
     pump(20);
@@ -417,7 +420,8 @@ static void run_link() {
       pairEnd = ms + 120000;
       evlog("dongle: pairing open");
     }
-    if (c.pairing && ms > pairEnd) c.setPairing(false);
+    if (c.pairing && ms > pairEnd && c.st == PAN_IDLE) c.setPairing(false);
+    if (s_reqPick >= 0) { c.pick(s_reqPick); s_reqPick = -1; }
     if (s_reqAnswer) { c.answer(s_reqAnswer == 1); s_reqAnswer = 0; }
     if (s_reqForget) {
       s_reqForget = false;
@@ -434,7 +438,7 @@ static void run_link() {
     if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home);
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
-    if (o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
+    if (phSig != c.phSig || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
         o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
         i.pan = c.st;
@@ -447,8 +451,11 @@ static void run_link() {
         i.home = home;
         i.on = s_on;
         i.upSec = up;
+        i.nph = c.nph;
+        for (int k = 0; k < c.nph; k++) memcpy(i.ph[k], c.ph[k].name, 32);
         i.answers = (int)c.arpAnswers;
       });
+    phSig = c.phSig;
   }
   s_run = false;
 }
@@ -557,6 +564,7 @@ void bluetti_dongle_set_on(bool on) {
   nvs_close(h);
 }
 void bluetti_dongle_pair(void) { s_reqPair = true; }
+void bluetti_dongle_pick(int k) { s_reqPick = k; }
 void bluetti_dongle_answer(bool yes) { s_reqAnswer = yes ? 1 : 2; }
 void bluetti_dongle_forget(void) { s_reqForget = true; }
 void bluetti_dongle_now(void) { s_forceUntil = esp_timer_get_time() / 1000 + 900000; }

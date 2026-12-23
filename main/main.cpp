@@ -7078,7 +7078,8 @@ static void showDongle() {
     case DG_FAILED: m = "The dongle does not answer properly"; break;
     case DG_READY:
       if (d.ask) m = "Does the iPhone show the same number?";
-      else if (d.pairing) m = "On the iPhone: Settings > Bluetooth > Display Plus";
+      else if (d.pairing && d.pan) m = "Calling the iPhone...";
+      else if (d.pairing) m = d.nph ? "Tap your iPhone" : "Open Settings > Bluetooth on the iPhone. Listening...";
       else if (d.keyLost) m = "The iPhone has forgotten Display Plus: pair again";
       else if (!d.paired) m = "The dongle works - pair the iPhone";
       else if (d.pan == 4) { snprintf(b, sizeof(b), "Linked to the iPhone's hotspot for %d s", d.upSec / 10 * 10); m = b; col = C_GREEN; }
@@ -7109,6 +7110,15 @@ static void showDongle() {
     }
   }
   int y = d.ask ? 360 : 270;
+  const bool list = ok && d.pairing && !d.ask && !d.pan;
+  if (list)
+    for (int k = 0; k < d.nph && k < 4; k++) {
+      lv_obj_t *p = panel(scr, 250, 270 + k * 72, 620, 62, 0x082630, C_CYAN);
+      lv_obj_set_style_border_width(p, 2, 0);
+      lbl(p, d.ph[k][0] ? d.ph[k] : "(asking for its name)", C_LIGHT, &lv_font_montserrat_28, 20, 14);
+      clk(p, [](lv_event_t *e) { bluetti_dongle_pick((int)(intptr_t)lv_event_get_user_data(e)); }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+      y = 270 + (k + 1) * 72 + 6;
+    }
   auto line = [&](const char *t, uint32_t c) {
     lv_obj_t *l = lbl(scr, t, c, &lv_font_montserrat_20, 250, y);
     lv_obj_set_width(l, 1000);
@@ -7120,7 +7130,7 @@ static void showDongle() {
   else if (d.panErr && ok && !d.keyLost) { dongleErr(b, sizeof(b), d.panErr); line(b, C_AMBER); }
   if (d.err[0]) line(d.err, C_AMBER);
   if (ok && !d.ask) {
-    line("1. PAIR IPHONE, then on the iPhone: Settings > Bluetooth > Display Plus. Compare the number and press YES here.", C_LIGHT);
+    line("1. PAIR IPHONE, open Settings > Bluetooth on the iPhone, then tap the iPhone in the list here (not Display Plus on the iPhone). Compare the number and press YES on both.", C_LIGHT);
     line("2. On the iPhone leave Personal Hotspot > Allow Others to Join on.", C_LIGHT);
     line("3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.", C_LIGHT);
     line("Trial: the link is only there to wake the hotspot. The Tab5 itself still uses Wi-Fi.", C_DIM);

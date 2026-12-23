@@ -4604,7 +4604,7 @@ static void showSettings() {
   char sub[64];
 
   setSection(list, y, "SCREEN & SOUND");
-  g_briSlider = setSlider(list, y, "SCREEN BRIGHTNESS", BRI_MIN, g_brightness, C_CYAN, &g_briVal, onBriSlider, onBriReleased);
+  g_briSlider = setSlider(list, y, g_alsEnable && g_alsBriTh > 0 ? "SCREEN BRIGHTNESS IN A BRIGHT PLACE" : "SCREEN BRIGHTNESS", BRI_MIN, g_brightness, C_CYAN, &g_briVal, onBriSlider, onBriReleased);
   g_volSlider = setSlider(list, y, "BEEP VOLUME", 0, g_volume, C_GREEN, &g_volVal, onVolSlider, onVolReleased);
   if (g_sleepMin) snprintf(sub, sizeof(sub), "%d min  -  tap to change", g_sleepMin);
   else snprintf(sub, sizeof(sub), "never  -  tap to change");

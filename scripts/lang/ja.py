@@ -585,3 +585,4 @@ JA.update({"8 UNITS (TEST)": "8台版（試験）",
 JA.update({"DOWNLOAD %d%%": "ダウンロード %d%%", "WRITE %d%%": "書き込み %d%%"})
 
 JA.update({"WIDE": "大きい", "Write the standalone program? Its settings on the CoreS3 stay.": "単体版を書き込みますか？ CoreS3 の設定（号機・Wi-Fi・登録）は残ります。"})
+JA.update({"SCREEN BRIGHTNESS IN A BRIGHT PLACE": "明るい場所での画面の明るさ"})

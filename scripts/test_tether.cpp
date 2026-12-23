@@ -10,7 +10,7 @@ struct World {
     if(hsAt>=0&&t>=hsAt){hs=true;hsAt=-1;}
     if(online&&((join==1&&!home)||(join==2&&!hs)))online=false;
     int s = (t<scanAt)?-1:scan;
-    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick};
+    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick,quick?10000:60000};
     TetherOut o=l.step(i);
     if(o.act==TA_LOOK_HOME){scan=home;scanAt=t+2000;join=0;}
     if(o.act==TA_LOOK_HS){scan=hs;scanAt=t+2000;join=0;}
@@ -40,4 +40,6 @@ int main(){
   { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); CK(w.online&&w.join==2); w.near1=true; w.online=false; w.join=0; w.sec(90); CK(!w.online); w.hs=false; w.home=true; w.sec(15); CK(w.online&&w.join==1); } // cut near home: not back to the hotspot
   { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); w.near1=true; w.online=false; w.join=0; w.sec(200); CK(w.online&&w.join==2); } // home never comes: the hotspot after all
   { World w; w.hs=true; w.quick=true; w.join=2; w.sec(30); w.online=false; w.join=0; w.sec(25); CK(w.online&&w.join==2); } // cut on the road: back at once
+  { World w; w.quick=true; w.hs=true; w.sec(12); CK(w.online&&w.join==2); }  // away from home, hotspot there: joined within 12 s
+  { World w; w.quick=true; w.home=true; w.sec(6); CK(w.online&&w.join==1); }
   printf(bad?"%d NG\n":"all OK\n",bad); return bad; }

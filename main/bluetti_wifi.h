@@ -56,6 +56,7 @@ void bluetti_wifi_auto_pref(int slot);     // the helper alone moves between the
 void bluetti_wifi_hold(bool on);           // the helper drives: the usual retries rest
 void bluetti_wifi_look(int slot);          // is that saved network in range? (while held, or while connected)
 int bluetti_wifi_look_result(void);        // -1 still looking, 0 no, 1 yes
+bool bluetti_wifi_joining(void);           // the helper's join is under way
 int bluetti_wifi_look_rssi(void);          // its signal, when it was there
 void bluetti_wifi_join(int slot);          // join it and keep trying (takes the hold)
 bool bluetti_wifi_signal(bool on, const char *ssid, const char *pass);  // the Tab5's own small network, as a signal to the iPhone

@@ -21,7 +21,8 @@ struct TetherIn {
   int scan;       // last look: -1 still running, 0 not there, 1 there
   bool nearHome = false;  // was on the hotspot and heard the home network in the last minutes
   bool homeTrying = false;  // the home network is being joined right now
-  bool quick = false;  // look again every 15 s instead of every minute (hotspot mode)
+  bool quick = false;  // hotspot mode: look at once, only join what was seen
+  int relook = 60000;  // while nothing is there: look again after this time
 };
 enum TetherAct { TA_NONE = 0, TA_LOOK_HOME, TA_LOOK_HS, TA_JOIN_HOME, TA_JOIN_HS, TA_RELEASE };
 struct TetherOut {
@@ -78,7 +79,7 @@ struct TetherLogic {
         offAt = i.ms;
         break;
       case TS_WAIT:  // the usual reconnects get their chance first
-        if (in >= (i.homeTrying ? 9000 : i.nearHome ? 0 : i.quick ? 6000 : 15000)) o.act = look(i.ms, i.haveHome);
+        if (in >= (i.homeTrying ? 9000 : i.nearHome ? 0 : i.quick ? 0 : 15000)) o.act = look(i.ms, i.haveHome);
         break;
       case TS_LOOK_HOME:
         if (i.scan == 1) { go(TS_TRY_HOME, i.ms); o.act = TA_JOIN_HOME; }
@@ -96,13 +97,13 @@ struct TetherLogic {
         else if (i.scan == 0 || in > 8000) go(TS_CALL, i.ms);
         break;
       case TS_TRY_HOME:  // seen but not joined (weak signal in the car park)
-        if (in > 60000) { homeBad = i.ms + 600000; o.act = look(i.ms, false); }
+        if (in > (i.quick ? 25000 : 60000)) { homeBad = i.ms + 600000; o.act = look(i.ms, false); }
         break;
       case TS_TRY_HS:
         if (in > 40000) go(TS_CALL, i.ms);
         break;
       case TS_CALL:
-        if (in >= (i.quick ? 15000 : 60000)) o.act = look(i.ms, i.haveHome);
+        if (in >= i.relook) o.act = look(i.ms, i.haveHome);
         break;
       case TS_LINKED:
         if (!joinSent && in >= 7000) { joinSent = true; o.act = TA_JOIN_HS; }  // the Shortcut needs a moment, and our signal network must be down

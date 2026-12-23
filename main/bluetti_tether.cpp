@@ -401,13 +401,16 @@ static void task(void *) {
     if (s_homeHeard) { s_homeHeard = false; homeSeen = ms; }
     if (s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_result() == 1) homeSeen = ms;
     in.nearHome = in.haveHome && lastHs && ms - homeSeen < 180000;
-    in.homeTrying = in.haveHome && !online && bluetti_wifi_slot() == 1 - hs;
+    in.homeTrying = in.haveHome && !online && bluetti_wifi_slot() == 1 - hs && bluetti_wifi_joining();
+    in.relook = !mode4 ? 60000 : bluetti_net_is_bt() ? 45000 : 10000;  // with a net over Bluetooth there is no hurry
     bluetti_wifi_near_home(in.on && in.nearHome);
     in.paused = s_pause || bluetti_ble_is_quiet();
     in.online = online;
-    bluetti_wifi_auto_pref(in.on && in.haveHome ? 1 - hs : -1);
+    bluetti_wifi_auto_pref(in.on && !in.paused && in.haveHome ? 1 - hs : -1);
     in.linked = linked;
     in.scan = bluetti_wifi_look_result();
+    // a home network that is only just heard cannot be joined: not worth 25 s of trying
+    if (mode4 && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
     TetherOut o = s_logic.step(in);
     if (!calls) o.adv = false;
     switch (o.act) {

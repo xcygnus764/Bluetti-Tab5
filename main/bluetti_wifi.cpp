@@ -2,6 +2,7 @@
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "bluetti_wifi.h"
+#include "bluetti_ble.h"  // bluetti_ble_is_quiet
 
 #include <cstdio>
 #include <cstring>
@@ -146,6 +147,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
       if (s_switching) return;  // do_connect connects again itself
       if (s_hold) {  // the hotspot helper decides what comes next
         if (s_holdJoin) schedule_reconnect(3000);
+        return;
+      }
+      if (s_mode == 4 && s_autoPref >= 0 && s_state == BW_CONNECTED) {  // lost: the helper looks what is there
+        s_state = BW_IDLE;
         return;
       }
       if (s_state == BW_CONNECTING || s_state == BW_CONNECTED) {
@@ -350,13 +355,17 @@ void bluetti_wifi_begin(void) {
   ESP_LOGI(TAG, "wifi stack up");
 
   load_all();
+  // Hotspot mode never joins blindly: the helper (bluetti_tether.cpp) looks which
+  // of the two networks is there and joins that one. Not during an update start:
+  // the helper rests then, the usual tries go between the two.
+  if (s_mode == 4 && s_cs[1][0] && !bluetti_ble_is_quiet()) return;
   connect_slot(pref_slot());
 }
 
 // UI loop, about once a second: while on the other network, look for the
 // preferred one every 3 minutes.
 void bluetti_wifi_tick(void) {
-  if (!s_avail || s_autoPref >= 0 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
+  if (!s_avail || s_autoPref >= 0 || s_mode == 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
   int64_t now = esp_timer_get_time();
   // Every 30 s: an iPhone's Personal Hotspot only shows for about 90 s while
   // nothing is joined to it, so 3 minutes often missed it (nonchan). The scan
@@ -388,7 +397,7 @@ void bluetti_wifi_set_mode(int m) {
     nvs_close(h);
   }
   // follow the new rule now: fixed or "first" -> the preferred network
-  if (s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
+  if (m != 4 && s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
 }
 const char *bluetti_wifi_saved(int slot) { return (slot == 0 || slot == 1) ? s_cs[slot] : ""; }
 const char *bluetti_wifi_saved_pass(int slot) { return (slot == 0 || slot == 1) ? s_cp[slot] : ""; }
@@ -473,12 +482,12 @@ void bluetti_wifi_hold(bool on) {
     s_hold = true;
     s_holdJoin = false;
     if (s_reco_timer) esp_timer_stop(s_reco_timer);
-    s_state = BW_CONNECTING;
+    s_state = BW_IDLE;  // nothing is being joined: only looking
     esp_wifi_disconnect();
   } else {
     s_hold = false;
     s_holdJoin = false;
-    if (s_state != BW_CONNECTED) connect_slot(pref_slot());  // the usual rule again
+    if (s_state != BW_CONNECTED && s_mode != 4) connect_slot(pref_slot());  // the usual rule again
   }
 }
 // Is that saved network in range? One short look for its name only.
@@ -488,6 +497,7 @@ void bluetti_wifi_look(int slot) {
   if (s_hold) {
     s_holdJoin = false;
     if (s_reco_timer) esp_timer_stop(s_reco_timer);
+    s_state = BW_IDLE;
     esp_wifi_disconnect();  // a look does not start while a join is under way
   } else if (s_state != BW_CONNECTED) {
     return;
@@ -519,6 +529,7 @@ void bluetti_wifi_look(int slot) {
   }
 }
 int bluetti_wifi_look_result(void) { return s_look; }
+bool bluetti_wifi_joining(void) { return s_hold && s_holdJoin; }
 int bluetti_wifi_look_rssi(void) { return s_lookRssi; }
 void bluetti_wifi_join(int slot) {
   if (!s_avail || slot < 0 || slot > 1 || !s_cs[slot][0]) return;

@@ -71,7 +71,9 @@ int bluetti_dongle_phone_order(void);  // with the iPhone on the cable: 0 the ca
 void bluetti_dongle_set_phone_order(int k);
 struct esp_netif_obj *bluetti_dongle_netif(void);  // of the cable or of Bluetooth; may be null
 // Bluetooth faster: ways to run the link while the net goes over it.
-enum { BV_USUAL = 0, BV_CALM, BV_QUIET, BV_2M, BV_1M, BV_ALLCH, BV_ROLE, BV_N };
+// (Other packet types only change what WE send, the iPhone goes on as it likes; and
+// it does not let the roles be changed: tried 2026-12-25, so these are out.)
+enum { BV_USUAL = 0, BV_QUIET, BV_ALLCH, BV_N };
 void bluetti_dongle_var_test(int v);    // for the speed test; -1 = over
 void bluetti_dongle_var_keep(int v);    // from now on (saved)
 int bluetti_dongle_var(void);

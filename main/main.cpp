@@ -7315,7 +7315,7 @@ static void showShare() {
   g_screenTick = []() { if ((shareSig() != s_sig || (bluetti_share_channel() | (bluetti_share_ch_busy() ? 64 : 0)) != s_chSig) && !uiBusy()) showShare(); };
 }
 // BT SPEED: the ways to run the Bluetooth link, measured one after the other
-static const char *const BT_WAYS[BV_N] = {"As usual", "BLUETTI units slower", "Also no looking for units", "Up to 2 Mbps packets", "Strong 1 Mbps packets", "All channels", "Other side leads"};
+static const char *const BT_WAYS[BV_N] = {"As usual", "BLUETTI units rest", "They rest, all channels"};
 static void showBtTest() {
   g_pendingShow = showBtTest;
   g_screen = 2;
@@ -7330,20 +7330,25 @@ static void showBtTest() {
   const bool bt = bluetti_net_is_bt() && !bluetti_dongle_usb();
   if (!t.run) clk(tetherBtn(scr, 250, 130, 460, "FIND THE FASTEST WAY", bt ? C_CYAN : C_GRAY, bt), [](lv_event_t *) { if (bluetti_bt_test_start()) bluetti_sound_error(); showBtTest(); }, LV_EVENT_CLICKED, nullptr);
   char b[96];
-  if (t.run) { snprintf(b, sizeof(b), "Measuring %d of %d, about 2 minutes in all", t.step + 1, t.steps); lbl(scr, b, C_SKY, &lv_font_montserrat_28, 250, 142); }
-  else lbl(scr, bt ? "About 2 minutes. The net is slow meanwhile" : "Only while the net goes over Bluetooth", bt ? C_LIGHT : C_AMBER, &lv_font_montserrat_20, 730, 148);
-  int y = 212;
-  for (int k = 0; k < t.steps; k++, y += 50) {
-    const bool now = t.run && k == t.step, kept = !t.run && t.kbps[0] != -1 && k == t.best;
-    const uint32_t c = kept ? C_GREEN : now ? C_SKY : C_LIGHT;
-    lbl(scr, BT_WAYS[BT_STEPS[k]], c, &lv_font_montserrat_28, 250, y);
-    if (t.kbps[k] >= 0) snprintf(b, sizeof(b), "%d.%02d Mbps", t.kbps[k] / 1000, t.kbps[k] / 10 % 100);
-    else snprintf(b, sizeof(b), "%s", t.kbps[k] == -2 ? "link lost" : now ? "..." : "-");
-    lbl(scr, b, c, &lv_font_montserrat_28, 760, y);
-    if (t.kbps[k] >= 0) {
-      snprintf(b, sizeof(b), "%d dB  %s  %04X", t.rssi[k], t.role[k] == 0 ? "M" : t.role[k] == 1 ? "S" : "?", t.ptype[k]);
-      lbl(scr, b, C_DIM, &lv_font_montserrat_20, 1000, y + 6);
+  if (t.run) { snprintf(b, sizeof(b), "Measuring %d of %d, about 3 minutes in all", t.step + 1, BT_STEPS); lbl(scr, b, C_SKY, &lv_font_montserrat_28, 250, 142); }
+  else lbl(scr, bt ? "About 3 minutes. The net is slow meanwhile" : "Only while the net goes over Bluetooth", bt ? C_LIGHT : C_AMBER, &lv_font_montserrat_20, 730, 148);
+  lbl(scr, "Average", C_DIM, &lv_font_montserrat_20, 700, 214);
+  lbl(scr, "1st, 2nd, 3rd time", C_DIM, &lv_font_montserrat_20, 960, 214);
+  int y = 256;
+  for (int v = 0; v < BV_N; v++, y += 64) {
+    const uint32_t c = t.done && v == t.best ? C_GREEN : C_LIGHT;
+    lbl(scr, BT_WAYS[v], c, &lv_font_montserrat_28, 250, y);
+    if (t.avg[v] >= 0) snprintf(b, sizeof(b), "%d.%02d Mbps", t.avg[v] / 1000, t.avg[v] / 10 % 100);
+    else snprintf(b, sizeof(b), "-");
+    lbl(scr, b, c, &lv_font_montserrat_28, 700, y);
+    int o = 0;
+    b[0] = 0;
+    for (int r = 0; r < 3; r++) {
+      const int k = t.kbps[v][r];
+      if (k >= 0) o += snprintf(b + o, sizeof(b) - o, "%d.%02d   ", k / 1000, k / 10 % 100);
+      else o += snprintf(b + o, sizeof(b) - o, k == -2 ? "x   " : "-   ");
     }
+    lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 960, y);
   }
   snprintf(b, sizeof(b), "In use: %s", BT_WAYS[bluetti_dongle_var() % BV_N]);
   lbl(scr, b, C_GREEN, &lv_font_montserrat_28, 250, y + 8);

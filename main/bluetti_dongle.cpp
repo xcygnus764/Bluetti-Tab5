@@ -40,7 +40,7 @@ static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
 static volatile int s_phOrder = 0;  // the iPhone on the cable: 0 cable only, 1 its Wi-Fi first and the cable waits, 2 the cable first and the Wi-Fi waits
-static volatile int s_varTest = -1, s_varKept = 0;  // BV_...: how the link is run
+static volatile int s_varTest = -1, s_varKept = BV_QUIET;  // BV_...: how the link is run
 static volatile bool s_leCalm = false, s_leStill = false;
 static bt_link_t s_lk = {};
 static volatile bool s_homeOff = false;  // the owner's choice
@@ -719,9 +719,7 @@ static void run_link() {
       s_lk = {c.st == PAN_UP, c.role, c.rssi, c.lq, c.ptype, c.sniffIv};
     }
     const bool load = s_varTest >= 0 || ms < busyTill;
-    s_leCalm = var >= BV_CALM && load;    // the BLUETTI units slower,
-    s_leStill = var >= BV_QUIET && load;  // and no looking for more of them meanwhile
-    c.tune(var == BV_2M ? 0xEE1C : var == BV_1M ? 0xFF1E : 0xCC18, var == BV_ROLE);
+    s_leCalm = s_leStill = var >= BV_QUIET && load;  // the BLUETTI units slower, and no looking for more of them meanwhile
     if (ms - apartAt > (var == lastVar ? 3000 : 0)) {
       lastVar = var;  // Bluetooth keeps off the channel the Tab5's Wi-Fi is on
       apartAt = ms;
@@ -903,7 +901,7 @@ static void load_on() {
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
   if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
-  if (nvs_get_i32(h, "btvar", &v) == ESP_OK && v >= 0 && v < BV_N) s_varKept = v;
+  if (nvs_get_i32(h, "btway", &v) == ESP_OK && v >= 0 && v < BV_N) s_varKept = v;
   if (nvs_get_i32(h, "phwf", &v) == ESP_OK && v >= 0 && v <= 2) s_phOrder = v;
   nvs_close(h);
 }
@@ -1012,7 +1010,7 @@ void bluetti_dongle_var_keep(int v) {
   s_varKept = v;
   nvs_handle_t h;
   if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i32(h, "btvar", v);
+  nvs_set_i32(h, "btway", v);
   nvs_commit(h);
   nvs_close(h);
 }

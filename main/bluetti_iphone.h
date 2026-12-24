@@ -134,6 +134,7 @@ static usb_transfer_t *s_pnIn[PN_N], *s_pnOut[PN_O];
 static volatile bool s_pnInBusy[PN_N], s_pnOutBusy[PN_O], s_pnOn = false, s_pnUp = false;
 static bool pn_busy(volatile bool *b, int n) { for (int k = 0; k < n; k++) if (b[k]) return true; return false; }
 static esp_netif_t *s_pnif = nullptr;
+static bool s_pnMdns = false, s_pnMdnsBad = false;
 static QueueHandle_t s_pnq = nullptr;
 static struct { esp_netif_driver_base_t base; } s_pnDrv;
 static volatile bool s_pnRest[PN_N];      // brought nothing: asked again a little later, not at once
@@ -278,6 +279,7 @@ static void pn_link(bool on) {
     esp_netif_action_connected(s_pnif, nullptr, 0, nullptr);  // asks for an address
   } else {
     s_pnUp = false;
+    s_pnMdns = false;
     bluetti_wifi_bt_net(nullptr);
     esp_netif_action_disconnected(s_pnif, nullptr, 0, nullptr);
     esp_netif_action_stop(s_pnif, nullptr, 0, nullptr);
@@ -401,7 +403,23 @@ static void run_phone() {
         if (pn_ip(a)) { pn_dns(); bluetti_wifi_bt_net(a); evlog("iPhone: USB tethering up, ip %s", a); }
         else bluetti_wifi_bt_net(nullptr);
       }
-      if (ip && ms > dnsAt) { dnsAt = ms + 5000; pn_dns(); }
+      if (ip && ms > dnsAt) {
+        dnsAt = ms + 5000;
+        pn_dns();
+        if (!s_pnMdns && bluetti_web_host()[0]) {  // bluetti.local for Siri over the cable, once the web page is up
+          const esp_err_t me = mdns_register_netif(s_pnif);
+          if (me == ESP_OK || (me == ESP_ERR_INVALID_STATE && mdns_netif_action(s_pnif, MDNS_EVENT_ENABLE_IP4) == ESP_OK)) {
+            mdns_netif_action(s_pnif, (mdns_event_actions_t)(MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4));
+            s_pnMdns = true;
+            esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+            if (sta && bluetti_wifi_real()) mdns_netif_action(sta, MDNS_EVENT_ANNOUNCE_IP4);
+            evlog("iPhone: %s.local is told over USB too", bluetti_web_host());
+          } else if (!s_pnMdnsBad) {
+            s_pnMdnsBad = true;
+            evlog("iPhone: the .local name is not told over USB (%s)", esp_err_to_name(me));
+          }
+        }
+      }
       if (c == 4 && netRuns) words(ip ? PH_UP : PH_ADDRESS);
       if (c == 4 && !ip && ms > tellAt && tells < 4) { tells++; tellAt = ms + 15000; evlog("iPhone: no address yet (%u in, %u out)", (unsigned)s_pnRx, (unsigned)s_pnTx); if (tells >= 2) { pn_link(false); ph_ctl(0x01, 11, (uint16_t)netAlt, s_netIf, 0); pn_link(true); } }
       continue;

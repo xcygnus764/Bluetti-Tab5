@@ -6,6 +6,8 @@
 //   on a lower one  -> every minute a look for the better ones, back when it is quiet
 // The looks go to one known channel only (0.1 s): a look at all channels throws the
 // stick's own devices out. All channels only now and then while nothing is joined.
+// calm = the net comes another way meanwhile (Bluetooth): never all channels at once,
+// but one per look, in turn with the known one.
 #pragma once
 #include <stdint.h>
 struct Links {
@@ -17,6 +19,7 @@ struct Links {
   uint8_t ch[MAXN] = {0, 0, 0};
   St st = IDLE;
   int64_t bad[MAXN] = {0, 0, 0};
+  bool calm = false;
 
   void reset(int count, int keep, int64_t now) {  // the list changed; keep = where the joined one is now, -1 = none
     n = count;
@@ -35,6 +38,7 @@ struct Links {
       if (q >= n) { end_round(now); return {NONE, 0, 0}; }
       const int every = clients > 0 ? 8 : 3;
       st = LOOKING;
+      if (calm) return {SCAN, q, ch[q] && round % 2 == 0 ? (int)ch[q] : 1 + (turn++ / n) % 13};
       return {SCAN, q, full || !ch[q] || round % every == every - 1 ? 0 : ch[q]};
     }
     if (st == UP) {
@@ -91,6 +95,7 @@ struct Links {
 
  private:
   int q = 0, pr = 0, round = 0, fails = 0, why = 0;
+  int turn = 0;
   bool full = true;
   uint8_t jf[MAXN] = {0, 0, 0}, nf[MAXN] = {0, 0, 0};  // times in a row: not joined, no internet
   int64_t at = 0, upAt = 0, okAt = 0, homeAt = 0, escAt = 0, hand = 0;

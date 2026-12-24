@@ -5957,7 +5957,7 @@ static void onSubFwYes(lv_event_t *) {
 static void onSubFwBack(lv_event_t *) { g_subAsk = false; showSettings(); }
 static void onSubFwKind(lv_event_t *) {  // sub unit <-> standalone CoreS3 program
   g_subAsk = false;
-  bluetti_subfw_set_kind((bluetti_subfw_kind() + 1) % 3);
+  bluetti_subfw_set_kind((bluetti_subfw_kind() + 1) % 4);
   bluetti_subfw_check();
   showSubFw();
 }
@@ -5973,12 +5973,14 @@ static void showSubFw() {
   const int latest = bluetti_subfw_latest();
   const bool solo = bluetti_subfw_kind() > 0;  // the standalone CoreS3 program, or
   const bool stick = bluetti_subfw_kind() == 2;  // the StickS3 Wi-Fi relay
+  const bool c3r = bluetti_subfw_kind() == 3;    // the CoreS3 as one, with the dongle
   statusBar(scr);
   if (!busy) sidebar(scr, true);  // stay here while writing
-  lbl(scr, stick ? "STICKS3 RELAY" : solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, c3r ? "CORES3 RELAY" : stick ? "STICKS3 RELAY" : solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   char t[96];
-  if (stick) snprintf(t, sizeof(t), "Program: Wi-Fi relay for the M5StickS3");
+  if (c3r) snprintf(t, sizeof(t), "Program: relay with the USB dongle");
+  else if (stick) snprintf(t, sizeof(t), "Program: Wi-Fi relay for the M5StickS3");
   else if (solo) snprintf(t, sizeof(t), "Program: standalone CoreS3 (%s)", bluetti_ota_channel());
   else snprintf(t, sizeof(t), "Sub unit: %s", busy ? "-" : up ? "running" : "no answer");
   lbl(scr, t, up && !busy && !solo ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 140);
@@ -5989,7 +5991,7 @@ static void showSubFw() {
   }
   if (!busy) {  // which program to write
     lv_obj_t *kb = panel(scr, 900, 50, 380, 64, 0x0C141B, C_PANEL_BD);
-    lv_obj_center(lbl(kb, stick ? "SWITCH TO SUB UNIT" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
+    lv_obj_center(lbl(kb, c3r ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
     clk(kb, onSubFwKind, LV_EVENT_CLICKED, nullptr);
   }
 
@@ -6037,7 +6039,8 @@ static void showSubFw() {
     if (cb) clk(b, cb, LV_EVENT_CLICKED, nullptr);
   };
   if (g_subAsk) {
-    lbl(scr, stick ? "Erases the door remote on the stick. Write the relay program?"
+    lbl(scr, c3r ? "The BLUETTI program on this CoreS3 is replaced. Write the relay?"
+             : stick ? "Erases the door remote on the stick. Write the relay program?"
              : solo ? "Write the standalone program? Its settings on the CoreS3 stay."
                   : "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
     button(250, 360, "YES, WRITE", C_AMBER, onSubFwYes);
@@ -6060,7 +6063,12 @@ static void showSubFw() {
       "2. Hold the stick's side button about 2 s, let go when the green light blinks.",
       "3. Press WRITE. When it is done, press the side button once.",
       "4. Put the dongle back. The stick needs its own USB power."};
-  for (int i = 0; i < 4; i++) lbl(scr, stick ? helpS[i] : help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
+  static const char *const helpC[] = {
+      "1. Unplug the Grove cable and the dongle from the CoreS3, wait 10 s.",
+      "2. Connect the CoreS3 to the Tab5 USB-A with a data cable, then press WRITE.",
+      "Not found? Hold its reset button about 3 s until the green light comes on, WRITE again.",
+      "3. Then unplug the cable, put the dongle on the CoreS3 and give it power."};
+  for (int i = 0; i < 4; i++) lbl(scr, c3r ? helpC[i] : stick ? helpS[i] : help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));

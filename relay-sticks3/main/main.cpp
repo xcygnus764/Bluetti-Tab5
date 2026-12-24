@@ -10,6 +10,10 @@
 // how much a chip that has nothing else to do can pass on (the Tab5: 6-7 Mbps).
 // No Bluetooth at all: even a light scan costs half of the speed.
 //
+// The same program runs on a CoreS3 (CONFIG_RELAY_CORES3), there with a Bluetooth
+// dongle on its own USB-C socket (dongle.cpp): when none of the Wi-Fi networks has
+// internet, the net comes through the iPhone's Bluetooth tethering.
+//
 // Set up without a computer: join the network on the screen (QR code), open
 // http://192.168.5.1, choose the iPhone, type its hotspot password.
 // The name and password of the stick's own network are random, made on the stick.
@@ -41,9 +45,24 @@
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/sockets.h"
+#include <net/if.h>
 #include "nvs.h"
 #include "nvs_flash.h"
 
+#ifdef CONFIG_RELAY_CORES3
+#include "dongle.h"
+#define PROG "cores3-relay"
+#define POWER_IN "/DC"
+#define OTA_DIR "cores3-relay"
+#define ITSELF "CoreS3"
+#define DG_HELP "<p><small>iPhone の登録は本体の画面で：画面を右へ進めて「BT テザリング」。Wi-Fi のネットの元が使えない間だけ、自動で BT テザリングに切り替わります。</small></p>"
+#else
+#define PROG "stick-relay"
+#define POWER_IN ""
+#define OTA_DIR "stick"
+#define ITSELF "スティック"
+#define DG_HELP ""
+#endif
 static const char *HOST = "192.168.5.1";  // not 192.168.4.x: that is the Tab5's own shared net
 #define NOW() (esp_timer_get_time() / 1000)
 
@@ -65,6 +84,30 @@ static void ev(const char *fmt, ...) {
   s_logN++;
   portEXIT_CRITICAL(&s_logMux);
 }
+
+static volatile int s_mvBat = 0, s_mvUsb = 0, s_mvExt = 0, s_chg = -1, s_bat = -1;  // read by the main loop
+static volatile bool s_viaBt = false, s_btNet = false;  // CoreS3: the net goes over the phone's Bluetooth; and it answers
+#ifdef CONFIG_RELAY_CORES3
+static const char *power_words() {  // for the page
+  static char b[96];
+  const int v = s_mvBat, x = s_mvExt;
+  snprintf(b, sizeof(b), "%s（電池 %d %%、%d.%02d V、外部 %d.%d V）", s_chg == 1 ? "充電中" : x > 4000 ? "外部電源" : "電池", (int)s_bat, v / 1000, v / 10 % 100, x / 1000, x / 100 % 10);
+  return b;
+}
+static void dongle_words(char *o, size_t n) {
+  dongle_info_t d;
+  dongle_info(&d);
+  if (d.state == DG_READY) {
+    const char *w = d.pairing ? "登録中" : !d.paired ? "iPhone が未登録" : d.keyLost ? "登録し直してください" : d.net ? (s_viaBt ? "BT テザリングで通信中" : "BT テザリング待機中") : d.pan ? "iPhone につないでいます" : "iPhone を待っています";
+    snprintf(o, n, "%s", w);
+  }
+  else if (d.state == DG_OTHER) snprintf(o, n, "別の機器 %04X:%04X", d.vid, d.pid);
+  else {
+    static const char *const W[] = {"準備中", "パソコン接続中", "外から給電中", "USB が動きません", "さがしています", "ありません", "", "確認中", "", "応答なし"};
+    snprintf(o, n, "%s", W[d.state]);
+  }
+}
+#endif
 
 // ---------------- settings ----------------
 #include "links.h"
@@ -324,35 +367,63 @@ static void wifi_begin() {
   s_lk.reset(s_nn, -1, NOW());
 }
 // Is the internet there? A small question to a name server every 10 s. It also
-// keeps the hotspot from going to sleep for want of anybody using it.
-static void net_task(void *) {
+// keeps the hotspot from going to sleep for want of anybody using it. The question
+// goes out on the given interface, whichever one the devices are using.
+static int question(esp_netif_t *over) {  // ms until the answer, -1 = none
   static const uint8_t Q[] = {0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'a', 'p', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1};
-  int miss = 0;
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  if (s < 0) return -1;
+  struct ifreq f = {};
+  int res = -1;
+  if (esp_netif_get_netif_impl_name(over, f.ifr_name) == ESP_OK && setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, &f, sizeof(f)) == 0) {
+    struct timeval tv = {3, 0};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in to = {};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(53);
+    to.sin_addr.s_addr = esp_ip4addr_aton("8.8.8.8");
+    uint8_t b[256];
+    const int64_t t = esp_timer_get_time();
+    sendto(s, Q, sizeof(Q), 0, (struct sockaddr *)&to, sizeof(to));
+    const int n = recv(s, b, sizeof(b), 0);
+    if (n > 12 && b[0] == 0x12 && b[1] == 0x34) res = (int)((esp_timer_get_time() - t) / 1000);
+  }
+  close(s);
+  return res;
+}
+static void net_task(void *) {
+  int miss = 0, btMiss = 0;
+  int64_t at = 0, btAt = 0;
   for (;;) {
-    if (!s_joined) { miss = 0; vTaskDelay(500); continue; }
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s >= 0) {
-      struct timeval tv = {3, 0};
-      setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-      struct sockaddr_in to = {};
-      to.sin_family = AF_INET;
-      to.sin_port = htons(53);
-      to.sin_addr.s_addr = esp_ip4addr_aton("8.8.8.8");
-      uint8_t b[256];
-      const int64_t t = esp_timer_get_time();
-      sendto(s, Q, sizeof(Q), 0, (struct sockaddr *)&to, sizeof(to));
-      const int n = recv(s, b, sizeof(b), 0);
-      close(s);
-      if (n > 12 && b[0] == 0x12 && b[1] == 0x34) {
+    vTaskDelay(200);
+    if (!s_joined) { miss = 0; at = 0; }
+    else if (NOW() >= at) {
+      const int ms = question(s_staIf);
+      if (ms >= 0) {
         miss = 0;
-        s_rtt = (int)((esp_timer_get_time() - t) / 1000);
-        if (!s_net && s_joined) { s_net = true; ev("internet: there (%d ms)", (int)s_rtt); }
+        s_rtt = ms;
+        if (!s_net && s_joined) { s_net = true; ev("internet: there (%d ms)", ms); }
       } else if (++miss >= 3 && s_net) {
         s_net = false;
         ev("internet: no answer");
       }
+      at = NOW() + (s_net && !miss ? 10000 : 1500);
     }
-    vTaskDelay(s_net && !miss ? 10000 : 1500);
+#ifdef CONFIG_RELAY_CORES3
+    esp_netif_t *bt = s_viaBt ? dongle_netif() : nullptr;  // asked only while it is used: otherwise it rests
+    if (!bt) { btMiss = 0; btAt = 0; s_btNet = false; }
+    else if (NOW() >= btAt) {
+      const int ms = question(bt);
+      if (ms >= 0) {
+        btMiss = 0;
+        if (!s_btNet && s_viaBt) { s_btNet = true; ev("internet over Bluetooth: there (%d ms)", ms); }
+      } else if (++btMiss >= 3 && s_btNet) {
+        s_btNet = false;
+        ev("internet over Bluetooth: no answer");
+      }
+      btAt = NOW() + (s_btNet && !btMiss ? 10000 : 2000);
+    }
+#endif
   }
 }
 
@@ -374,21 +445,21 @@ static std::string esc(const char *s) {  // for JSON; the page puts it in as tex
   }
   return o;
 }
-static const char PAGE[] = R"H(<!doctype html><html lang=ja><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Stick Relay</title>
+static const char PAGE[] = R"H(<!doctype html><html lang=ja><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>)H" ITSELF R"H( 中継器</title>
 <style>body{font-family:system-ui,sans-serif;background:#0b0f17;color:#e6f2f0;max-width:640px;margin:20px auto;padding:0 16px;line-height:1.7}h1{color:#f5b53a;font-size:1.4rem}h2{font-size:1.1rem;color:#9fd4df;margin-top:28px}
 button,input{font-size:1rem;padding:12px;border-radius:10px;border:1px solid #3a5565;background:#111826;color:#e6f2f0;box-sizing:border-box}input{width:100%;margin:6px 0}button.go{border-color:#f5b53a;color:#f5b53a}
 .n{display:block;width:100%;text-align:left;margin:6px 0}.n.on{border-color:#5fd38a}pre{white-space:pre-wrap;font-size:12px;background:#111826;padding:10px;border-radius:8px}a{color:#9fd4df}small{color:#8aa}</style>
-<h1>スティック中継器</h1><p id=st>...</p>
+<h1>)H" ITSELF R"H( 中継器</h1><p id=st>...</p><p id=dg></p>)H" DG_HELP R"H(
 <h2>ネットの元（上から優先、3 つまで）</h2><div id=ns></div><p><small>上のものが使えないときは自動で下へ、直ったら上へ戻ります。2 番目に Tab5 の「ネットの中継」を入れると、iPhone の Wi-Fi が切れても Tab5 の Bluetooth テザリングで続きます。</small></p><h2>1. 追加する</h2><p><small>iPhone は「設定 → インターネット共有」を開いたままにして、「互換性を優先」をオンにしてください。</small></p>
 <button onclick=scan()>さがす</button><div id=l></div>
 <input id=s placeholder="ネットワーク名" autocapitalize=off autocorrect=off><input id=p type=password placeholder="そのパスワード" autocapitalize=off autocorrect=off autocomplete=off>
 <label><input type=checkbox style="width:auto" onchange="$('p').type=this.checked?'text':'password'"> パスワードを見る</label><br><button class=go onclick=save()>追加する</button> <span id=m></span>
-<h2>2. 速度テスト</h2><button class=go id=go onclick=test()>はじめる</button><p>スティック → この機器：<b id=b>-</b></p><p>インターネット → この機器：<b id=c>-</b></p>
+<h2>2. 速度テスト</h2><button class=go id=go onclick=test()>はじめる</button><p>)H" ITSELF R"H( → この機器：<b id=b>-</b></p><p>インターネット → この機器：<b id=c>-</b></p>
 <h2>記録</h2><button onclick=log()>見る</button><pre id=g></pre>
 <h2>プログラムの更新</h2><button class=go id=nb onclick=net()>ネットから更新</button> <span id=nu></span><p><small>ファイルから更新（パソコン向け）</small></p><input type=file id=f><button onclick=up()>更新する</button> <span id=u></span>
 <script>
 const $=i=>document.getElementById(i),nap=t=>new Promise(r=>setTimeout(r,t)),mb=x=>x?(x/1000).toFixed(1)+' Mbps':'測れませんでした';
-async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver}catch(e){}}
+async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.bt?(j.bt==2?'BT テザリングでインターネットに出られます':'BT テザリングにつながりました。インターネットを確かめています'):j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver;if(j.dg)$('dg').textContent='BT テザリング：'+j.dg+'　電源：'+j.pw}catch(e){}}
 let nsT='';async function ns(op,i){try{const o=op?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,i})}:{};const t=await(await fetch('/nets',o)).text();if(t==nsT)return;nsT=t;const j=JSON.parse(t),d=$('ns');d.textContent=j.l.length?'':'まだありません';
 j.l.forEach((s,i)=>{const p=document.createElement('p');p.append((i+1)+'. '+s+(i==j.cur?'　← いまこれ':'')+'　');const b=(t,f)=>{const x=document.createElement('button');x.textContent=t;x.onclick=f;p.append(x,' ')};if(i!=j.cur)b('これにする',()=>ns('go',i));if(i)b('上へ',()=>ns('up',i));b('消す',()=>{if(confirm(s+' を消しますか？'))ns('del',i)});d.append(p)})}catch(e){}}
 async function scan(){$('l').textContent='さがしています…';try{await fetch('/scan?go=1')}catch(e){}for(let i=0;i<12;i++){await nap(1500);try{const j=await(await fetch('/scan')).json();if(j.busy)continue;$('l').textContent=j.l.length?'':'見つかりませんでした';
@@ -425,8 +496,14 @@ static esp_err_t h_st(httpd_req_t *r) {
   }
   wifi_ap_record_t a = {};
   if (s_joined) esp_wifi_sta_get_ap_info(&a);
-  char b[200];
-  snprintf(b, sizeof(b), "{\"joined\":%d,\"net\":%d,\"set\":%d,\"ch\":%d,\"rssi\":%d,\"n\":%d,\"ver\":\"%s\"}", s_joined, s_net, s_nn > 0 ? 1 : 0, a.primary, a.rssi, (int)s_clients, FW_VER);
+  char dg[260] = "";
+#ifdef CONFIG_RELAY_CORES3
+  char w[64];
+  dongle_words(w, sizeof(w));
+  snprintf(dg, sizeof(dg), ",\"bt\":%d,\"dg\":\"%s\",\"pw\":\"%s\"", s_viaBt ? s_btNet ? 2 : 1 : 0, w, power_words());
+#endif
+  char b[480];
+  snprintf(b, sizeof(b), "{\"joined\":%d,\"net\":%d,\"set\":%d,\"ch\":%d,\"rssi\":%d,\"n\":%d,\"ver\":\"%s\"%s}", s_joined, s_net, s_nn > 0 ? 1 : 0, a.primary, a.rssi, (int)s_clients, FW_VER, dg);
   return json(r, b);
 }
 static volatile bool s_wantScan = false;
@@ -560,7 +637,6 @@ static esp_err_t h_data(httpd_req_t *r) {  // as fast as it goes, 9 s at most
   if (e == ESP_OK) httpd_resp_send_chunk(r, nullptr, 0);
   return e;
 }
-static volatile int s_mvBat = 0, s_mvUsb = 0, s_mvExt = 0, s_chg = -1;  // read by the main loop
 static esp_err_t h_log(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
   std::string o = std::string("Stick Relay ") + FW_VER;
@@ -568,7 +644,7 @@ static esp_err_t h_log(httpd_req_t *r) {
   snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, closed %u, answer %d ms\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_waits, (unsigned)s_drops, (unsigned)s_resets, (int)s_rtt);
   o += b;
-  snprintf(b, sizeof(b), "battery %d mV (%s), USB %d mV, Grove %d mV\n\n", (int)s_mvBat, s_chg == 1 ? "charging" : s_chg == 0 ? "not charging" : "?", (int)s_mvUsb, (int)s_mvExt);
+  snprintf(b, sizeof(b), "battery %d mV (%s), USB %d mV, Grove" POWER_IN " %d mV\n\n", (int)s_mvBat, s_chg == 1 ? "charging" : s_chg == 0 ? "not charging" : "?", (int)s_mvUsb, (int)s_mvExt);
   o += b;
   const unsigned n = s_logN, from = n > 80 ? n - 80 : 0;
   for (unsigned i = from; i < n; i++) {
@@ -603,7 +679,7 @@ static esp_err_t h_update(httpd_req_t *r) {
   }
   esp_app_desc_t d;
   if (!why && esp_ota_end(h) != ESP_OK) why = "not a program for this stick";
-  else if (!why && (esp_ota_get_partition_description(p, &d) != ESP_OK || strcmp(d.project_name, "stick-relay"))) why = "another program";
+  else if (!why && (esp_ota_get_partition_description(p, &d) != ESP_OK || strcmp(d.project_name, PROG))) why = "another program";
   if (!why && esp_ota_set_boot_partition(p) != ESP_OK) why = "boot";
   if (why) { ev("update: %s", why); return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, why); }
   httpd_resp_sendstr(r, "ok");
@@ -611,7 +687,7 @@ static esp_err_t h_update(httpd_req_t *r) {
   return ESP_OK;
 }
 // From GitHub, over the hotspot: app.txt = "<version> <size> <md5>" of stick-relay.bin
-#define OTA_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/stick/"
+#define OTA_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/" OTA_DIR "/"
 static volatile int s_upSt = 0, s_upPct = 0;  // 0 idle, 1 busy, 2 up to date, 3 written, 4 failed
 static char s_upWhy[64] = "";
 static esp_http_client_handle_t gh_open(const char *leaf) {
@@ -641,7 +717,7 @@ static const char *net_update() {  // nullptr = written
   const esp_partition_t *p = esp_ota_get_next_update_partition(nullptr);
   if (!p || sscanf(l, "%23s %d %32[0-9a-f]", ver, &size, md) != 3 || strlen(md) != 32 || size < 100000 || size > (int)p->size) return "版のファイルが読めません";
   if (!strcmp(ver, FW_VER)) { s_upSt = 2; return nullptr; }
-  h = gh_open("stick-relay.bin");
+  h = gh_open(PROG ".bin");
   if (!h) return "ダウンロードできません";
   esp_ota_handle_t o = 0;
   char *b = (char *)malloc(4096);
@@ -669,7 +745,7 @@ static const char *net_update() {  // nullptr = written
   if (!why && (got != size || strcmp(x, md))) why = "中身が合いません";
   if (why) { if (begun) esp_ota_abort(o); return why; }
   esp_app_desc_t a;
-  if (esp_ota_end(o) != ESP_OK || esp_ota_get_partition_description(p, &a) != ESP_OK || strcmp(a.project_name, "stick-relay")) return "このスティック用ではありません";
+  if (esp_ota_end(o) != ESP_OK || esp_ota_get_partition_description(p, &a) != ESP_OK || strcmp(a.project_name, PROG)) return "この機器用ではありません";
   if (esp_ota_set_boot_partition(p) != ESP_OK) return "切り替えられません";
   s_upSt = 3;
   return nullptr;
@@ -726,6 +802,13 @@ static M5Canvas s_cv(&M5.Display);
 static int s_page = 0;  // 0 state, 1 join (QR), 2 address (QR)
 static float s_mbD = 0, s_mbU = 0, s_mbMax = 0;
 #include "screen.h"
+static uint32_t up_bt() {
+#ifdef CONFIG_RELAY_CORES3
+  return dongle_up();
+#else
+  return 0;
+#endif
+}
 static void draw() {
   View v = {};
   v.page = s_page;
@@ -735,12 +818,24 @@ static void draw() {
   v.net = s_net;
   v.clients = s_clients;
   v.d = s_mbD; v.u = s_mbU; v.max = s_mbMax;
-  v.bat = M5.Power.getBatteryLevel();
+  v.bat = s_bat;
   wifi_ap_record_t a;
   if (s_joined && esp_wifi_sta_get_ap_info(&a) == ESP_OK) { v.ch = a.primary; v.rssi = a.rssi; }
   v.ap = s_ap; v.pass = s_apPass; v.host = HOST;
   v.badPass = !s_joined && (s_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_AUTH_FAIL);
+#ifdef CONFIG_RELAY_CORES3
+  char w[64];
+  dongle_words(w, sizeof(w));
+  dongle_info_t dg;
+  dongle_info(&dg);
+  v.dongle = w;
+  v.dongleOk = dg.net;
+  v.bt = s_viaBt ? s_btNet ? 2 : 1 : 0;
+  v.charging = s_chg == 1;
+  if (s_page == 3) paint_bt(s_cv, dg, w); else paint_big(s_cv, v);
+#else
   paint(s_cv, v);
+#endif
   s_cv.pushSprite(0, 0);
 }
 
@@ -757,6 +852,13 @@ extern "C" void app_main(void) {
   // Grove port for its power. With the output on, two 5 V would be tied together.
   cfg.output_power = false;
   M5.begin(cfg);
+#ifdef CONFIG_RELAY_CORES3
+  // The battery is charged from the DC socket or the Grove port: gently (the Base DIN's
+  // has 500 mAh) and to 4.1 V, as it may hang on a car's 12 V day and night.
+  M5.Power.setChargeCurrent(200);
+  M5.Power.setChargeVoltage(4100);
+  M5.Power.setBatteryCharge(true);
+#endif
   M5.Display.setRotation(1);
   M5.Display.setBrightness(110);
   s_cv.setColorDepth(16);
@@ -767,7 +869,12 @@ extern "C" void app_main(void) {
   wifi_begin();
   web_begin();
   xTaskCreatePinnedToCore(net_task, "net", 4096, nullptr, 3, nullptr, 1);
+#ifdef CONFIG_RELAY_CORES3
+  dongle_begin([](const char *t) { ev("%s", t); });
+#endif
+#ifndef CONFIG_RELAY_CORES3  // there the dongle's line on the first page counts
   if (!s_nn) s_page = 1;
+#endif
   ev("started, version %s, reason %d", FW_VER, (int)esp_reset_reason());
 
   int64_t sec = NOW(), touched = NOW();
@@ -777,6 +884,30 @@ extern "C" void app_main(void) {
     vTaskDelay(20);
     const int64_t t = NOW();
     M5.update();
+#ifdef CONFIG_RELAY_CORES3
+    // A tap: next page. The last line of the first page leads to the Bluetooth page,
+    // which has buttons. Held: screen off, a tap brings it back.
+    dongle_info_t dg;
+    dongle_info(&dg);
+    static bool asked = false;
+    if (dg.ask && !asked) { s_page = 3; dark = false; touched = t; redraw = true; }  // the number is to be compared
+    asked = dg.ask;
+    const auto tp = M5.Touch.getDetail();
+    if (tp.wasPressed()) touched = t;
+    if (tp.wasClicked()) {
+      const int hit = s_page == 3 ? bt_hit(dg, tp.x, tp.y) : BT_NEXT;
+      if (dark) dark = false;
+      else if (s_page == 0 && tp.y >= 196) s_page = 3;
+      else if (hit == BT_NEXT) s_page = (s_page + 1) % 4;
+      else if (hit == BT_LOOK) dongle_look();
+      else if (hit == BT_PAIR) dongle_pair(true);
+      else if (hit == BT_STOP) dongle_pair(false);
+      else if (hit == BT_YES || hit == BT_NO) dongle_answer(hit == BT_YES);
+      else if (hit >= BT_PHONE) dongle_pick(hit - BT_PHONE);
+      redraw = true;
+    }
+    if (tp.wasHold()) { dark = true; redraw = true; }
+#else
     // A: next page. B: screen off / on. B held 5 s: forget all networks.
     const bool any = M5.BtnA.wasPressed() || M5.BtnB.wasPressed();
     if (any) touched = t;
@@ -797,11 +928,43 @@ extern "C" void app_main(void) {
       dark = false;
       redraw = true;
     }
+#endif
     const bool nd = t - touched > 60000;
     static int lit = -1;
     dim = nd;
     const int want = dark ? 0 : dim ? 30 : 110;
     if (want != lit) { lit = want; M5.Display.setBrightness(want); }
+
+    // the devices' connections are gone with the old way out
+    auto fresh = [&]() {
+      if (s_apIf) { esp_netif_napt_disable(s_apIf); esp_netif_napt_enable(s_apIf); }
+      if (s_old) s_old->clear();
+      s_oldAt = t;
+    };
+#ifdef CONFIG_RELAY_CORES3
+    // ---- Wi-Fi, or the phone's Bluetooth when the Wi-Fi has no internet ----
+    {
+      static int64_t badAt = 0;
+      esp_netif_t *bt = dongle_netif();
+      const bool wifi = s_joined && s_net;
+      if (wifi || !bt) badAt = 0; else if (!badAt) badAt = t;
+      const bool want = badAt && (s_viaBt || t - badAt > 4000);  // not for the moment a change of Wi-Fi takes
+      if (want != s_viaBt) {
+        esp_netif_t *n = want ? bt : s_staIf;
+        esp_netif_set_default_netif(n);
+        esp_netif_dns_info_t d = {};
+        d.ip.type = ESP_IPADDR_TYPE_V4;
+        d.ip.u_addr.ip4.addr = esp_ip4addr_aton("8.8.8.8");
+        esp_netif_set_dns_info(n, ESP_NETIF_DNS_MAIN, &d);  // for the update from the net
+        s_viaBt = want;
+        fresh();
+        ev("the net now comes over %s", want ? "Bluetooth" : "Wi-Fi");
+        redraw = true;
+      }
+      dongle_rest(!s_viaBt && wifi);
+      s_lk.calm = s_viaBt && s_clients > 0;
+    }
+#endif
 
     // ---- which network ----
     auto act = [&](Links::Act a) {
@@ -840,9 +1003,7 @@ extern "C" void app_main(void) {
       s_evUp = false;
       s_lk.joined(t);
       s_lk.after_join(t);
-      if (s_apIf) { esp_netif_napt_disable(s_apIf); esp_netif_napt_enable(s_apIf); }  // what it knew of the other network
-      if (s_old) s_old->clear();
-      s_oldAt = t;
+      if (!s_viaBt) fresh();
       wifi_ap_record_t a;
       if (s_cur >= 0 && s_cur < s_nn && esp_wifi_sta_get_ap_info(&a) == ESP_OK && s_nets[s_cur].ch != a.primary) { s_nets[s_cur].ch = a.primary; save_nets(); }
       redraw = true;
@@ -859,11 +1020,16 @@ extern "C" void app_main(void) {
       if (esp_wifi_scan_start(&sc, false) != ESP_OK) s_scanning = false;
     }
     if (!s_scanning && !s_wantScan) act(s_lk.step(t, s_net, s_clients, s_mbD + s_mbU < 0.3f));
-    if (s_rebootAt && t >= s_rebootAt) esp_restart();
+    if (s_rebootAt && t >= s_rebootAt) {
+#ifdef CONFIG_RELAY_CORES3
+      dongle_bye();
+#endif
+      esp_restart();
+    }
 
     if (t - sec >= 1000) {
       const float ms = (float)(t - sec);
-      const uint32_t d = s_down, u = s_upB;
+      const uint32_t d = s_down, u = s_upB + up_bt();
       s_mbD = (d - d0) * 8 / ms / 1000;
       s_mbU = (u - u0) * 8 / ms / 1000;
       if (s_mbD > s_mbMax) s_mbMax = s_mbD;
@@ -874,13 +1040,18 @@ extern "C" void app_main(void) {
       if (pw++ % 5 == 0) {
         s_mvBat = M5.Power.getBatteryVoltage();
         s_mvUsb = M5.Power.getVBUSVoltage();
+#ifdef CONFIG_RELAY_CORES3
+        s_mvExt = (int)(M5.Power.Axp2101.getTSVoltage() * 1000);  // the 5 V line of DC socket and Grove
+#else
         s_mvExt = (int)M5.Power.getExtVoltage(m5::ext_PA);
+#endif
+        s_bat = M5.Power.getBatteryLevel();
         const auto c = M5.Power.isCharging();
         s_chg = c == m5::Power_Class::is_charging ? 1 : c == m5::Power_Class::is_discharging ? 0 : -1;
         if (M5.Power.getExtOutput()) { M5.Power.setExtOutput(false); ev("Grove 5 V was on - switched off"); }
         static int last = -2;
-        const int src = (s_mvUsb > 4000 ? 1 : 0) + (s_mvExt > 4000 ? 2 : 0);
-        if (src != last) { last = src; ev("power: USB %d mV, Grove %d mV, battery %d mV", (int)s_mvUsb, (int)s_mvExt, (int)s_mvBat); }
+        const int src = (s_mvUsb > 4000 ? 1 : 0) + (s_mvExt > 4000 ? 2 : 0) + (s_chg == 1 ? 4 : 0);
+        if (src != last) { last = src; ev("power: USB %d mV, Grove%s %d mV, battery %d mV, %s", (int)s_mvUsb, POWER_IN, (int)s_mvExt, (int)s_mvBat, s_chg == 1 ? "charging" : "not charging"); }
       }
       if (!okd && t > 30000) { okd = true; esp_ota_mark_app_valid_cancel_rollback(); }
       redraw = true;

@@ -781,3 +781,11 @@ JA.update({"STICKS3 RELAY": "スティック中継器", "SWITCH TO STICKS3 RELAY
 "3. Press WRITE. When it is done, press the side button once.": "3. 「書き込む」を押します。終わったら横のボタンを1回押します。",
 "4. Put the dongle back. The stick needs its own USB power.": "4. ドングルを戻します。スティックは別の USB 電源につないで使います。"})
 BIG.append("STICKS3 RELAY")
+JA.update({"CORES3 RELAY": "CoreS3 中継器", "SWITCH TO CORES3 RELAY": "CoreS3 中継器にする",
+"Program: relay with the USB dongle": "プログラム：USB ドングルつき中継",
+"The BLUETTI program on this CoreS3 is replaced. Write the relay?": "この CoreS3 の BLUETTI 用プログラムは消えます。中継用を書き込みますか？",
+"1. Unplug the Grove cable and the dongle from the CoreS3, wait 10 s.": "1. CoreS3 から Grove ケーブルとドングルを抜き、10 秒待ちます。",
+"2. Connect the CoreS3 to the Tab5 USB-A with a data cable, then press WRITE.": "2. データ用ケーブルで CoreS3 を Tab5 の USB-A につなぎ、「書き込む」を押します。",
+"3. Then unplug the cable, put the dongle on the CoreS3 and give it power.": "3. 終わったらケーブルを抜き、CoreS3 にドングルを挿して電源を入れます。"})
+BIG.append("CORES3 RELAY")
+JA.update({"Not found? Hold its reset button about 3 s until the green light comes on, WRITE again.": "見つからないときは、緑のランプが点くまでリセットボタンを約3秒押し、もう一度書き込みます。"})

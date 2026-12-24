@@ -13,3 +13,19 @@ A trial to see how much a chip that does nothing else can pass on.
 - Updates: the button on the stick's page (from GitHub), or from the Tab5 again.
 
 Build: ESP-IDF 5.4, `idf.py set-target esp32s3 && idf.py build`.
+
+## On a CoreS3 (with a Bluetooth dongle)
+
+The same program as an independent repeater, nothing to do with the Tab5 once written:
+
+- up to 3 Wi-Fi networks as above; when none of them has internet, the iPhone's **Bluetooth
+  tethering** through a USB Bluetooth dongle on the CoreS3's own USB-C socket. The link to
+  the iPhone is kept all the time (resting while the Wi-Fi works), so the change is quick.
+- Power from the Base DIN's DC socket (9-24 V) or the Grove port; the battery is charged from
+  it (200 mA, up to 4.1 V). The Grove port gives no 5 V out.
+- Write it from the Tab5: CORES3 RELAY. Take the Grove cable and the dongle off first.
+- Pair the iPhone on the screen: tap to the page "BT テザリング", "iPhone を登録する", open
+  Settings > Bluetooth on the iPhone, tap the iPhone in the list, compare the number.
+- Tap: next page. Held: screen off.
+
+Build: `idf.py -B build-c3 -DCORES3=1 -DSDKCONFIG=sdkconfig.c3 "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.cores3" build`.

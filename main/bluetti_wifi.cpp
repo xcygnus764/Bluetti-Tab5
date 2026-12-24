@@ -1,6 +1,7 @@
 #include "esp_attr.h"
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
+#include "ch_pick.h"
 #include "bluetti_wifi.h"
 #include "esp_random.h"
 #include "bluetti_dongle.h"
@@ -43,6 +44,8 @@ static void share_load();
 static bool s_big = false;  // started with the bigger Wi-Fi buffers
 static int s_freeKept = -1;  // NVS share/free: the last run had the radio to itself
 static void share_apply();
+static void share_ch_tick();
+static volatile int s_shCh = 6, s_staCh = 0;  // channel of the shared network / of the joined one
 static esp_netif_dns_info_t s_dns[2] = {};
 static esp_netif_t *s_staIf = nullptr;
 static int s_cur = 0;  // the slot being used / tried now
@@ -254,7 +257,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     {
       wifi_ap_record_t ap;
       int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
-      wev("wifi: joined %s ip %s rssi %d", wname(s_ssid), s_ip, rssi);
+      s_staCh = rssi ? ap.primary : 0;
+      wev("wifi: joined %s ip %s rssi %d ch %d", wname(s_ssid), s_ip, rssi, (int)s_staCh);
       s_evFails = 0;
     }
     // start SNTP once we have an IP so the clock auto-syncs over Wi-Fi
@@ -417,6 +421,7 @@ void bluetti_wifi_begin(void) {
 // UI loop, about once a second: while on the other network, look for the
 // preferred one every 3 minutes.
 void bluetti_wifi_tick(void) {
+  share_ch_tick();
   if (!s_avail || s_autoPref >= 0 || s_mode >= 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
   int64_t now = esp_timer_get_time();
   // Every 30 s: an iPhone's Personal Hotspot only shows for about 90 s while
@@ -687,6 +692,50 @@ static void share_load() {
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_share = v == 1;
   nvs_close(h);
 }
+// The channel of the shared network. Joined to a Wi-Fi it is that network's, there
+// is only one radio; without (the net comes over Bluetooth) the quietest of 1, 6, 11.
+static int share_ch_look(int now, int need) {  // blocks for ~2 s; `now` when nothing could be heard
+  for (int i = 0; i < 30 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
+  if (s_scanning || bluetti_wifi_real()) return now;
+  bluetti_wifi_scan_start();
+  for (int i = 0; i < 60 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
+  if (s_scanning || !s_ap_n || bluetti_wifi_real()) return now;
+  static ChSeen seen[20];
+  int n = 0;
+  for (int i = 0; i < s_ap_n && i < 20; i++) seen[n++] = {s_aps[i].primary, s_aps[i].rssi};
+  const int c = ch_pick(seen, n, now, need);
+  wev("wifi: sharing on channel %d  (%d networks around, load 1: %d  6: %d  11: %d)", c, n, ch_load(seen, n, 1), ch_load(seen, n, 6), ch_load(seen, n, 11));
+  return c;
+}
+static void share_ch_task(void *) {
+  // devices are joined: they drop out for some seconds, so only for a much better one
+  const int was = s_shCh, c = share_ch_look(was, s_apSta > 0 ? 50 : 20);
+  wifi_config_t cfg;
+  if (c != was && s_shareUp && !bluetti_wifi_real() && esp_wifi_get_config(WIFI_IF_AP, &cfg) == ESP_OK) {
+    cfg.ap.channel = (uint8_t)c;
+    if (esp_wifi_set_config(WIFI_IF_AP, &cfg) == ESP_OK) s_shCh = c;
+  }
+  s_shareBusy = false;
+  if (s_share != s_shareUp) share_apply();  // switched meanwhile
+  vTaskDelete(nullptr);
+}
+// About once a second: a look 60 s after the Wi-Fi was lost, and every 15 min while nobody is joined.
+static void share_ch_tick() {
+  static int64_t lost = 0, looked = 0;
+  if (!s_avail || !s_shareUp || s_shareBusy || bluetti_wifi_real() || bluetti_ble_is_quiet()) { if (bluetti_wifi_real() || !s_shareUp) lost = 0; return; }
+  const int64_t now = esp_timer_get_time();
+  if (!lost) {
+    lost = now;
+    uint8_t ch = 0;
+    wifi_second_chan_t sec;
+    if (esp_wifi_get_channel(&ch, &sec) == ESP_OK && ch >= 1 && ch <= 13) s_shCh = ch;  // where it was left
+    looked = 0;
+  }
+  if (looked ? s_apSta > 0 || now - looked < 900000000LL : now - lost < 60000000LL) return;
+  looked = now;
+  s_shareBusy = true;
+  if (xTaskCreate(share_ch_task, "share_ch", 4096, nullptr, 2, nullptr) != pdPASS) s_shareBusy = false;
+}
 static void share_task(void *) {
   while (s_share != s_shareUp && s_avail) {
     if (!s_share) {
@@ -714,7 +763,8 @@ static void share_task(void *) {
       snprintf((char *)c.ap.ssid, sizeof(c.ap.ssid), "%s", s_shSsid);
       c.ap.ssid_len = (uint8_t)strlen(s_shSsid);
       snprintf((char *)c.ap.password, sizeof(c.ap.password), "%s", s_shPass);
-      c.ap.channel = 6;  // while the Wi-Fi is joined somewhere: that network's channel
+      if (!bluetti_wifi_real()) s_shCh = share_ch_look(0, 0);
+      c.ap.channel = s_shCh >= 1 && s_shCh <= 13 ? s_shCh : 6;  // while the Wi-Fi is joined somewhere: that network's channel
       c.ap.authmode = WIFI_AUTH_WPA2_PSK;
       c.ap.max_connection = 4;
       c.ap.beacon_interval = 100;
@@ -771,6 +821,7 @@ void bluetti_wifi_free_note(bool f) {
   nvs_close(h);
   wev("wifi: next start with %s", f ? "the widest buffers (when sharing)" : "the usual buffers");
 }
+int bluetti_wifi_channel(void) { return bluetti_wifi_real() ? (int)s_staCh : s_shareUp ? (int)s_shCh : 0; }
 void bluetti_share_note(bool fast) {
   wifi_ap_record_t a;
   if (!fast) wev("wifi: sharing: nobody joined, normal power save");

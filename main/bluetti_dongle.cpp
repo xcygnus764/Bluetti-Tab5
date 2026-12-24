@@ -5,6 +5,7 @@
 #include "bluetti_web.h"
 #include "bluetti_wifi.h"
 #include "bt_le.h"
+#include "ch_pick.h"
 #include "bt_pan.h"
 
 #include <cstdarg>
@@ -681,10 +682,25 @@ static void run_link() {
   s_pan->onFrame = nif_rx;
   int64_t pairEnd = 0, at = 0;
   s_again = false;
+  int apartFrom = -1;
+  int64_t apartAt = 0;
   while (!s_gone && !s_again) {
     pump(20);
     ctl_send();
     const int64_t ms = esp_timer_get_time() / 1000;
+    if (ms - apartAt > 3000) {  // Bluetooth keeps off the channel the Tab5's Wi-Fi is on
+      apartAt = ms;
+      const int w = bluetti_wifi_channel();
+      if (w != apartFrom) {
+        uint8_t mp[10], lm[5];
+        ch_bt_map(w, mp);
+        ch_le_map(w, lm);
+        send_cmd(0x0C3F, mp, 10);
+        if (s_i.le) send_cmd(0x2014, lm, 5);
+        apartFrom = w;
+        evlog("dongle: keeps off Wi-Fi channel %d", w);
+      }
+    }
     if (s_reqPair) {
       s_reqPair = false;
       c.setWant(false);

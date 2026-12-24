@@ -7201,7 +7201,9 @@ static void showShare() {
   sidebar(scr, true);
   lbl(scr, "SHARE THE NET", C_CYAN, &lv_font_montserrat_48, 250, 56);
   static int s_sig;
+  static int s_chSig;
   s_sig = shareSig();
+  s_chSig = bluetti_share_channel() | (bluetti_share_ch_busy() ? 64 : 0);
   const bool on = bluetti_share_on(), up = bluetti_share_running();
   lv_obj_t *t = lbl(scr, "Other devices join the Tab5's own Wi-Fi and use its net: home Wi-Fi, the phone or Bluetooth, whichever works.", C_LIGHT, &lv_font_montserrat_20, 250, 122);
   lv_obj_set_width(t, 1000);
@@ -7225,6 +7227,14 @@ static void showShare() {
     if (qr) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 880, 280);
     if (!bluetti_share_big()) lbl(scr, "Faster after a restart of the Tab5", C_AMBER, &lv_font_montserrat_20, 250, 532);
     lbl(scr, "Join by camera", C_DIM, &lv_font_montserrat_20, 900, 252);
+    const bool tied = bluetti_wifi_real(), chBusy = bluetti_share_ch_busy();
+    lv_obj_t *fb = tetherBtn(scr, 566, 186, 420, chBusy ? "Looking around..." : "FIND A FREE CHANNEL", tied || chBusy ? C_GRAY : C_CYAN, false);
+    if (!tied && !chBusy) clk(fb, [](lv_event_t *) { if (bluetti_share_ch_find()) bluetti_sound_error(); else showShare(); }, LV_EVENT_CLICKED, nullptr);
+    int l[3];
+    if (tied) snprintf(b, sizeof(b), "Channel %d: the one of the joined Wi-Fi", bluetti_share_channel());
+    else if (bluetti_share_ch_loads(l)) snprintf(b, sizeof(b), "Channel %d   (crowded: 1: %d   6: %d   11: %d)", bluetti_share_channel(), l[0], l[1], l[2]);
+    else snprintf(b, sizeof(b), "Channel %d", bluetti_share_channel());
+    lbl(scr, b, C_LIGHT, &lv_font_montserrat_20, 250, 570);
   } else if (bluetti_share_error()[0]) {
     snprintf(b, sizeof(b), "Did not start: %s", bluetti_share_error());
     lbl(scr, b, C_AMBER, &lv_font_montserrat_28, 250, 290);
@@ -7235,7 +7245,7 @@ static void showShare() {
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
-  g_screenTick = []() { if (shareSig() != s_sig && !uiBusy()) showShare(); };
+  g_screenTick = []() { if ((shareSig() != s_sig || (bluetti_share_channel() | (bluetti_share_ch_busy() ? 64 : 0)) != s_chSig) && !uiBusy()) showShare(); };
 }
 // SPEED TEST: the internet to the Tab5; the other two legs on the page /speed
 static void showSpeed() {

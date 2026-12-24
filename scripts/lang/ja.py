@@ -808,3 +808,5 @@ JA.update({"USB HOTSPOT": "USB テザリング", "the iPhone's net over the cabl
 "The iPhone is charged from the Tab5: give the Tab5 power.": "iPhone は Tab5 から充電されます。Tab5 に電源をつないで使ってください。"})
 BIG.append("USB HOTSPOT")
 JA.update({"An iPhone is on USB-A, not the dongle": "USB-A には iPhone がつながっています（ドングルではありません）"})
+JA.update({"FIND A FREE CHANNEL": "空いているチャンネルを探す", "Looking around...": "調べています…", "Channel %d: the one of the joined Wi-Fi": "チャンネル %d（つないでいる Wi-Fi と同じ）",
+"Channel %d   (crowded: 1: %d   6: %d   11: %d)": "チャンネル %d（混み具合  1：%d  6：%d  11：%d、小さいほど空き）", "Channel %d": "チャンネル %d"})

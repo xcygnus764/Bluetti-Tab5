@@ -780,12 +780,19 @@ static void share_load() {
 }
 // The channel of the shared network. Joined to a Wi-Fi it is that network's, there
 // is only one radio; without (the net comes over Bluetooth) the quietest of 1, 6, 11.
+static int phone_ch() {  // the phone's Wi-Fi is wanted too: its channel, 0 = free to choose (also when the phone hangs on the cable)
+  if (s_mode != 5 || s_hs < 0 || !s_slotCh[s_hs] || (bluetti_dongle_usb() && s_btNet)) return 0;
+  return s_slotCh[s_hs];
+}
+static int s_chLoad[3] = {-1, -1, -1};
+static volatile bool s_chAsked = false;  // by hand
+static volatile bool s_chBusy = false;
 static int share_ch_look(int now, int need) {  // blocks for ~2 s; `now` when nothing could be heard
   for (int i = 0; i < 30 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
   if (s_scanning || bluetti_wifi_real()) return now;
   // The phone's Wi-Fi is wanted too (multihoming): wait on its channel. It is found there
   // without leaving the devices, and they stay joined when it comes.
-  if (s_mode == 5 && s_hs >= 0 && s_slotCh[s_hs]) return s_slotCh[s_hs];
+  if (phone_ch() && !s_chAsked) return phone_ch();
   bluetti_wifi_scan_start();
   for (int i = 0; i < 60 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
   if (s_scanning || !s_ap_n || bluetti_wifi_real()) return now;
@@ -793,17 +800,19 @@ static int share_ch_look(int now, int need) {  // blocks for ~2 s; `now` when no
   int n = 0;
   for (int i = 0; i < s_ap_n && i < 20; i++) seen[n++] = {s_aps[i].primary, s_aps[i].rssi};
   const int c = ch_pick(seen, n, now, need);
+  for (int k = 0; k < 3; k++) s_chLoad[k] = ch_load(seen, n, 1 + 5 * k);
   wev("wifi: sharing on channel %d  (%d networks around, load 1: %d  6: %d  11: %d)", c, n, ch_load(seen, n, 1), ch_load(seen, n, 6), ch_load(seen, n, 11));
   return c;
 }
 static void share_ch_task(void *) {
   // devices are joined: they drop out for some seconds, so only for a much better one
-  const int was = s_shCh, c = share_ch_look(was, s_apSta > 0 ? 50 : 20);
+  const int was = s_shCh, c = share_ch_look(was, s_chAsked ? 5 : s_apSta > 0 ? 50 : 20);
   wifi_config_t cfg;
   if (c != was && s_shareUp && !bluetti_wifi_real() && esp_wifi_get_config(WIFI_IF_AP, &cfg) == ESP_OK) {
     cfg.ap.channel = (uint8_t)c;
     if (esp_wifi_set_config(WIFI_IF_AP, &cfg) == ESP_OK) s_shCh = c;
   }
+  s_chAsked = s_chBusy = false;
   s_shareBusy = false;
   if (s_share != s_shareUp) share_apply();  // switched meanwhile
   vTaskDelete(nullptr);
@@ -834,6 +843,10 @@ static void share_ch_tick() {
     if (esp_wifi_get_channel(&ch, &sec) == ESP_OK && ch >= 1 && ch <= 13) s_shCh = ch;  // where it was left
     looked = 0;
   }
+  static bool cable = false;  // the phone has just been plugged in: its Wi-Fi channel is not wanted any more, look at once
+  const bool c = bluetti_dongle_usb() && s_btNet;
+  if (c && !cable) { looked = 0; lost = now - 57000000LL; }
+  cable = c;
   if (looked ? s_apSta > 0 || now - looked < 900000000LL : now - lost < 60000000LL) return;
   looked = now;
   s_shareBusy = true;
@@ -868,7 +881,7 @@ static void share_task(void *) {
       snprintf((char *)c.ap.password, sizeof(c.ap.password), "%s", s_shPass);
       // not in the first minute: the search for the home network comes first, share_ch_tick() looks later
       if (!bluetti_wifi_real() && esp_timer_get_time() > 60000000LL) s_shCh = share_ch_look(0, 0);
-      else if (!bluetti_wifi_real() && s_mode == 5 && s_hs >= 0 && s_slotCh[s_hs]) s_shCh = s_slotCh[s_hs];  // the phone's: nobody has to move when it is joined
+      else if (!bluetti_wifi_real() && phone_ch()) s_shCh = phone_ch();  // the phone's: nobody has to move when it is joined
       c.ap.channel = s_shCh >= 1 && s_shCh <= 13 ? s_shCh : 6;  // while the Wi-Fi is joined somewhere: that network's channel
       c.ap.authmode = WIFI_AUTH_WPA2_PSK;
       c.ap.max_connection = 4;
@@ -911,6 +924,20 @@ static void share_apply() {
   if (s_shareBusy || !s_avail) return;
   s_shareBusy = true;
   if (xTaskCreate(share_task, "share", 4096, nullptr, 2, nullptr) != pdPASS) s_shareBusy = false;
+}
+int bluetti_share_ch_find(void) {
+  if (!s_shareUp) return 3;
+  if (bluetti_wifi_real()) return 1;
+  if (s_shareBusy || s_scanning) return 2;
+  s_shareBusy = s_chAsked = s_chBusy = true;
+  if (xTaskCreate(share_ch_task, "share_ch", 4096, nullptr, 2, nullptr) != pdPASS) { s_shareBusy = s_chAsked = s_chBusy = false; return 2; }
+  return 0;
+}
+bool bluetti_share_ch_busy(void) { return s_chBusy; }
+int bluetti_share_channel(void) { return bluetti_wifi_channel(); }
+bool bluetti_share_ch_loads(int out[3]) {
+  for (int k = 0; k < 3; k++) out[k] = s_chLoad[k];
+  return s_chLoad[0] >= 0;
 }
 void bluetti_share_set(bool on) {
   if (!s_shSsid[0]) share_load();

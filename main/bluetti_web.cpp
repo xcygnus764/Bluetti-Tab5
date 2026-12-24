@@ -1356,6 +1356,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
   const bool b40 = bluetti_wifi_ht40();
   h += std::string("<hr><h3>無線チップ（C6）を調べる</h3><p>どこで詰まっているかを数字で出します（約 1 分、30〜60 MB）。</p><button class=b id=cb onclick=det()>くわしく測る</button><pre id=co style='white-space:pre-wrap'></pre><p>電波の幅：いま ") +
        (b40 ? "40 MHz（前の設定）" : "20 MHz") + "</p><button class=b id=sw onclick=bw(" + (b40 ? "20" : "40") + ")>" + (b40 ? "20 MHz にする" : "40 MHz（前の設定）にして比べる") + "</button>";
+  h += "<h3>空いているチャンネル</h3><p>まわりの Wi-Fi を調べて、1・6・11 のうち一番空いているものに変えます。つないでいる機器は数秒切れます。</p><button class=b id=chb onclick=chf()>探して変える</button><p id=cho></p>";
   h += "<h3>ドングルを静かにして比べる</h3><p>ドングルを挿し、スマホの Wi-Fi につながってから押してください（約 2 分半、60〜100 MB）。</p><button class=b id=sb onclick=sweep()>順に測る</button><pre id=so style='white-space:pre-wrap'></pre>";
   h += "<script>"
        "const $=i=>document.getElementById(i),mb=x=>(x/1000).toFixed(1)+' Mbps',nap=t=>new Promise(r=>setTimeout(r,t));"
@@ -1374,6 +1375,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "for(let i=0;i<8;i++){const q=(i%4==1||i%4==2)?1:0;try{await fetch('/speed/net?hold='+(q?1:2))}catch(e){}await nap(1200);put('d'+q,await dl('/speed/data',1,5000));await nap(500);put('e'+q,await dl(BIN,3,7000));await nap(500)}"
        "try{await fetch('/speed/net?hold=0&on='+av(r.d0)+'&off='+av(r.d1)+'&ion='+av(r.e0)+'&ioff='+av(r.e1))}catch(e){}$('ab').disabled=$('go').disabled=false}"
        "const c6=async u=>{try{return await(await fetch('/speed/c6?do='+u,{headers:{'X-DP':'1'}})).text()}catch(e){return ''}};"
+       "async function chf(){const b=$('chb'),o=$('cho');b.disabled=true;o.textContent='調べています…';let t=await c6('chfind');if(t=='ok'){for(let i=0;i<15;i++){await nap(2000);t=await c6('chsay');if(t&&t!='busy')break}}o.textContent=(t&&t!='busy')?t:'つながるまで待って、もう一度押してください';b.disabled=false}"
        "async function det(){const B=['cb','go','ab','sw'];B.forEach(i=>$(i).disabled=true);const o=$('co');o.textContent='';const add=t=>o.textContent+=t+'\\n';const s=await c6('start');"
        "if(s!='ok'){add(s=='old'?'C6 のプログラムが古いので測れません（C6 RADIO で 2.13.83 を書き込んでください）':'C6 から答えがありません');B.forEach(i=>$(i).disabled=false);return}"
        "add('測定中（約 1 分）…');let r='';const one=async(t,w,f)=>{await c6('start');const k=Math.round(await f());r+='■ '+t+'　'+mb(k)+'\\n'+await c6('tell&what='+w+'&k='+k)+'\\n\\n';o.textContent=r;await nap(1500)};"
@@ -1412,6 +1414,18 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
   if (!strcmp(d, "rest") || !strcmp(d, "back")) {
     bluetti_dongle_quiet(d[0] == 'r' ? 20 : 0);
     return httpd_resp_sendstr(req, "ok");
+  }
+  if (!strcmp(d, "chfind") || !strcmp(d, "chsay")) {
+    char t[160];
+    if (d[2] == 'f') {
+      const int r = bluetti_share_ch_find();
+      return httpd_resp_sendstr(req, r == 0 ? "ok" : r == 1 ? "いまは Wi-Fi につながっているので、その Wi-Fi と同じチャンネルになります" : r == 3 ? "ネットの中継がオフです" : "いまは調べられません。少し待ってください");
+    }
+    int l[3];
+    if (bluetti_share_ch_busy()) return httpd_resp_sendstr(req, "busy");
+    if (!bluetti_share_ch_loads(l)) snprintf(t, sizeof(t), "いま %d", bluetti_share_channel());
+    else snprintf(t, sizeof(t), "いま %d（混み具合  1：%d  6：%d  11：%d、小さいほど空き）", bluetti_share_channel(), l[0], l[1], l[2]);
+    return httpd_resp_sendstr(req, t);
   }
   if (!strncmp(d, "calm", 4)) {  // calm0..3, or calm = what is it now
     if (d[4] >= '0' && d[4] <= '3') bluetti_dongle_calm(d[4] - '0', 60);

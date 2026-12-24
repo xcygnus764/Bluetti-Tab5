@@ -367,6 +367,23 @@ static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
     default: break;
   }
 }
+// 0, 1, 2 = channel 1, 6 or 11 has the least around it
+static int s_load[3] = {-1, -1, -1};
+static int quietest(const wifi_ap_record_t *l, int n, int sum[3]) {
+  int best = 0;
+  sum[0] = sum[1] = sum[2] = 0;
+  for (int k = 0; k < 3; k++) {
+    const int c = 1 + 5 * k;
+    for (int i = 0; i < n; i++) {
+      const int d = l[i].primary > c ? l[i].primary - c : c - l[i].primary;
+      if (d < 4 && l[i].rssi > -90) sum[k] += (l[i].rssi + 90) * (4 - d);
+    }
+    if (sum[k] < sum[best]) best = k;
+  }
+  for (int k = 0; k < 3; k++) s_load[k] = sum[k];
+  return best;
+}
+static volatile int s_wantCh = 0;  // look for the quietest channel: 1 asked for, 2 the search runs
 static void wifi_begin() {
   s_apIf = esp_netif_create_default_wifi_ap();
   s_staIf = esp_netif_create_default_wifi_sta();
@@ -405,15 +422,8 @@ static void wifi_begin() {
       vTaskDelay(150);  // on_event() has fetched the list
       const wifi_ap_record_t *l = s_aps;
       const int n = s_apsN;
-      int best = 0, sum[3] = {0, 0, 0};
-      for (int k = 0; k < 3; k++) {
-        const int c = 1 + 5 * k;
-        for (int i = 0; i < n; i++) {
-          const int d = l[i].primary > c ? l[i].primary - c : c - l[i].primary;
-          if (d < 4 && l[i].rssi > -90) sum[k] += (l[i].rssi + 90) * (4 - d);
-        }
-        if (sum[k] < sum[best]) best = k;
-      }
+      int sum[3];
+      const int best = quietest(l, n, sum);
       s_ch = (uint8_t)(1 + 5 * best);
       ev("channel %d chosen (load of 1, 6, 11: %d, %d, %d)", s_ch, sum[0], sum[1], sum[2]);
     }
@@ -521,6 +531,7 @@ button,input{font-size:1rem;padding:12px;border-radius:10px;border:1px solid #3a
 <button onclick=scan()>さがす</button><div id=l></div>
 <input id=s placeholder="ネットワーク名" autocapitalize=off autocorrect=off><input id=p type=password placeholder="そのパスワード" autocapitalize=off autocorrect=off autocomplete=off>
 <label><input type=checkbox style="width:auto" onchange="$('p').type=this.checked?'text':'password'"> パスワードを見る</label><br><button class=go onclick=save()>追加する</button> <span id=m></span>
+<h2>空いているチャンネル</h2><p><small>まわりの Wi-Fi を調べて、1・6・11 のうち一番空いているものに変えます。Wi-Fi のネットの元につながっている間は、その Wi-Fi と同じチャンネルになります。つないでいる機器は数秒切れます。</small></p><button class=go id=chb onclick=chf()>探して変える</button> <span id=cho></span>
 <h2>2. 速度テスト</h2><button class=go id=go onclick=test()>はじめる</button><p>)H" ITSELF R"H( → この機器：<b id=b>-</b></p><p>インターネット → この機器：<b id=c>-</b></p>
 <h2>記録</h2><button onclick=log()>見る</button><pre id=g></pre>
 <h2>プログラムの更新</h2><button class=go id=nb onclick=net()>ネットから更新</button> <span id=nu></span><p><small>ファイルから更新（パソコン向け）</small></p><input type=file id=f><button onclick=up()>更新する</button> <span id=u></span>
@@ -536,6 +547,8 @@ async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;c
 const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+'?x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();for(;;){const v=await d.read();if(v.done)break;got+=v.value.length;const t=performance.now();if(!t0&&t-s>1500){t0=t;base=got}}}}catch(e){}};
 await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}
 async function test(){$('go').disabled=true;$('b').textContent='測定中…';$('c').textContent='-';const b=await dl('/data',1,8000);$('b').textContent=mb(b);await nap(1000);$('c').textContent='測定中…';const c=await dl('https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/beta/bluetti-tab5.bin',3,10000);$('c').textContent=mb(c);try{await fetch('/st?b='+Math.round(b)+'&c='+Math.round(c))}catch(e){}$('go').disabled=false}
+const chs=j=>'いま '+j.ch+(j.l[0]<0?'':'（混み具合  1：'+j.l[0]+'  6：'+j.l[1]+'  11：'+j.l[2]+'、小さいほど空き）');
+async function chf(){$('chb').disabled=true;$('cho').textContent='調べています…';let s='つながるまで待って、もう一度押してください';try{let j=await(await fetch('/ch',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();if(j.tied)s='いまは Wi-Fi のネットの元と同じチャンネル（'+j.ch+'）です';else for(let i=0;i<15;i++){await nap(2000);try{j=await(await fetch('/ch')).json();if(!j.busy){s=chs(j);break}}catch(e){}}}catch(e){}$('cho').textContent=s;$('chb').disabled=false}
 async function log(){try{$('g').textContent=await(await fetch('/log')).text()}catch(e){}}
 async function net(){$('nb').disabled=true;$('nu').textContent='確かめています…';try{await fetch('/net',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}
 for(let i=0;i<200;i++){await nap(1000);try{const j=await(await fetch('/net')).json();if(j.st==1){$('nu').textContent='ダウンロード中 '+j.pct+'%';continue}$('nu').textContent=j.st==2?'もう最新です':j.st==3?'できました。再起動します。1 分ほどで Wi-Fi が戻ります':'更新できませんでした：'+j.why;break}catch(e){}}$('nb').disabled=false}
@@ -847,10 +860,24 @@ static esp_err_t h_net(httpd_req_t *r) {  // POST: start, GET: how it goes
   snprintf(b, sizeof(b), "{\"st\":%d,\"pct\":%d,\"why\":\"%s\"}", (int)s_upSt, (int)s_upPct, s_upWhy);
   return json(r, b);
 }
+static esp_err_t h_ch(httpd_req_t *r) {  // POST: look for the quietest channel and go there; GET: where we are
+  if (!from_ap(r)) return ESP_OK;
+  uint8_t ch = 0;
+  wifi_second_chan_t c2;
+  esp_wifi_get_channel(&ch, &c2);
+  if (r->method == HTTP_POST) {
+    char ct[40] = "";
+    if (httpd_req_get_hdr_value_str(r, "Content-Type", ct, sizeof(ct)) != ESP_OK || strncmp(ct, "application/json", 16)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "type");
+    if (!s_joined && !s_wantCh) s_wantCh = 1;
+  }
+  char b[120];
+  snprintf(b, sizeof(b), "{\"ch\":%d,\"tied\":%d,\"busy\":%d,\"l\":[%d,%d,%d]}", ch, s_joined ? 1 : 0, s_wantCh ? 1 : 0, s_load[0], s_load[1], s_load[2]);
+  return json(r, b);
+}
 static void web_begin() {
   httpd_config_t c = HTTPD_DEFAULT_CONFIG();
   c.stack_size = 8192;
-  c.max_uri_handlers = 14;
+  c.max_uri_handlers = 18;
   c.lru_purge_enable = true;
   c.recv_wait_timeout = 8;
   httpd_handle_t h = nullptr;
@@ -871,6 +898,8 @@ static void web_begin() {
   on("/update", HTTP_POST, h_update);
   on("/net", HTTP_POST, h_net);
   on("/net", HTTP_GET, h_net);
+  on("/ch", HTTP_POST, h_ch);
+  on("/ch", HTTP_GET, h_ch);
 }
 
 // ---------------- screen ----------------
@@ -1091,6 +1120,29 @@ extern "C" void app_main(void) {
     }
     if (s_evDown) { s_evDown = 0; s_lk.down(t); redraw = true; }
     if (s_goNet >= 0 && !s_look) { const int k = s_goNet; s_goNet = -1; if (!s_joined || k != s_cur) act(s_lk.go(t, k)); }
+    // ---- the quietest channel: by hand, and once when the net begins to come over USB or
+    // Bluetooth while nothing binds us to the Wi-Fi's channel ----
+    static bool viaWas = false;
+    if (s_viaBt && !viaWas && !s_wantCh) s_wantCh = 1;
+    viaWas = s_viaBt;
+    if (s_wantCh && s_joined) s_wantCh = 0;
+    if (s_wantCh == 1 && !s_scanning && !s_wantScan && s_lk.st != Links::JOINING) { s_wantCh = 2; s_wantScan = true; }
+    else if (s_wantCh == 2 && !s_scanning && !s_wantScan) {
+      int sum[3];
+      const int c = 1 + 5 * quietest(s_aps, s_apsN, sum);
+      uint8_t ch = 0;
+      wifi_second_chan_t c2;
+      esp_wifi_get_channel(&ch, &c2);
+      const int now = ch == 1 || ch == 6 || ch == 11 ? sum[(ch - 1) / 5] : 100000;
+      wifi_config_t g;
+      const bool go = c != ch && sum[(c - 1) / 5] < now && s_apsN > 0;
+      if (go && esp_wifi_get_config(WIFI_IF_AP, &g) == ESP_OK) {
+        g.ap.channel = (uint8_t)c;
+        esp_wifi_set_config(WIFI_IF_AP, &g);
+      }
+      ev("channel %d %s (load of 1, 6, 11: %d, %d, %d)", go ? c : ch, go ? "chosen" : "stays", sum[0], sum[1], sum[2]);
+      s_wantCh = 0;
+    }
     if (s_wantScan && !s_scanning && s_lk.st != Links::JOINING) {
       s_apsN = 0;
       wifi_scan_config_t sc = {};

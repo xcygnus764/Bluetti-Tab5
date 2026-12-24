@@ -82,6 +82,10 @@ void bluetti_share_note(bool fast);  // one log line: full speed for the sharing
 const char *bluetti_share_ssid(void);      // made on this Tab5, never logged
 const char *bluetti_share_pass(void);
 const char *bluetti_share_error(void);
+int bluetti_share_ch_find(void);  // look for the quietest channel now: 0 begun, 1 not possible (joined to a Wi-Fi), 2 busy, 3 not sharing
+bool bluetti_share_ch_busy(void);
+int bluetti_share_channel(void);
+bool bluetti_share_ch_loads(int out[3]);  // how much was around 1, 6 and 11 at the last look
 int bluetti_wifi_signal_stations(void);    // phones on it now
 
 #ifdef __cplusplus

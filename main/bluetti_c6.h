@@ -15,6 +15,7 @@ typedef enum {
 } c6fw_state_t;
 
 void bluetti_c6_bt_on(void);         // switch on the C6 Bluetooth controller (esp-hosted >= 2.5.2 starts it off)
+bool bluetti_c6_bt_off(void);         // for the speed test: off until the Tab5 restarts
 void bluetti_c6_probe(void);          // read the C6 version (call once the BLE host is synced)
 const char *bluetti_c6_version(void); // "2.13.80", "old" (factory, no version), "" = not read yet
 int bluetti_c6_links(void);           // BLE links the C6 holds: 3 (factory / standard), 5 or 8 (our builds)

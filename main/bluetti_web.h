@@ -4,6 +4,7 @@
 // so Siri can switch AC/DC, read status, switch the shown unit, and dim the
 // external light. Started once Wi-Fi has an IP.
 #pragma once
+void bluetti_web_tick(void);  // about once a second
 
 #ifdef __cplusplus
 extern "C" {

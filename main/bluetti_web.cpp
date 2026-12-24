@@ -2,6 +2,7 @@
 #include "bluetti_power.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "bluetti_power.h"
 #include "esp_attr.h"
 #include "bluetti_web.h"
@@ -1355,6 +1356,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
   const bool b40 = bluetti_wifi_ht40();
   h += std::string("<hr><h3>無線チップ（C6）を調べる</h3><p>どこで詰まっているかを数字で出します（約 1 分、30〜60 MB）。</p><button class=b id=cb onclick=det()>くわしく測る</button><pre id=co style='white-space:pre-wrap'></pre><p>電波の幅：いま ") +
        (b40 ? "40 MHz（前の設定）" : "20 MHz") + "</p><button class=b id=sw onclick=bw(" + (b40 ? "20" : "40") + ")>" + (b40 ? "20 MHz にする" : "40 MHz（前の設定）にして比べる") + "</button>";
+  h += "<h3>設定を変えながら測る</h3><p>送信の強さ・画面・C6 の Bluetooth を順に変えて比べます（約 1 分半、最後に Tab5 が再起動します）。</p><button class=b id=sb onclick=sweep()>順に測る</button><pre id=so style='white-space:pre-wrap'></pre>";
   h += "<script>"
        "const $=i=>document.getElementById(i),mb=x=>(x/1000).toFixed(1)+' Mbps',nap=t=>new Promise(r=>setTimeout(r,t));"
        "async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;const s=performance.now();const stop=setTimeout(()=>ac.abort(),ms);"
@@ -1375,13 +1377,27 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "async function det(){const B=['cb','go','ab','sw'];B.forEach(i=>$(i).disabled=true);const o=$('co');o.textContent='';const add=t=>o.textContent+=t+'\\n';const s=await c6('start');"
        "if(s!='ok'){add(s=='old'?'C6 のプログラムが古いので測れません（C6 RADIO で 2.13.83 を書き込んでください）':'C6 から答えがありません');B.forEach(i=>$(i).disabled=false);return}"
        "add('測定中（約 1 分）…');let r='';const one=async(t,w,f)=>{await c6('start');const k=Math.round(await f());r+='■ '+t+'　'+mb(k)+'\\n'+await c6('tell&what='+w+'&k='+k)+'\\n\\n';o.textContent=r;await nap(1500)};"
-       "await one('Tab5 → この機器',1,()=>dl('/speed/data',1,7000));await c6('ant2');await nap(1500);await one('Tab5 → この機器（前のアンテナの状態）',4,()=>dl('/speed/data',1,7000));await c6('ant0');await nap(1500);await one('インターネット → この機器',2,()=>dl(BIN,3,9000));"
+       "await one('Tab5 → この機器',1,()=>dl('/speed/data',1,7000));await one('インターネット → この機器',2,()=>dl(BIN,3,9000));"
        "await one('インターネット → Tab5',3,async()=>{let a=0;try{await fetch('/speed/net?start=1');for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1)break}}catch(e){}return a});"
        "add('おわり');B.forEach(i=>$(i).disabled=false)}"
+       "async function sweep(){if(!confirm('約 1 分半、設定を変えながら測ります。最後に Tab5 が再起動します。はじめますか？'))return;const B=['cb','go','ab','sw','sb'];B.forEach(i=>$(i).disabled=true);const o=$('so');"
+       "if(await c6('start')!='ok'){o.textContent='C6 から答えがありません';B.forEach(i=>$(i).disabled=false);return}let r='';o.textContent='測定中…';"
+       "const one=async(t,w)=>{await nap(1500);await c6('start');const k=Math.round(await dl('/speed/data',1,7000));r+=t+'　'+mb(k)+'\\n　'+await c6('tell&what='+w+'&k='+k)+'\\n';o.textContent=r+'測定中…'};"
+       "await one('① ふだん',5);await c6('pw&v=60');await one('② 送信の強さ 15 dBm',6);await c6('pw&v=40');await one('③ 送信の強さ 10 dBm',7);await c6('pw&v=20');await one('④ 送信の強さ 5 dBm',8);await c6('pw&v=80');"
+       "await c6('dark');await one('⑤ 画面の明かりを消す',9);await c6('lit');await one('⑥ ふだん（2 回目）',10);const b=await c6('btoff');if(b=='ok')await one('⑦ C6 の Bluetooth を切る',11);else r+='⑦ C6 の Bluetooth を切れませんでした\\n';"
+       "o.textContent=r+'おわり（Tab5 が再起動します。この画面は開いたままで撮れます）';await c6('reboot')}"
        "async function bw(n){if(!confirm('Tab5 を再起動して、電波の幅を切り替えますか？'))return;$('co').textContent=await c6('bw'+n)=='ok'?'再起動しています。1 分ほどたって Wi-Fi がつながったら、もう一度「くわしく測る」を押してください':'切り替えできませんでした'}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 extern "C" int bluetti_antenna(int how);  // main.cpp
+extern "C" void bluetti_light_test(bool off);
+static volatile int64_t s_sweepAt = 0;
+void bluetti_web_tick(void) {  // about once a second: the page was closed in the middle of the sweep
+  if (!s_sweepAt || esp_timer_get_time() - s_sweepAt < 40000000LL) return;
+  s_sweepAt = 0;
+  bluetti_light_test(false);
+  esp_wifi_set_max_tx_power(80);
+}
 // The C6 in numbers: ?do=start | tell&what=1..4&k=<kbps the device measured> | rest (dongle) | ant0 | ant2 (antenna switch held / as before) | bw40 | bw20 (restarts).
 // Only from our own page: the extra header keeps other sites out.
 static esp_err_t h_speedc6(httpd_req_t *req) {
@@ -1415,6 +1431,31 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
     }
     return httpd_resp_sendstr(req, t);
   }
+  if (!strcmp(d, "pw") || !strcmp(d, "dark")) s_sweepAt = esp_timer_get_time();
+  // the sweep: pw=<quarter dBm>, light=0/1, Bluetooth of the C6 off, restart at the end
+  if (!strcmp(d, "pw")) {
+    const int p = httpd_query_key_value(q, "v", v, sizeof(v)) == ESP_OK ? atoi(v) : 80;
+    const esp_err_t e = esp_wifi_set_max_tx_power((int8_t)(p < 8 ? 8 : p > 80 ? 80 : p));
+    int8_t now = 0;
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    esp_wifi_get_max_tx_power(&now);
+    esp_wifi_get_ps(&ps);
+    char m[80];
+    snprintf(m, sizeof(m), "c6 test: send power %d.%02d dBm (%s), power save %d", now / 4, now % 4 * 25, esp_err_to_name(e), (int)ps);
+    ui_event(-1, m, "");
+    return httpd_resp_sendstr(req, e == ESP_OK ? "ok" : "no");
+  }
+  if (!strcmp(d, "dark") || !strcmp(d, "lit")) {
+    bluetti_light_test(d[0] == 'd');
+    return httpd_resp_sendstr(req, "ok");
+  }
+  if (!strcmp(d, "btoff")) return httpd_resp_sendstr(req, bluetti_c6_bt_off() ? "ok" : "no");
+  if (!strcmp(d, "reboot")) {
+    httpd_resp_sendstr(req, "ok");
+    vTaskDelay(pdMS_TO_TICKS(800));
+    bluetti_dongle_bye();
+    esp_restart();
+  }
   if (!strcmp(d, "bw40") || !strcmp(d, "bw20")) {
     bluetti_wifi_ht40_set(d[2] == '4');
     httpd_resp_sendstr(req, "ok");
@@ -1430,9 +1471,9 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
   const unsigned air = s.ms ? (unsigned)((uint64_t)s.rtt_ms * 100 / s.ms) : 0, wt = s.ms ? s.wait_ms * 100 / s.ms : 0;
   char as[12] = "-";
   if (air <= 100) snprintf(as, sizeof(as), "%u%%", air);  // the driver's sum is wrong right after a start
-  static const char *const W[] = {"?", "Tab5 -> device", "internet -> device", "internet -> Tab5", "Tab5 -> device, antenna not held"};
+  static const char *const W[] = {"?", "Tab5 -> device", "internet -> device", "internet -> Tab5", "Tab5 -> device, antenna not held", "as usual", "15 dBm", "10 dBm", "5 dBm", "backlight off", "as usual again", "C6 Bluetooth off"};
   char m[230];
-  snprintf(m, sizeof(m), "c6 test: %s %d.%d Mbps, core busy %u%% (wifi %u recv %u send %u sdio %u other %u), waits %u%% %u pk, given up %u", W[what >= 1 && what <= 4 ? what : 0], k / 1000, k / 100 % 10,
+  snprintf(m, sizeof(m), "c6 test: %s %d.%d Mbps, core busy %u%% (wifi %u recv %u send %u sdio %u other %u), waits %u%% %u pk, given up %u", W[what >= 1 && what <= 11 ? what : 0], k / 1000, k / 100 % 10,
            (unsigned)(s.idle > 1000 ? 0 : (1000 - s.idle) / 10), (unsigned)s.wifi / 10, (unsigned)s.recv / 10, (unsigned)s.send / 10, (unsigned)s.sdio / 10, (unsigned)s.other / 10, wt, (unsigned)s.waited, (unsigned)s.dropped);
   ui_event(-1, m, "");
   snprintf(m, sizeof(m), "c6 test: pk %u ap %u sta %u up; air %u%%, %u bursts, %u.%u pk each, again %u%%, no cts %u no ack %u; ap %d dBm %uMHz phy %u, sta %d dBm %uMHz phy %u", (unsigned)s.ap_pk, (unsigned)s.sta_pk, (unsigned)s.up_pk, air,
@@ -1441,6 +1482,12 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
   snprintf(m, sizeof(m), "c6 test: %u send buffers (%s), %u receive, window %u, C6 RAM free %uK lowest %uK, bus %d MHz, %u ms", (unsigned)s.tx_num, s.tx_type ? "as needed" : "fixed", (unsigned)s.rx_num, (unsigned)s.ba_win,
            (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (bluetti_c6_bus_real() + 500) / 1000, (unsigned)s.ms);
   ui_event(-1, m, "");
+  if (what >= 5) {  // the sweep: one line each
+    const unsigned us = s.ppdu && air <= 100 ? (unsigned)((uint64_t)s.rtt_ms * 1000 / s.ppdu) : 0;
+    char o[160];
+    snprintf(o, sizeof(o), "送り直し %u%%、まとめ %u.%u 個、1 回 %u.%u ms、%d dBm", rty, agg10 / 10, agg10 % 10, us / 1000, us / 100 % 10, (int)s.ap_rssi);
+    return httpd_resp_sendstr(req, o);
+  }
   char o[640];
   snprintf(o, sizeof(o),
            "C6 の忙しさ %u%%（Wi-Fi %u、送り %u、受け %u、線 %u、ほか %u）\n"

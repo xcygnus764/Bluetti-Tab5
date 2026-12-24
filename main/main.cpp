@@ -8766,6 +8766,10 @@ extern "C" int bluetti_antenna(int how) {
   return (in & 1) | (dir & 1) << 1;  // bit 1: it was driven
 }
 static int g_antWas = -1;
+// for the speed test: the backlight off, and back as it was
+extern "C" void bluetti_light_test(bool off) {
+  espp::M5StackTab5::get().brightness(off ? 0.0f : briPhys(g_alsEnable && g_alsBri > 0 ? g_alsBri : g_brightness));
+}
 static void uiMain(void *) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
 
@@ -9019,6 +9023,7 @@ static void uiMain(void *) {
     bluetti_power_tick(lv_display_get_inactive_time(NULL), g_slept);
     // listen hard for nearby devices only while a screen that lists them is open
     bluetti_ble_scan_full(g_lastShow == showDevice || g_lastShow == showDpcPair || g_lastShow == showChildNear);
+    bluetti_web_tick();
     bluetti_tether_pause(g_screenTick == wifiTick);  // the Wi-Fi screen has the Wi-Fi to itself
     bb_mark(BB_MAIN, 2);
     sdLogTick();  // CSV logging to SD, once a minute

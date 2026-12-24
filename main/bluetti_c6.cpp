@@ -22,6 +22,7 @@
 
 // latest.txt holds one line: <version> <size> <md5 of c6_<version>.bin>
 // The version is part of the .bin name, so a cached older file is never mixed up.
+extern "C" void ui_event(int unit, const char *what, const char *src);
 #define C6_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/c6/"
 
 static const char *T = "c6fw";
@@ -229,7 +230,18 @@ static bool ensure_task(void) {
   }
   return true;
 }
+static volatile bool s_btOff = false;
+bool bluetti_c6_bt_off(void) {
+  s_btOff = true;  // the Bluetooth host asks for it again and again: not now
+  const esp_err_t e = esp_hosted_bt_controller_disable();
+  char m[80];
+  snprintf(m, sizeof(m), "C6 Bluetooth off for the speed test (%s)", esp_err_to_name(e));
+  ui_event(-1, m, "");
+  if (e != ESP_OK) s_btOff = false;
+  return e == ESP_OK;
+}
 void bluetti_c6_bt_on(void) {
+  if (s_btOff) return;
   if (ensure_task()) xTaskNotify(s_task, JOB_BTON, eSetValueWithOverwrite);
 }
 void bluetti_c6_probe(void) {
@@ -252,7 +264,6 @@ void bluetti_c6_install_mid(void) { s_file = "mid.txt"; start(JOB_INSTALL, C6FW_
 void bluetti_c6_install_test8(void) { s_file = "test8.txt"; start(JOB_INSTALL, C6FW_DOWNLOAD); }
 
 // ---- the C6's RAM ----
-extern "C" void ui_event(int unit, const char *what, const char *src);
 #include "esp_hosted_misc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

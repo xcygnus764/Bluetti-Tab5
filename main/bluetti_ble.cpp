@@ -2735,7 +2735,10 @@ static void wifi_free_check(void) {
     if (L[i].in_use && !L[i].relay) f = false;
     if (!slots[i].valid) continue;
     n++;
-    if (!L[i].in_use) f = false;
+    // not linked: switched off or away. The dongle looks for it, unless it is set to the
+    // Tab5's own link. (One unit that was off kept the Tab5's scan on all evening and
+    // halved the shared net; nonchan 2026-12-24.)
+    if (!L[i].in_use && !(s_route[i] == BT_ROUTE_CORES3 || (s_route[i] == BT_ROUTE_AUTO && prefer_relay()))) f = false;
   }
   f = f && n > 0;
   if (f != s_wifiFree) {

@@ -16,6 +16,7 @@
 #include "ch_pick.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "freertos/idf_additions.h"
@@ -666,6 +667,7 @@ static void lib_task(void *) {
   }
 }
 static bool begin_host() {
+  esp_log_set_vprintf(usb_says);
   usb_host_config_t hc = {};
   hc.intr_flags = ESP_INTR_FLAG_LEVEL1;
   hc.enum_filter_cb = pick_config;
@@ -731,13 +733,14 @@ static void task(void *) {
           if (!host && !(host = begin_host())) vTaskDelete(nullptr);
           state(DG_LOOKING);
           power(true);
-          until = ms + 8000;
+          until = ms + 15000;
         }
       }
     }
     if (s_newAddr && !s_dev) {
       const uint8_t a = s_newAddr;
       s_newAddr = 0;
+      s_seenAt = 0;
       vTaskDelay(pdMS_TO_TICKS(100));
       s_hush = false;
       looks = 0;
@@ -758,6 +761,13 @@ static void task(void *) {
         s_phNoDc = false;
       }
       until = esp_timer_get_time() / 1000 + 8000;
+    } else if (!s_dev && s_out5 && s_seenAt && ms - s_seenAt > 5000) {  // seen, but it got stuck: once more, another configuration
+      s_seenAt = 0;
+      s_phTry = s_phTry + 1;
+      evlog("USB: it got stuck, try %d", s_phTry + 1);
+      power(false);
+      if (s_phTry < 5) { vTaskDelay(pdMS_TO_TICKS(1500)); s_retry = true; }
+      else { s_phTry = 0; state(DG_NONE); }
     } else if (!s_dev && s_out5 && ms > until) {
       power(false);
       if (s_i.state == DG_LOOKING) { state(DG_NONE); evlog("dongle: none found"); }

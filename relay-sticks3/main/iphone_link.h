@@ -5,11 +5,29 @@
 #include "ph_mux.h"
 
 static bool is_iphone(uint16_t vid, uint16_t pid) { return vid == 0x05AC && (pid & 0xFF00) == 0x1200; }
-static volatile uint8_t s_phCfg = 0;
+static volatile int s_phTry = 0;        // configurations that did not work
+static volatile int64_t s_seenAt = 0;   // something told its name, and is not ready yet
 static bool pick_config(const usb_device_desc_t *d, uint8_t *v) {  // an iPhone's last configuration has the network
-  if (is_iphone(d->idVendor, d->idProduct) && d->bNumConfigurations > 1) *v = d->bNumConfigurations;
-  s_phCfg = *v;
+  const int n = d->bNumConfigurations;
+  if (is_iphone(d->idVendor, d->idProduct) && n > 1) *v = (uint8_t)(n - s_phTry % n);
+  s_seenAt = esp_timer_get_time() / 1000;
+  evlog("USB: %04X:%04X with %d configurations, taking %d", d->idVendor, d->idProduct, n, *v);
   return true;
+}
+// What the USB host itself complains about goes into the log too: without a console
+// nobody would see it.
+static int usb_says(const char *f, va_list a) {
+  char b[160];
+  const int n = vsnprintf(b, sizeof(b), f, a);
+  const char *p = nullptr;
+  for (const char *t : {"ENUM", "HUB", "USBH", "USB HOST", "HCD"}) if (!p) p = strstr(b, t);
+  if (p) {
+    char c[90];
+    snprintf(c, sizeof(c), "%s", p);
+    for (char *q = c; *q; q++) if (*q < 32) { *q = 0; break; }
+    evlog("USB: %s", c);
+  }
+  return n;
 }
 static void words(const char *w) { put([&](dongle_info_t &i) { snprintf(i.phone, sizeof(i.phone), "%s", w); }); }
 

@@ -70,6 +70,13 @@ void bluetti_dongle_set_home_off(bool on);  // no link to the iPhone while the h
 int bluetti_dongle_phone_order(void);  // with the iPhone on the cable: 0 the cable only, 1 its Wi-Fi first (the cable waits), 2 the cable first (its Wi-Fi waits)
 void bluetti_dongle_set_phone_order(int k);
 struct esp_netif_obj *bluetti_dongle_netif(void);  // of the cable or of Bluetooth; may be null
+// Bluetooth faster: ways to run the link while the net goes over it.
+enum { BV_USUAL = 0, BV_CALM, BV_QUIET, BV_2M, BV_1M, BV_ALLCH, BV_ROLE, BV_N };
+void bluetti_dongle_var_test(int v);    // for the speed test; -1 = over
+void bluetti_dongle_var_keep(int v);    // from now on (saved)
+int bluetti_dongle_var(void);
+struct bt_link_t { bool up; int role, rssi, lq; uint16_t ptype; int sniff; };
+void bluetti_dongle_link(bt_link_t *o);
 bool bluetti_dongle_usb(void);      // an iPhone hangs on the jack itself (USB tethering)
 void bluetti_dongle_phone_again(void);
 bool bluetti_dongle_way(void);      // the iPhone is linked by the dongle, or is being called: the net goes that way

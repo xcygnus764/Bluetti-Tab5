@@ -43,6 +43,30 @@ class PanCore {
   // Resting link (sniff): both sides meet only every sniffIv x 0.625 ms, 0 = awake.
   // Asked for while the net goes over the Wi-Fi; the iPhone may refuse.
   int sniffIv = 0, sniffErr = 0;
+  // How the link is, and what can be changed about it (the Bluetooth speed test)
+  int role = -1, role0 = -1, rssi = 127, lq = -1;  // 0 = we lead; rssi 0 = just right, below: weak
+  uint16_t ptype = 0xCC18;                         // packets allowed: all sizes, up to 3 Mbps
+  void askLink() {
+    if (st != PAN_UP) return;
+    const uint8_t h[2] = {(uint8_t)handle, (uint8_t)(handle >> 8)};
+    cmd(0x0809, h, 2); cmd(0x1405, h, 2); cmd(0x1403, h, 2);
+  }
+  void tune(uint16_t types, bool otherRole) {  // often called; asks once per change
+    if (st != PAN_UP || now < tuneAt || now - upSince < 2000) return;
+    if (types != ptAsked) {
+      ptAsked = types;
+      tuneAt = now + 500;
+      const uint8_t q[4] = {(uint8_t)handle, (uint8_t)(handle >> 8), (uint8_t)types, (uint8_t)(types >> 8)};
+      cmd(0x040F, q, 4);
+    } else if (otherRole != roleAsked && role0 >= 0) {
+      roleAsked = otherRole;
+      tuneAt = now + 500;
+      uint8_t q[7];
+      memcpy(q, mac, 6);
+      q[6] = (uint8_t)(otherRole ? !role0 : role0);
+      cmd(0x080B, q, 7);
+    }
+  }
   void setSniff(bool on) { if (on != wantSniff) { wantSniff = on; sniffAt = 0; sniffErr = 0; } }
   // What went over the link, in short, for the log and the screen: "0.4>s2" is
   // 0.4 s after the call, sent, signalling code 2. s signalling, q service
@@ -178,7 +202,17 @@ class PanCore {
     const int len = e[1];
     const uint8_t *p = e + 2;
     switch (e[0]) {
-      case 0x0E: if (len >= 3) cmdDone(le16(p + 1)); break;
+      case 0x0E:
+        if (len >= 7 && !p[3] && (le16(p + 4) & 0x0FFF) == handle) {  // how the link is
+          const uint16_t op = le16(p + 1);
+          if (op == 0x0809) { role = p[6]; if (role0 < 0) role0 = role; }
+          else if (op == 0x1405) rssi = (int8_t)p[6];
+          else if (op == 0x1403) lq = p[6];
+        }
+        if (len >= 3) cmdDone(le16(p + 1));
+        break;
+      case 0x12: if (len >= 8 && !p[0] && !memcmp(p + 1, mac, 6)) role = p[7]; break;             // the roles changed
+      case 0x1D: if (len >= 5 && !p[0] && (le16(p + 1) & 0x0FFF) == handle) ptype = le16(p + 3); break;  // other packets
       case 0x0F:
         if (len >= 4) {
           const uint16_t op = le16(p + 2);
@@ -229,6 +263,7 @@ class PanCore {
         memcpy(mac, p + 3, 6);
         enc = justPaired = false;
         sniffIv = 0; sniffAt = 0;
+        role = role0 = lq = -1; rssi = 127; ptype = ptAsked = 0xCC18; roleAsked = false;
         credits = aclNum;  // one link only: all buffers are free again
         note("link", 0);
         if (st == PAN_CALLING && !want && !picked) { st = PAN_IDLE; hangup(); }  // no longer wanted
@@ -321,6 +356,9 @@ class PanCore {
   Ch ch[4];
   bool want = false, enc = false, justPaired = false;
   uint16_t handle = 0xFFFF;
+  uint16_t ptAsked = 0xCC18;
+  bool roleAsked = false;
+  int64_t tuneAt = 0;
   bool wantSniff = false;
   int64_t sniffAt = 0;
   void sniffStep() {

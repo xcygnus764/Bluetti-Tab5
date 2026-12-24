@@ -4166,6 +4166,7 @@ static void onRestoreNow(lv_event_t *) {
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
 static void showSpeed();
+static void showBtTest();  // ways to run the Bluetooth link, measured
 static void showShare();   // the Tab5's own Wi-Fi: its net for other devices
 static void showUsbBle();  // BLUETTI units over the same dongle
 static void showDongle();  // iPhone hotspot over a USB Bluetooth dongle (defined below)
@@ -4874,6 +4875,7 @@ static void showSettings() {
     u = setRow(list, y, "PLUG IN AGAIN", "USB-A without power for 2 seconds: the same as pulling the cable", C_LIGHT, false, [](lv_event_t *) { usbAAgain(); });
     u = setRow(list, y, "USB-A OFF BELOW 20%", "when the Tab5 runs on its battery. On again as soon as it is charged", C_LIGHT, false, [](lv_event_t *) { usbSaveSet(!g_usbSave); showSettings(); });
     lv_obj_align(lbl(u, g_usbSave ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    if (dg.state == DG_READY) row("BT SPEED", "tries ways to make the BT hotspot faster, keeps the best", "", C_LIGHT, [](lv_event_t *) { showBtTest(); });
     row("SPEED TEST", "how fast the net is, and where it gets slow", "", C_LIGHT, [](lv_event_t *) { showSpeed(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
@@ -7311,6 +7313,48 @@ static void showShare() {
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
   g_screenTick = []() { if ((shareSig() != s_sig || (bluetti_share_channel() | (bluetti_share_ch_busy() ? 64 : 0)) != s_chSig) && !uiBusy()) showShare(); };
+}
+// BT SPEED: the ways to run the Bluetooth link, measured one after the other
+static const char *const BT_WAYS[BV_N] = {"As usual", "BLUETTI units slower", "Also no looking for units", "Up to 2 Mbps packets", "Strong 1 Mbps packets", "All channels", "Other side leads"};
+static void showBtTest() {
+  g_pendingShow = showBtTest;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "BT SPEED", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  bt_test_t t;
+  bluetti_bt_test_info(&t);
+  static int s_sig;
+  s_sig = t.step + (t.run ? 100 : 0) + (bluetti_net_is_bt() ? 200 : 0);
+  const bool bt = bluetti_net_is_bt() && !bluetti_dongle_usb();
+  if (!t.run) clk(tetherBtn(scr, 250, 130, 460, "FIND THE FASTEST WAY", bt ? C_CYAN : C_GRAY, bt), [](lv_event_t *) { if (bluetti_bt_test_start()) bluetti_sound_error(); showBtTest(); }, LV_EVENT_CLICKED, nullptr);
+  char b[96];
+  if (t.run) { snprintf(b, sizeof(b), "Measuring %d of %d, about 2 minutes in all", t.step + 1, t.steps); lbl(scr, b, C_SKY, &lv_font_montserrat_28, 250, 142); }
+  else lbl(scr, bt ? "About 2 minutes. The net is slow meanwhile" : "Only while the net goes over Bluetooth", bt ? C_LIGHT : C_AMBER, &lv_font_montserrat_20, 730, 148);
+  int y = 212;
+  for (int k = 0; k < t.steps; k++, y += 50) {
+    const bool now = t.run && k == t.step, kept = !t.run && t.kbps[0] != -1 && k == t.best;
+    const uint32_t c = kept ? C_GREEN : now ? C_SKY : C_LIGHT;
+    lbl(scr, BT_WAYS[BT_STEPS[k]], c, &lv_font_montserrat_28, 250, y);
+    if (t.kbps[k] >= 0) snprintf(b, sizeof(b), "%d.%02d Mbps", t.kbps[k] / 1000, t.kbps[k] / 10 % 100);
+    else snprintf(b, sizeof(b), "%s", t.kbps[k] == -2 ? "link lost" : now ? "..." : "-");
+    lbl(scr, b, c, &lv_font_montserrat_28, 760, y);
+    if (t.kbps[k] >= 0) {
+      snprintf(b, sizeof(b), "%d dB  %s  %04X", t.rssi[k], t.role[k] == 0 ? "M" : t.role[k] == 1 ? "S" : "?", t.ptype[k]);
+      lbl(scr, b, C_DIM, &lv_font_montserrat_20, 1000, y + 6);
+    }
+  }
+  snprintf(b, sizeof(b), "In use: %s", BT_WAYS[bluetti_dongle_var() % BV_N]);
+  lbl(scr, b, C_GREEN, &lv_font_montserrat_28, 250, y + 8);
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+  g_screenTick = []() {
+    bt_test_t n;
+    bluetti_bt_test_info(&n);
+    if (n.step + (n.run ? 100 : 0) + (bluetti_net_is_bt() ? 200 : 0) != s_sig && !uiBusy()) showBtTest();
+  };
 }
 // SPEED TEST: the internet to the Tab5; the other two legs on the page /speed
 static void showSpeed() {

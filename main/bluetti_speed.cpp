@@ -115,3 +115,59 @@ void bluetti_speed_start(void) {
 }
 void bluetti_speed_info(speed_info_t *o) { *o = s_i; }
 unsigned bluetti_speed_waits(bool in) { return in ? hosted_rx_waits : hosted_tx_waits; }
+
+// ---- Bluetooth: which way of running the link is the fastest here ----
+const uint8_t BT_STEPS[8] = {BV_USUAL, BV_CALM, BV_QUIET, BV_2M, BV_1M, BV_ALLCH, BV_ROLE, BV_USUAL};
+static bt_test_t s_bt = {0, 8, false, 0, {-1, -1, -1, -1, -1, -1, -1, -1}, {}, {}, {}};
+static bool bt_there(int sec) {
+  for (int i = 0; i < sec * 5; i++) {
+    if (bluetti_net_is_bt() && !bluetti_dongle_usb()) return true;
+    vTaskDelay(pdMS_TO_TICKS(200));
+  }
+  return false;
+}
+static void bt_runner(void *) {
+  static const char *const N[BV_N] = {"as usual", "BLUETTI slower", "BLUETTI slower, no looking", "2 Mbps packets", "1 Mbps packets", "all channels", "other role"};
+  for (int k = 0; k < s_bt.steps; k++) {
+    s_bt.step = k;
+    const int v = BT_STEPS[k];
+    bluetti_dongle_var_test(v);
+    if (!bt_there(30)) { s_bt.kbps[k] = -2; continue; }
+    vTaskDelay(pdMS_TO_TICKS(3500));
+    for (int i = 0; i < 100 && s_live > 0; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    bluetti_speed_start();
+    for (int i = 0; i < 400 && s_i.state == SPD_RUN; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    bt_link_t l;
+    bluetti_dongle_link(&l);
+    s_bt.rssi[k] = l.rssi;
+    s_bt.role[k] = l.role;
+    s_bt.ptype[k] = l.ptype;
+    s_bt.kbps[k] = l.up ? s_i.kbps : -2;
+    char m[160];
+    snprintf(m, sizeof(m), "bt test %d: %s: %d kbps, best second %d (role %d, rssi %d, quality %d, packets %04X, rest %d)", k + 1, N[v], s_bt.kbps[k], s_i.peak, l.role, l.rssi, l.lq, l.ptype, l.sniff);
+    ui_event(-1, m, "");
+  }
+  // clearly better than the usual way, measured before and after
+  const int a = s_bt.kbps[0], b = s_bt.kbps[7];
+  const int base = a > b ? a : b;
+  int best = 0;
+  for (int k = 1; k < 7; k++) if (s_bt.kbps[k] > 0 && s_bt.kbps[k] > s_bt.kbps[best] && s_bt.kbps[k] * 5 > base * 6) best = k;
+  s_bt.best = best;
+  bluetti_dongle_var_keep(BT_STEPS[best]);
+  bluetti_dongle_var_test(-1);
+  char m[80];
+  snprintf(m, sizeof(m), "bt test: kept: %s", N[BT_STEPS[best]]);
+  ui_event(-1, m, "");
+  s_bt.run = false;
+  vTaskDelete(nullptr);
+}
+int bluetti_bt_test_start(void) {
+  if (s_bt.run || s_i.state == SPD_RUN || s_live > 0 || bluetti_ota_state() == OTA_UPDATING) return 2;
+  if (!bluetti_net_is_bt() || bluetti_dongle_usb()) return 1;
+  for (int k = 0; k < 8; k++) s_bt.kbps[k] = -1;
+  s_bt.step = s_bt.best = 0;
+  s_bt.run = true;
+  if (xTaskCreate(bt_runner, "bt_test", 4096, nullptr, 3, nullptr) != pdPASS) { s_bt.run = false; return 2; }
+  return 0;
+}
+void bluetti_bt_test_info(bt_test_t *o) { *o = s_bt; }

@@ -40,6 +40,9 @@ static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
 static volatile int s_phOrder = 0;  // the iPhone on the cable: 0 cable only, 1 its Wi-Fi first and the cable waits, 2 the cable first and the Wi-Fi waits
+static volatile int s_varTest = -1, s_varKept = 0;  // BV_...: how the link is run
+static volatile bool s_leCalm = false, s_leStill = false;
+static bt_link_t s_lk = {};
 static volatile bool s_homeOff = false;  // the owner's choice
 static volatile bool s_bye = false, s_leRest = false;
 static volatile int s_calm = 0;           // speed test: 1 the phone's link rests, 2 it is cut, 3 the stations slower too
@@ -452,7 +455,7 @@ static QueueHandle_t s_txq = nullptr;  // frames from lwIP, each its own block i
 struct TxF { uint8_t *d; int n; };
 static bool s_nifUp = false, s_mdnsOn = false, s_mdnsBad = false;
 static struct { esp_netif_driver_base_t base; } s_drv;
-static uint32_t s_txN = 0, s_rxN = 0;
+static uint32_t s_txN = 0, s_rxN = 0, s_rxB = 0;
 
 static esp_err_t nif_tx(void *, void *buf, size_t len) {  // on lwIP's task
   if (!s_nifUp || len < 14 || len > 1514) return ESP_OK;
@@ -483,6 +486,7 @@ static void nif_rx(const uint8_t *e, const uint8_t *d, int n) {
   memcpy(b, e, 14);
   memcpy(b + 14, d, n);
   s_rxN++;
+  s_rxB += n;
   if (esp_netif_receive(s_nif, b, n + 14, b) != ESP_OK) { /* freed by the stack */ }
 }
 static void nif_dns() {
@@ -664,8 +668,8 @@ static void le_pump(int64_t ms, bool on) {
     evlog("dongle: BLUETTI over the dongle %s", on ? "on" : "off");
   }
   if (!s_run) return;
-  e.setOn(on && !s_bye && !s_leRest && ms >= s_quietUntil);
-  e.setCalm(ms < s_calmUntil && s_calm == 3);
+  e.setOn(on && !s_bye && !s_leRest && ms >= s_quietUntil && !s_leStill);
+  e.setCalm(s_leCalm || (ms < s_calmUntil && s_calm == 3));
   e.tick(ms);
   if (up && e.limit != max) { max = e.limit; bluetti_relay_alt_max(max); }
 }
@@ -698,14 +702,30 @@ static void run_link() {
   int64_t pairEnd = 0, at = 0;
   s_again = false;
   int apartFrom = -1;
-  int64_t apartAt = 0;
+  int64_t apartAt = 0, loadAt = 0, busyTill = 0;
+  uint32_t loadB = s_rxB;
+  int asks = 0, lastVar = 0;
   while (!s_gone && !s_again) {
     pump(20);
     ctl_send();
     const int64_t ms = esp_timer_get_time() / 1000;
-    if (ms - apartAt > 3000) {  // Bluetooth keeps off the channel the Tab5's Wi-Fi is on
+    // the way the link is run: chosen by the test, only while the net goes over it
+    const int var = s_varTest >= 0 ? (int)s_varTest : bluetti_net_is_bt() ? (int)s_varKept : 0;
+    if (ms - loadAt >= 1000) {
+      if (s_rxB - loadB > 6000) busyTill = ms + 10000;  // something is being loaded
+      loadB = s_rxB;
+      loadAt = ms;
+      if (++asks % 3 == 0) c.askLink();
+      s_lk = {c.st == PAN_UP, c.role, c.rssi, c.lq, c.ptype, c.sniffIv};
+    }
+    const bool load = s_varTest >= 0 || ms < busyTill;
+    s_leCalm = var >= BV_CALM && load;    // the BLUETTI units slower,
+    s_leStill = var >= BV_QUIET && load;  // and no looking for more of them meanwhile
+    c.tune(var == BV_2M ? 0xEE1C : var == BV_1M ? 0xFF1E : 0xCC18, var == BV_ROLE);
+    if (ms - apartAt > (var == lastVar ? 3000 : 0)) {
+      lastVar = var;  // Bluetooth keeps off the channel the Tab5's Wi-Fi is on
       apartAt = ms;
-      const int w = bluetti_wifi_channel();
+      const int w = var == BV_ALLCH ? 0 : bluetti_wifi_channel();
       if (w != apartFrom) {
         uint8_t mp[10], lm[5];
         ch_bt_map(w, mp);
@@ -883,6 +903,7 @@ static void load_on() {
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
   if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
+  if (nvs_get_i32(h, "btvar", &v) == ESP_OK && v >= 0 && v < BV_N) s_varKept = v;
   if (nvs_get_i32(h, "phwf", &v) == ESP_OK && v >= 0 && v <= 2) s_phOrder = v;
   nvs_close(h);
 }
@@ -985,6 +1006,17 @@ void bluetti_dongle_set_home_off(bool on) {
   nvs_commit(h);
   nvs_close(h);
 }
+void bluetti_dongle_var_test(int v) { s_varTest = v; }
+int bluetti_dongle_var(void) { return s_varKept; }
+void bluetti_dongle_var_keep(int v) {
+  s_varKept = v;
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "btvar", v);
+  nvs_commit(h);
+  nvs_close(h);
+}
+void bluetti_dongle_link(bt_link_t *o) { *o = s_lk; }
 int bluetti_dongle_phone_order(void) { return s_phOrder; }
 esp_netif_t *bluetti_dongle_netif(void) { return bluetti_dongle_usb() ? s_pnif : s_nif; }
 void bluetti_dongle_set_phone_order(int k) {

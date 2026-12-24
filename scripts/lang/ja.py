@@ -822,3 +822,10 @@ JA.update({"with the iPhone on the cable. Tap to change": "ケーブルでつな
 "Wi-Fi first, USB waits": "Wi-Fi が先、USB 待機", "USB first, Wi-Fi waits": "USB が先、Wi-Fi 待機", "USB only": "USB だけ",
 "USE: WI-FI FIRST, USB WAITS": "使い方：Wi-Fi が先、USB は待機", "USE: USB FIRST, WI-FI WAITS": "使い方：USB が先、Wi-Fi は待機", "USE: USB ONLY": "使い方：USB だけ",
 "goes out over: USB, the phone's Wi-Fi waits": "出口：USB ケーブル（スマホの Wi-Fi は待機）"})
+
+JA.update({"BT SPEED": "BT の速さ", "tries ways to make the BT hotspot faster, keeps the best": "BT テザリングを速くする方法を試し、一番速いものを使います",
+"FIND THE FASTEST WAY": "一番速い方法を探す", "Measuring %d of %d, about 2 minutes in all": "%d / %d を測っています（全部で約2〜3分）",
+"About 2 minutes. The net is slow meanwhile": "約2〜3分。その間はネットが遅くなります", "Only while the net goes over Bluetooth": "BT テザリングを使っているときだけ測れます",
+"As usual": "今までどおり", "BLUETTI units slower": "BLUETTI の通信を控えめ", "Also no looking for units": "さらに号機を探さない", "Up to 2 Mbps packets": "2 Mbps までの電波",
+"Strong 1 Mbps packets": "丈夫な 1 Mbps の電波", "All channels": "全チャンネルを使う", "Other side leads": "主導する側を入れ替え", "In use: %s": "いま使う方法：%s", "link lost": "切れました"})
+BIG.append("BT SPEED")

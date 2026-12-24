@@ -841,10 +841,20 @@ static void start_scan(void) {
   if (rc != 0) ESP_LOGE(T, "scan start failed rc=%d", rc);
 }
 static volatile bool s_scanRest = false;
+static volatile int64_t s_scanHold = 0;  // no scan at all until then (speed test)
 static void maybe_scan(void) {
   if (s_scanRest) return;  // the Wi-Fi is joining the phone: the air for it
+  if (esp_timer_get_time() < s_scanHold) return;
   // keep scanning to refresh the nearby list and reconnect registered slots
   if (!s_scanning && !s_connecting && !s_quiet) start_scan();
+}
+void bluetti_ble_scan_hold(int sec) {  // 0 = scan again
+  s_scanHold = sec > 0 ? esp_timer_get_time() + sec * 1000000LL : 0;
+  if (!s_ble_started) return;
+  if (sec > 0 && s_scanning) {
+    ble_gap_disc_cancel();
+    s_scanning = false;
+  } else if (sec <= 0) maybe_scan();
 }
 void bluetti_ble_scan_rest(bool on) {
   if (on == s_scanRest) return;
@@ -2637,6 +2647,9 @@ static void cycle_note(int sd, int64_t us) {
     ui_event(-1, m, "");
   }
 }
+static void scan_hold_end(void) {  // the page went away in the middle of the test
+  if (s_scanHold && esp_timer_get_time() >= s_scanHold) bluetti_ble_scan_hold(0);
+}
 // Every ~2 s: a working dongle comes first for the AUTO units. One that is linked
 // to the Tab5 itself is let go, one at a time, so that the dongle can take it; not
 // taken within 10 s, the Tab5 takes it back, and it is left there for half an hour.
@@ -2738,6 +2751,7 @@ static void poll_task(void *arg) {
     }
     taskEXIT_CRITICAL(&s_dump_mux);
     if (dq >= 0) do_dump(dq);  // run it before the normal polling
+    if (sd == 0) scan_hold_end();
     if (sd == 0) dongle_prefer();
     if (sd == 0) scan_tune();  // hard or light scan, as needed
     if (sd == 0) {  // SD-card logs: one task is enough

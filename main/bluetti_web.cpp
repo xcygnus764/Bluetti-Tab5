@@ -1349,7 +1349,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
   std::string h = PAGE_HEAD;
   h += "<h2>速度テスト</h2><p>この機器を Tab5 の「ネットの中継」につないで測ります。約 30 秒かかり、20〜50 MB ほど通信します。</p>"
        "<button class=b id=go onclick=run()>はじめる</button><p>1. インターネット → Tab5：<b id=a>-</b></p><p>2. Tab5 → この機器：<b id=b>-</b></p>"
-       "<p>3. インターネット → この機器：<b id=c>-</b></p><p id=w></p><script>"
+       "<p>3. インターネット → この機器：<b id=c>-</b></p><p id=w></p><hr><h3>原因を調べる</h3><p>Tab5 → この機器の速さを、Bluetooth の見張りあり・なしで交互に 4 回ずつ測ります（約 1 分）。測っている間は StickS3 のリモコンが効きません。</p><button class=b id=ab onclick=cmp()>くらべる</button><p>見張りあり：<b id=d>-</b></p><p>見張りなし：<b id=e>-</b></p><script>"
        "const $=i=>document.getElementById(i),mb=x=>(x/1000).toFixed(1)+' Mbps',nap=t=>new Promise(r=>setTimeout(r,t));"
        "async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;const s=performance.now();const stop=setTimeout(()=>ac.abort(),ms);"
        "const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+(u.includes('?')?'&':'?')+'x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();"
@@ -1359,7 +1359,12 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1){$('w').textContent=j.way;break}}}catch(e){}$('a').textContent=a?mb(a):'測れませんでした';"
        "$('b').textContent='測定中…';const b=await dl('/speed/data',1,8000);$('b').textContent=b?mb(b):'測れませんでした';await nap(1500);"
        "$('c').textContent='測定中…';const c=await dl('https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/beta/bluetti-tab5.bin',3,10000);$('c').textContent=c?mb(c):'測れませんでした';"
-       "try{await fetch('/speed/net?b='+Math.round(b)+'&c='+Math.round(c))}catch(e){}$('go').disabled=false}</script><p><a href='/'>戻る</a></p></body></html>";
+       "try{await fetch('/speed/net?b='+Math.round(b)+'&c='+Math.round(c))}catch(e){}$('go').disabled=false}"
+       "async function cmp(){$('ab').disabled=$('go').disabled=true;const r=[[],[]];$('d').textContent=$('e').textContent='測定中…';"
+       "for(let i=0;i<8;i++){const q=(i%4==1||i%4==2)?1:0;try{await fetch('/speed/net?hold='+(q?25:0))}catch(e){}await nap(1200);r[q].push(await dl('/speed/data',1,6000));await nap(500);"
+       "const t=x=>x.map(mb).join(' / ');$('d').textContent=t(r[0]);$('e').textContent=t(r[1])}"
+       "const av=x=>Math.round(x.reduce((p,c)=>p+c,0)/x.length);$('d').textContent+='　平均 '+mb(av(r[0]));$('e').textContent+='　平均 '+mb(av(r[1]));"
+       "try{await fetch('/speed/net?hold=0&on='+av(r[0])+'&off='+av(r[1]))}catch(e){}$('ab').disabled=$('go').disabled=false}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 static esp_err_t h_speednet(httpd_req_t *req) {
@@ -1370,6 +1375,13 @@ static esp_err_t h_speednet(httpd_req_t *req) {
     const int b = atoi(v), c = httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
     char m[140];
     snprintf(m, sizeof(m), "speed: Tab5 to a device %d.%d Mbps, internet to it %d.%d Mbps (waits so far: in %u out %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10, bluetti_speed_waits(true), bluetti_speed_waits(false));
+    ui_event(-1, m, "");
+  }
+  if (httpd_query_key_value(q, "hold", v, sizeof(v)) == ESP_OK) bluetti_ble_scan_hold(atoi(v) > 0 ? 25 : 0);
+  if (httpd_query_key_value(q, "off", v, sizeof(v)) == ESP_OK) {
+    const int off = atoi(v), on = httpd_query_key_value(q, "on", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
+    char m[120];
+    snprintf(m, sizeof(m), "speed: Tab5 to a device %d.%d Mbps with the Bluetooth scan, %d.%d without", on / 1000, on / 100 % 10, off / 1000, off / 100 % 10);
     ui_event(-1, m, "");
   }
   speed_info_t s;

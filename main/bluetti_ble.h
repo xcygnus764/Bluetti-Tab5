@@ -237,6 +237,7 @@ void bluetti_ble_framelog_stop(void);
 // returns 1 while logging, 0 off, 2 SD error; *count = frames captured so far.
 int bluetti_ble_framelog_state(int *count);
 
+void bluetti_ble_scan_rest(bool on);  // no listening for new stations for a moment; links stay
 void bluetti_ble_quiet(bool on);
 bool bluetti_ble_is_quiet(void);
 // The scan listens hard (30 ms in 100 ms) only while it is needed: the DEVICE /

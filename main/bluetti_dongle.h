@@ -62,6 +62,8 @@ bool bluetti_dongle_is_on(void);
 void bluetti_dongle_bye(void);     // before a restart: hang up properly, or the iPhone takes no call for 20 s
 void bluetti_dongle_set_on(bool on);
 bool bluetti_dongle_way(void);      // the iPhone is linked by the dongle, or is being called: the net goes that way
+void bluetti_dongle_scan_rest(bool on);  // no listening for stations for a moment
+void bluetti_dongle_pause(int sec);     // let the iPhone's Bluetooth link go for so long (0 = take it back now)
 bool bluetti_dongle_present(void);  // it is plugged in and in use
 void bluetti_dongle_le_set_on(bool on);  // more BLUETTI links, over the dongle
 void bluetti_dongle_pair(void);    // listen for phones for 2 min

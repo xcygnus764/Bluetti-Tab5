@@ -436,6 +436,13 @@ static void task(void *) {
     if (bt && !btWas) btAt = ms;
     btWas = bt;
     in.relook = !smart ? 60000 : !bt ? 10000 : in.noHs || bluetti_share_on() ? 30000 : ms - btAt < 60000 ? 3000 : 15000;
+    // Joining the phone's Wi-Fi next to its Bluetooth link often ends in "handshake
+    // timed out" (2026-12-24: 88 times; it went well right after that link was gone).
+    static int joinFails = 0;
+    static bool wasTry = false;
+    static int64_t trickAt = -10000000, trickJoin = 0;
+    if (online) joinFails = 0;
+    if (joinFails >= 2 && in.bt && !in.noHs) { in.relook = 60000; in.homeEvery = 1; }  // it only disturbs the Bluetooth link
     static bool btTold = true;
     if (in.phoneNow && !in.noHs) btTold = false;
     if (!btTold && ms - btAt > 60000) {
@@ -525,6 +532,33 @@ static void task(void *) {
         s_goHome = false;
       }
       s_onHs = onHs;
+    }
+    {
+      const bool tr = s_logic.st == TS_TRY_HS;
+      bluetti_ble_scan_rest(tr && !online);  // the air for the join
+      bluetti_dongle_scan_rest(tr && !online);
+      if (wasTry && !tr) {
+        if (online) {
+          if (trickAt > 0 && ms - trickAt < 45000) {
+            evlog("tether: joined the phone's Wi-Fi without its Bluetooth link - linking that again");
+            bluetti_dongle_pause(4);
+          }
+        } else if (++joinFails, in.bt && btWay && in.on && !in.paused && ms - trickAt > 1800000) {
+          // once per half hour: let the Bluetooth link go, join, link again
+          trickAt = ms;
+          trickJoin = ms + 2500;
+          bluetti_dongle_pause(35);
+          s_logic.go(TS_TRY_HS, ms);
+          evlog("tether: the phone's Wi-Fi does not let us in - trying it without the Bluetooth link");
+        } else {
+          evlog("tether: not joined to the phone's Wi-Fi (%d)", joinFails);
+        }
+      }
+      if (trickJoin && ms >= trickJoin) {
+        trickJoin = 0;
+        if (s_logic.st == TS_TRY_HS && !online) bluetti_wifi_join(hs);
+      }
+      wasTry = s_logic.st == TS_TRY_HS;
     }
     bool want = pairing ? (wifiWay || c == BLE_HS_CONN_HANDLE_NONE) : o.adv;
     bool room = true;

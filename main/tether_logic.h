@@ -25,6 +25,7 @@ struct TetherIn {
   bool phoneNow = false;  // the phone just linked over Bluetooth: its Wi-Fi is on or coming, look for it first
   bool bt = false;        // that link is up: mostly look for the phone, home every 4th time
   int relook = 60000;  // while nothing is there: look again after this time
+  int homeEvery = 4;      // with the Bluetooth link up: home is looked for every so many times
   bool noHs = false;      // the net goes over Bluetooth: leave the phone's Wi-Fi alone, look for home only
 };
 enum TetherAct { TA_NONE = 0, TA_LOOK_HOME, TA_LOOK_HS, TA_JOIN_HOME, TA_JOIN_HS, TA_RELEASE };
@@ -118,7 +119,7 @@ struct TetherLogic {
         }
         break;
       case TS_CALL:
-        if (in >= i.relook) o.act = look(i.ms, i.haveHome && (!i.bt || i.noHs || ++btLooks % 4 == 0), i.noHs);
+        if (in >= i.relook) o.act = look(i.ms, i.haveHome && (!i.bt || i.noHs || ++btLooks % i.homeEvery == 0), i.noHs);
         break;
       case TS_LINKED:
         if (!joinSent && in >= 7000) { joinSent = true; o.act = TA_JOIN_HS; }  // the Shortcut needs a moment, and our signal network must be down

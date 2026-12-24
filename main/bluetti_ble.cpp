@@ -835,9 +835,20 @@ static void start_scan(void) {
   s_scanLight = light;
   if (rc != 0) ESP_LOGE(T, "scan start failed rc=%d", rc);
 }
+static volatile bool s_scanRest = false;
 static void maybe_scan(void) {
+  if (s_scanRest) return;  // the Wi-Fi is joining the phone: the air for it
   // keep scanning to refresh the nearby list and reconnect registered slots
   if (!s_scanning && !s_connecting && !s_quiet) start_scan();
+}
+void bluetti_ble_scan_rest(bool on) {
+  if (on == s_scanRest) return;
+  s_scanRest = on;
+  if (!s_ble_started) return;
+  if (on && s_scanning) {
+    ble_gap_disc_cancel();
+    s_scanning = false;
+  } else if (!on) maybe_scan();
 }
 bool bluetti_ble_is_quiet(void) { return s_quiet; }
 void bluetti_ble_quiet(bool on) {

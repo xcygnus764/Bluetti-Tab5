@@ -21,6 +21,7 @@ idf_component_register(
         "bluetti_web.cpp"
         "bluetti_sound.cpp"
         "bluetti_power.cpp"
+        "bluetti_speed.cpp"
         "bluetti_backup.cpp"
         "bluetti_ota.cpp"
         "bluetti_pcapp.cpp"

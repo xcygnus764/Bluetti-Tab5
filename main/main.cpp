@@ -37,6 +37,7 @@
 #include "bluetti_backup.h"
 #include "bluetti_ota.h"
 #include "bluetti_power.h"
+#include "bluetti_speed.h"
 #include "bluetti_obd.h"
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
@@ -4114,6 +4115,7 @@ static void onRestoreNow(lv_event_t *) {
   }
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
+static void showSpeed();
 static void showShare();   // the Tab5's own Wi-Fi: its net for other devices
 static void showUsbBle();  // BLUETTI units over the same dongle
 static void showDongle();  // iPhone hotspot over a USB Bluetooth dongle (defined below)
@@ -4803,6 +4805,7 @@ static void showSettings() {
       lv_obj_t *r = setRow(list, y, "USE OF THE DONGLE", "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
       lv_obj_align(lbl(r, dg.state == DG_ASKING ? "checking..." : "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
+    row("SPEED TEST", "how fast the net is, and where it gets slow", "", C_LIGHT, [](lv_event_t *) { showSpeed(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
@@ -7206,6 +7209,46 @@ static void showShare() {
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
   g_screenTick = []() { if (shareSig() != s_sig && !uiBusy()) showShare(); };
+}
+// SPEED TEST: the internet to the Tab5; the other two legs on the page /speed
+static void showSpeed() {
+  g_pendingShow = showSpeed;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "SPEED TEST", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  speed_info_t s;
+  bluetti_speed_info(&s);
+  static int s_sig;
+  s_sig = s.state * 100 + s.left;
+  const bool run = s.state == SPD_RUN;
+  lbl(scr, "From the internet to the Tab5", C_LIGHT, &lv_font_montserrat_28, 250, 134);
+  char b[96];
+  if (s.kbps) snprintf(b, sizeof(b), "%d.%d Mbps", s.kbps / 1000, s.kbps / 100 % 10);
+  else snprintf(b, sizeof(b), "%s", run ? "..." : "-");
+  lbl(scr, b, run ? C_SKY : C_GREEN, &lv_font_montserrat_48, 250, 178);
+  if (run) { snprintf(b, sizeof(b), "measuring, %d s", s.left); lbl(scr, b, C_SKY, &lv_font_montserrat_28, 640, 190); }
+  else if (s.state == SPD_FAIL) lbl(scr, "Nothing came from the internet", C_AMBER, &lv_font_montserrat_28, 640, 190);
+  else if (s.state == SPD_DONE) { snprintf(b, sizeof(b), "best second %d.%d Mbps", s.peak / 1000, s.peak / 100 % 10); lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 640, 190); }
+  if (s.way[0]) lbl(scr, s.way, C_DIM, &lv_font_montserrat_20, 250, 244);
+  if (!run) clk(tetherBtn(scr, 250, 286, 300, "MEASURE", C_CYAN, true), [](lv_event_t *) { bluetti_speed_start(); showSpeed(); }, LV_EVENT_CLICKED, nullptr);
+  lbl(scr, "All three legs of the shared net", C_LIGHT, &lv_font_montserrat_28, 250, 390);
+  lv_obj_t *t = lbl(scr, "Open this address on the device that has joined the Tab5's Wi-Fi. It measures the internet to the Tab5, the Tab5 to the device, and the whole way.", C_LIGHT, &lv_font_montserrat_20, 250, 434);
+  lv_obj_set_width(t, 600);
+  lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+  lbl(scr, "http://192.168.4.1/speed", C_GREEN, &lv_font_montserrat_28, 250, 540);
+  lv_obj_t *qr = makeQr(scr, "http://192.168.4.1/speed", 7);
+  if (qr) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 960, 390);
+  lbl(scr, "One test takes about 10 to 40 MB.", C_DIM, &lv_font_montserrat_20, 250, 640);
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+  g_screenTick = []() {
+    speed_info_t n;
+    bluetti_speed_info(&n);
+    if (n.state * 100 + n.left != s_sig && !uiBusy()) showSpeed();
+  };
 }
 // More BLUETTI units over the USB Bluetooth dongle: it stands in for the CoreS3
 // sub unit. Which unit goes over it: the unit's own page (LINK: USB).

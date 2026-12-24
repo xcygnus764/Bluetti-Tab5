@@ -1,3 +1,7 @@
+#include "bluetti_speed.h"
+#include "bluetti_power.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "bluetti_power.h"
 #include "esp_attr.h"
 #include "bluetti_web.h"
@@ -391,6 +395,7 @@ static const char *PAGE_HEAD =
     "code{background:#263241;padding:1px 4px;border-radius:4px}h3{margin-top:24px}p{line-height:1.6}</style>"
     "</head><body>";
 
+extern "C" void ui_event(int unit, const char *what, const char *src);
 static esp_err_t h_root(httpd_req_t *req) {
   int i = ui_active_unit();
   std::string h = PAGE_HEAD;
@@ -1339,6 +1344,59 @@ static esp_err_t h_weather(httpd_req_t *req) {
   return sendHtml(req, h);
 }
 
+// /speed: the three legs of the shared net, measured by the device that opens it
+static esp_err_t h_speed(httpd_req_t *req) {
+  std::string h = PAGE_HEAD;
+  h += "<h2>速度テスト</h2><p>この機器を Tab5 の「ネットの中継」につないで測ります。約 30 秒かかり、20〜50 MB ほど通信します。</p>"
+       "<button class=b id=go onclick=run()>はじめる</button><p>1. インターネット → Tab5：<b id=a>-</b></p><p>2. Tab5 → この機器：<b id=b>-</b></p>"
+       "<p>3. インターネット → この機器：<b id=c>-</b></p><p id=w></p><script>"
+       "const $=i=>document.getElementById(i),mb=x=>(x/1000).toFixed(1)+' Mbps',nap=t=>new Promise(r=>setTimeout(r,t));"
+       "async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;const s=performance.now();const stop=setTimeout(()=>ac.abort(),ms);"
+       "const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+(u.includes('?')?'&':'?')+'x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();"
+       "for(;;){const v=await d.read();if(v.done)break;got+=v.value.length;const t=performance.now();if(!t0&&t-s>1500){t0=t;base=got}}}}catch(e){}};"
+       "await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}"
+       "async function run(){$('go').disabled=true;for(const i of 'abc')$(i).textContent='-';let a=0;$('a').textContent='測定中…';try{await fetch('/speed/net?start=1');"
+       "for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1){$('w').textContent=j.way;break}}}catch(e){}$('a').textContent=a?mb(a):'測れませんでした';"
+       "$('b').textContent='測定中…';const b=await dl('/speed/data',1,8000);$('b').textContent=b?mb(b):'測れませんでした';await nap(1500);"
+       "$('c').textContent='測定中…';const c=await dl('https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/beta/bluetti-tab5.bin',3,10000);$('c').textContent=c?mb(c):'測れませんでした';"
+       "try{await fetch('/speed/net?b='+Math.round(b)+'&c='+Math.round(c))}catch(e){}$('go').disabled=false}</script><p><a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+static esp_err_t h_speednet(httpd_req_t *req) {
+  char q[64] = "", v[12];
+  httpd_req_get_url_query_str(req, q, sizeof(q));
+  if (httpd_query_key_value(q, "start", v, sizeof(v)) == ESP_OK) bluetti_speed_start();
+  if (httpd_query_key_value(q, "b", v, sizeof(v)) == ESP_OK) {  // the device's own two figures, for the log
+    const int b = atoi(v), c = httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
+    char m[96];
+    snprintf(m, sizeof(m), "speed: Tab5 to a device %d.%d Mbps, internet to it %d.%d Mbps", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10);
+    ui_event(-1, m, "");
+  }
+  speed_info_t s;
+  bluetti_speed_info(&s);
+  char j[200];
+  snprintf(j, sizeof(j), "{\"state\":%d,\"kbps\":%d,\"peak\":%d,\"left\":%d,\"way\":\"%s\"}", s.state, s.kbps, s.peak, s.left, s.way);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, j, HTTPD_RESP_USE_STRLEN);
+}
+static esp_err_t h_speeddata(httpd_req_t *req) {  // as fast as it goes, 9 s at most
+  const int N = 16384;
+  char *buf = (char *)heap_caps_malloc(N, MALLOC_CAP_SPIRAM);
+  if (!buf) return ESP_FAIL;
+  for (int i = 0; i < N; i++) buf[i] = (char)(i * 31 + (i >> 5));
+  bluetti_power_job(true);
+  httpd_resp_set_type(req, "application/octet-stream");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  const int64_t t0 = esp_timer_get_time();
+  esp_err_t e = ESP_OK;
+  while (e == ESP_OK && esp_timer_get_time() - t0 < 9000000) e = httpd_resp_send_chunk(req, buf, N);
+  if (e == ESP_OK) httpd_resp_send_chunk(req, nullptr, 0);
+  bluetti_power_job(false);
+  heap_caps_free(buf);
+  return e;
+}
+
 static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t *)) {
   httpd_uri_t u = {};
   u.uri = path;
@@ -1350,7 +1408,7 @@ static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t 
 void bluetti_web_begin(void) {
   if (s_httpd) return;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 36;
+  cfg.max_uri_handlers = 44;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
@@ -1387,6 +1445,9 @@ void bluetti_web_begin(void) {
   reg("/api/info", HTTP_GET, h_apiinfo);
   reg("/api/days", HTTP_GET, h_apidays);
   reg("/api/csv", HTTP_GET, h_apicsv);
+  reg("/speed", HTTP_GET, h_speed);
+  reg("/speed/net", HTTP_GET, h_speednet);
+  reg("/speed/data", HTTP_GET, h_speeddata);
 
   if (!s_mdns && mdns_init() == ESP_OK) {
     // another Tab5 on this Wi-Fi may already be bluetti.local: then bluetti-2, -3 ...

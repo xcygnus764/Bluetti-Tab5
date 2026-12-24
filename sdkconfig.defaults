@@ -167,3 +167,5 @@ CONFIG_MDNS_PREDEF_NETIF_ETH=n
 # sharing the net (the Tab5's own Wi-Fi for other devices)
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
+# what the Tab5 sends (web pages, ZIP, speed test): 5760 bytes per round trip was the limit
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768

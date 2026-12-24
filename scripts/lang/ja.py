@@ -759,3 +759,12 @@ JA.update({
 "for many BLUETTI units: up to 8 more links. No BT hotspot": "BLUETTI が多い人向け。最大8台分の枠が増える。BT テザリングなし",
 "the iPhone's net and BLUETTI units together": "iPhone の回線と BLUETTI の接続を同時に使う",
 })
+JA.update({
+"SPEED TEST": "速度テスト", "how fast the net is, and where it gets slow": "ネットの速さと、どこで遅くなるかを測る",
+"From the internet to the Tab5": "インターネット → Tab5", "measuring, %d s": "測定中、あと %d 秒",
+"Nothing came from the internet": "インターネットから届きませんでした",
+"All three legs of the shared net": "中継の3区間をまとめて測る",
+"Open this address on the device that has joined the Tab5's Wi-Fi. It measures the internet to the Tab5, the Tab5 to the device, and the whole way.": "Tab5 の中継につないだ機器で、このアドレスを開いてください。「インターネット → Tab5」「Tab5 → 機器」「全体」の3つを測ります。",
+"One test takes about 10 to 40 MB.": "1回で 10〜40 MB ほど通信します。",
+})
+JA.update({"MEASURE": "測る", "best second %d.%d Mbps": "最高 %d.%d Mbps"})

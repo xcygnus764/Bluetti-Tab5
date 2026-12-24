@@ -146,7 +146,8 @@ int bluetti_ble_nearby_via(int i);  // who hears it now: bit0 Tab5, bit1 CoreS3 
 // ---- which radio carries a unit ----
 typedef enum { BT_ROUTE_AUTO = 0, BT_ROUTE_TAB5, BT_ROUTE_CORES3 } bt_route_t;
 bt_route_t bluetti_ble_slot_route(int slot);
-void bluetti_ble_scan_hold(int sec);  // speed test: the Tab5's own radio does not listen for Bluetooth, sec at most
+void bluetti_ble_scan_hold(int sec);  // speed test: the Tab5's own radio does not listen for Bluetooth, sec at most (< 0: it does, in any case)
+void bluetti_ble_remote_heard(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d, int n);  // an advert heard by the dongle
 bool bluetti_ble_wifi_free(void);  // no Bluetooth link on the Tab5's own radio: all for the Wi-Fi
 void bluetti_ble_slot_set_route(int slot, bt_route_t r);  // reconnects if it is on the other side
 bool bluetti_ble_prefer_relay(void);           // AUTO units: CoreS3 first instead of Tab5 first
@@ -247,6 +248,7 @@ bool bluetti_ble_is_quiet(void);
 // paired CoreS3 is missing (for its first 5 minutes). Otherwise it listens
 // lightly (30 ms in 1.28 s) and the radio sleeps far more.
 void bluetti_ble_scan_full(bool on);
+bool bluetti_ble_scan_on(void);
 bool bluetti_ble_scan_light(void);  // the light scan is on now  // a firmware download has the radio  // firmware download: no scan, keepalives only
 int bluetti_ble_free_links(void);    // links still free on the Tab5's own radio
 

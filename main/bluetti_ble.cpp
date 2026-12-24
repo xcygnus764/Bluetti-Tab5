@@ -820,6 +820,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg);
 static volatile bool s_scanFullUi = false, s_scanLight = false, s_scanWantLight = false;
 void bluetti_ble_scan_full(bool on) { s_scanFullUi = on; }
 bool bluetti_ble_scan_light(void) { return s_scanning && s_scanLight; }
+bool bluetti_ble_scan_on(void) { return s_scanning; }
 static void start_scan(void) {
   ble_hs_id_infer_auto(0, &s_own_addr_type);
   struct ble_gap_disc_params p;
@@ -842,16 +843,23 @@ static void start_scan(void) {
 }
 static volatile bool s_scanRest = false;
 static volatile int64_t s_scanHold = 0;  // no scan at all until then (speed test)
+static volatile int64_t s_scanForce = 0; // scan in any case until then (speed test, to compare)
+// Other devices use the net through us and the dongle serves every unit: no scan.
+// Even the light one (30 ms of 1.28 s) cost more than half of the speed, the C6
+// shares the air by time slices as long as a scan is on (nonchan 2026-12-24:
+// 2.4 against 6.7 Mbps). The dongle hears the pocket remote meanwhile.
+static volatile bool s_scanOff = false;
 static void maybe_scan(void) {
   if (s_scanRest) return;  // the Wi-Fi is joining the phone: the air for it
-  if (esp_timer_get_time() < s_scanHold) return;
+  if (esp_timer_get_time() < s_scanHold || (s_scanOff && esp_timer_get_time() >= s_scanForce)) return;
   // keep scanning to refresh the nearby list and reconnect registered slots
   if (!s_scanning && !s_connecting && !s_quiet) start_scan();
 }
-void bluetti_ble_scan_hold(int sec) {  // 0 = scan again
+void bluetti_ble_scan_hold(int sec) {  // > 0 none for so long, < 0 in any case for so long, 0 = as usual
   s_scanHold = sec > 0 ? esp_timer_get_time() + sec * 1000000LL : 0;
+  s_scanForce = sec < 0 ? esp_timer_get_time() - sec * 1000000LL : 0;
   if (!s_ble_started) return;
-  if (sec > 0 && s_scanning) {
+  if ((sec > 0 || (sec == 0 && s_scanOff)) && s_scanning) {
     ble_gap_disc_cancel();
     s_scanning = false;
   } else if (sec <= 0) maybe_scan();
@@ -2647,16 +2655,78 @@ static void cycle_note(int sd, int64_t us) {
     ui_event(-1, m, "");
   }
 }
+static volatile bool s_wifiFree = false;
 static void scan_hold_end(void) {  // the page went away in the middle of the test
-  if (s_scanHold && esp_timer_get_time() >= s_scanHold) bluetti_ble_scan_hold(0);
+  const int64_t t = esp_timer_get_time();
+  if ((s_scanHold && t >= s_scanHold) || (s_scanForce && t >= s_scanForce)) bluetti_ble_scan_hold(0);
+}
+// Every ~2 s: is the scan needed? A unit that drops off the dongle for a moment
+// (it is taken back in seconds) does not bring it back: 30 s of grace.
+static void scan_off_check(bool good) {
+  static int64_t freeAt = 0, usedAt = 0;
+  const int64_t t = esp_timer_get_time();
+  if (s_wifiFree) freeAt = t;
+  if (bluetti_share_clients() > 0) usedAt = t;  // an iPad goes and comes back within 2 s now and then
+  const bool off = good && freeAt && t - freeAt < 30000000LL && usedAt && t - usedAt < 30000000LL && bluetti_share_running() && !s_scanFullUi && !bluetti_dpc_count() &&
+                   !bluetti_tether_links() && !bluetti_obd_wanted() && !bluetti_obd_links() && bluetti_remote_pair_left() <= 0;
+  if (off == s_scanOff) return;
+  s_scanOff = off;
+  ui_event(-1, off ? "bluetooth: the Tab5 stops listening, the dongle does it (sharing the net)" : "bluetooth: the Tab5 listens again", "");
+  if (!s_ble_started || t < s_scanForce) return;
+  if (off && s_scanning) {
+    ble_gap_disc_cancel();
+    s_scanning = false;
+  } else if (!off) maybe_scan();
+}
+// The pocket remote heard by the dongle: handed to the Bluetooth host's own task,
+// where the Tab5's adverts are looked at too (it writes to the flash). One place is
+// enough, the stick repeats each press about 100 times.
+static struct { uint8_t mac[6], type, n, d[31]; int8_t rssi; bool full; } s_rmt;
+static portMUX_TYPE s_rmt_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct ble_npl_event s_rmt_ev;
+static void rmt_take(struct ble_npl_event *) {
+  uint8_t d[31];
+  struct ble_gap_disc_desc q;
+  memset(&q, 0, sizeof(q));
+  taskENTER_CRITICAL(&s_rmt_mux);
+  const bool full = s_rmt.full;
+  memcpy(d, s_rmt.d, sizeof(d));
+  memcpy(q.addr.val, s_rmt.mac, 6);
+  q.addr.type = s_rmt.type;
+  q.length_data = s_rmt.n;
+  q.rssi = s_rmt.rssi;
+  s_rmt.full = false;
+  taskEXIT_CRITICAL(&s_rmt_mux);
+  q.data = d;
+  if (full) bluetti_remote_on_adv(&q);
+}
+void bluetti_ble_remote_heard(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d, int n) {
+  if (!s_ble_started || n <= 0 || n > 31) return;
+  bool ours = false;
+  for (int i = 0; i + 6 < n && d[i] && !ours; i += 1 + d[i]) ours = d[i + 1] == 0xFF && !memcmp(d + i + 2, "\xFF\xFF" "DPR", 5);
+  if (!ours) return;
+  taskENTER_CRITICAL(&s_rmt_mux);
+  const bool was = s_rmt.full;
+  if (!was) {
+    memcpy(s_rmt.mac, mac, 6);
+    s_rmt.type = type;
+    s_rmt.rssi = (int8_t)rssi;
+    s_rmt.n = (uint8_t)n;
+    memcpy(s_rmt.d, d, n);
+    s_rmt.full = true;
+  }
+  taskEXIT_CRITICAL(&s_rmt_mux);
+  if (was) return;
+  static bool init = false;
+  if (!init) { ble_npl_event_init(&s_rmt_ev, rmt_take, nullptr); init = true; }
+  ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_rmt_ev);
 }
 // Every ~2 s: a working dongle comes first for the AUTO units. One that is linked
 // to the Tab5 itself is let go, one at a time, so that the dongle can take it; not
 // taken within 10 s, the Tab5 takes it back, and it is left there for half an hour.
-static volatile bool s_wifiFree = false;
 // The Tab5's own radio has no Bluetooth link to serve: every unit is linked over
 // the dongle, no CoreS3, OBD adapter or phone. Then it is all for the Wi-Fi (the
-// light scan stays, 2 % of the air: the pocket remote is heard through it).
+// scan stops too while others use the net through us: scan_off_check()).
 bool bluetti_ble_wifi_free(void) { return s_wifiFree; }
 static void wifi_free_check(void) {
   bool f = s_dgGood && !bluetti_dpc_count() && !bluetti_obd_links() && !bluetti_tether_links();
@@ -2688,6 +2758,7 @@ static void dongle_prefer(void) {
     if (!s_prefSet) conn_log("AUTO units: %s first", good ? "the dongle" : "the Tab5");
   }
   wifi_free_check();
+  scan_off_check(good);
   if (!good || !prefer_relay() || now - goodSince < 5000000LL || now - lastMove < 15000000LL || s_connecting || s_quiet || s_shutdown) return;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     if (!slots[i].valid || s_route[i] != BT_ROUTE_AUTO || !L[i].in_use || L[i].relay || L[i].conn == BLE_HS_CONN_HANDLE_NONE || !L[i].handshake_done) continue;

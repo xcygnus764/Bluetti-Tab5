@@ -1364,7 +1364,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "const BIN='https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/beta/bluetti-tab5.bin',av=x=>Math.round(x.reduce((p,c)=>p+c,0)/x.length);"
        "async function cmp(){$('ab').disabled=$('go').disabled=true;const r={d0:[],d1:[],e0:[],e1:[]};for(const k in r)$(k).textContent='測定中…';"
        "const put=(k,v)=>{r[k].push(v);$(k).textContent=r[k].map(x=>(x/1000).toFixed(1)).join(' / ')+'　平均 '+mb(av(r[k]))};"
-       "for(let i=0;i<8;i++){const q=(i%4==1||i%4==2)?1:0;try{await fetch('/speed/net?hold='+(q?25:0))}catch(e){}await nap(1200);put('d'+q,await dl('/speed/data',1,5000));await nap(500);put('e'+q,await dl(BIN,3,7000));await nap(500)}"
+       "for(let i=0;i<8;i++){const q=(i%4==1||i%4==2)?1:0;try{await fetch('/speed/net?hold='+(q?1:2))}catch(e){}await nap(1200);put('d'+q,await dl('/speed/data',1,5000));await nap(500);put('e'+q,await dl(BIN,3,7000));await nap(500)}"
        "try{await fetch('/speed/net?hold=0&on='+av(r.d0)+'&off='+av(r.d1)+'&ion='+av(r.e0)+'&ioff='+av(r.e1))}catch(e){}$('ab').disabled=$('go').disabled=false}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
@@ -1378,7 +1378,7 @@ static esp_err_t h_speednet(httpd_req_t *req) {
     snprintf(m, sizeof(m), "speed: Tab5 to a device %d.%d Mbps, internet to it %d.%d Mbps (waits so far: in %u out %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10, bluetti_speed_waits(true), bluetti_speed_waits(false));
     ui_event(-1, m, "");
   }
-  if (httpd_query_key_value(q, "hold", v, sizeof(v)) == ESP_OK) bluetti_ble_scan_hold(atoi(v) > 0 ? 25 : 0);
+  if (httpd_query_key_value(q, "hold", v, sizeof(v)) == ESP_OK) bluetti_ble_scan_hold(atoi(v) == 1 ? 25 : atoi(v) == 2 ? -25 : 0);
   if (httpd_query_key_value(q, "off", v, sizeof(v)) == ESP_OK) {
     auto num = [&](const char *k) { return httpd_query_key_value(q, k, v, sizeof(v)) == ESP_OK ? atoi(v) : 0; };
     const int off = num("off"), on = num("on"), ion = num("ion"), ioff = num("ioff");

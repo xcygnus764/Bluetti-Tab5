@@ -225,6 +225,7 @@ bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d) {
   return true;
 }
 
+bool bluetti_obd_wanted(void) { return s_enabled && s_want; }
 int bluetti_obd_links(void) { return (s_state == ST_CONNECTING || s_linked) ? 1 : 0; }
 
 // ---- GATT: find the serial-over-BLE pair ----

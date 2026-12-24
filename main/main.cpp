@@ -4137,7 +4137,7 @@ static void ramText(char *hl, int n) {
 }
 static void cpuText(char *b, int n) {
   snprintf(b, n, "CPU %s  (power save %s)  BT scan %s", bluetti_power_mode(), bluetti_power_enabled() ? "on" : "off",
-           bluetti_ble_scan_light() ? "light" : "full");
+           !bluetti_ble_scan_on() ? "off" : bluetti_ble_scan_light() ? "light" : "full");
 }
 static void updateTick() {  // runs ~every 400ms while the FIRMWARE screen is open
   static uint32_t ramAt = 0;

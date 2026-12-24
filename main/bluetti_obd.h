@@ -24,6 +24,7 @@ struct ble_gap_disc_desc;
 bool bluetti_obd_on_adv(const struct ble_gap_disc_desc *d);
 // 1 while the adapter holds (or is opening) a link on the Tab5's own radio.
 int bluetti_obd_links(void);
+bool bluetti_obd_wanted(void);  // looking for the adapter
 void bluetti_obd_start(void);
 // Hidden mode: everything OBD (adapter search, PRIUS screen data, /obd page,
 // doors, pocket remote) is off until the PRIUS screen is opened once by

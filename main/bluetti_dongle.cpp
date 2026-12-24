@@ -586,6 +586,7 @@ static void le_adv(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d,
   char name[32];
   int inUse;
   uint16_t dev;
+  bluetti_ble_remote_heard(mac, type, rssi, d, n);
   if (!bluetti_ble_adv_check(d, n, name, sizeof(name), &inUse, &dev)) return;
   s_leMine++;
   // each station once a second is enough (a report with a name goes through at once)

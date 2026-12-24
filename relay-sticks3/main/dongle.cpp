@@ -31,6 +31,7 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static dongle_info_t s_i;
 static volatile bool s_retry = false;
 static PanCore *s_pan = nullptr;  // in the PSRAM; only the dongle task touches it
+static volatile bool s_busOut = false;  // the 5 V on DC socket and Grove are ours
 static bool s_run = false;        // the set-up is through: events go to s_pan
 static volatile bool s_reqPair = false, s_reqStop = false, s_reqForget = false, s_rest = false, s_bye = false;
 static volatile int s_reqPick = -1, s_reqAnswer = 0;  // 1 yes, 2 no
@@ -529,6 +530,7 @@ static void run_link() {
   int64_t pairEnd = 0, at = 0, retry = 0, chAt = 0;
   int apart = -1, seenCh = -1;
   bool hadLink = false;
+  const int64_t feedAt = esp_timer_get_time() / 1000;
   while (!s_gone) {
     pump(20);
     ctl_send();
@@ -575,6 +577,7 @@ static void run_link() {
       if (!nif_up()) { evlog("dongle: network not started"); retry = ms + 10000; }
     }
     nif_pump();
+    if (s_busOut && s_rest && !c.pairing && ms - feedAt > 600000) break;  // is there power from outside now? Seen only with ours off
     if (ms - at < 300) continue;
     at = ms;
     const bool link = c.st != PAN_IDLE;
@@ -596,6 +599,7 @@ static void run_link() {
   }
   nif_down();
   s_run = false;
+  put([](dongle_info_t &i) { i.net = i.pairing = i.ask = false; i.pan = i.nph = 0; });
 }
 // ---------------- the 5 V of the USB-C socket ----------------
 // We feed the socket only while a dongle is there, or for 8 s to look for one. Never
@@ -607,14 +611,26 @@ static void volts(int *usb, int *bus) {
   *usb = M5.Power.getVBUSVoltage();
   *bus = (int)(M5.Power.Axp2101.getTSVoltage() * 1000);
 }
+// Fed from the DC socket or Grove (5 V on the bus): BUS_OUT_EN off, the 5 V go on to the
+// USB-C socket. On the battery alone the booster's 5 V reach the socket only by way of the
+// bus: BUS_OUT_EN on too, seen on the first hardware test (0 V without it). The bus is
+// measured before, so ours never meets somebody else's 5 V when it is switched on.
 static void power(bool on) {
   if (on == s_out5) return;
-  const bool ok = M5.Power.setUsbOutput(on);
+  int u, b;
+  bool ok = true;
+  if (on) {
+    volts(&u, &b);
+    if (b < 2000) { ok = M5.Power.setExtOutput(true); s_busOut = ok; }
+    ok = M5.Power.setUsbOutput(true) && ok;
+  } else {
+    ok = M5.Power.setUsbOutput(false);
+    if (s_busOut) { ok = M5.Power.setExtOutput(false) && ok; s_busOut = false; }
+  }
   s_out5 = on;
   vTaskDelay(pdMS_TO_TICKS(300));
-  int u, b;
   volts(&u, &b);
-  evlog("dongle: 5 V of the USB-C socket %s%s (USB %d mV, bus %d mV)", on ? "on" : "off", ok ? "" : " - REFUSED", u, b);
+  evlog("dongle: 5 V of the USB-C socket %s%s%s (USB %d mV, bus %d mV)", on ? "on" : "off", !on ? "" : s_busOut ? " from the battery" : " from outside", ok ? "" : " - REFUSED", u, b);
 }
 static bool may_feed() {
   int u, b;
@@ -711,8 +727,11 @@ static void task(void *) {
           if (setup_radio()) run_link();
           else if (!s_gone) failed("the dongle was not set up", 0);
         }
+        if (s_i.state == DG_READY && !s_gone && s_busOut) power(false);  // the look for outside power
         while (!s_gone) pump(100);
         close_dev();
+        power(false);  // measure anew where the 5 V come from: DC may have come or gone
+        s_retry = true;
         evlog("dongle: unplugged");
         state(DG_LOOKING);
       }
@@ -745,3 +764,4 @@ void dongle_bye(void) {
   vTaskDelay(pdMS_TO_TICKS(700));
 }
 esp_netif_t *dongle_netif(void) { return s_nifUp ? s_nif : nullptr; }
+bool dongle_bus_out(void) { return s_busOut; }

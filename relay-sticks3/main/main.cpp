@@ -853,6 +853,7 @@ extern "C" void app_main(void) {
   cfg.output_power = false;
   M5.begin(cfg);
 #ifdef CONFIG_RELAY_CORES3
+  M5.Power.setUsbOutput(false);  // may still be on from before a restart
   // The battery is charged from the DC socket or the Grove port: gently (the Base DIN's
   // has 500 mAh) and to 4.1 V, as it may hang on a car's 12 V day and night.
   M5.Power.setChargeCurrent(200);
@@ -1045,14 +1046,16 @@ extern "C" void app_main(void) {
         s_mvBat = M5.Power.getBatteryVoltage();
         s_mvUsb = M5.Power.getVBUSVoltage();
 #ifdef CONFIG_RELAY_CORES3
-        s_mvExt = (int)(M5.Power.Axp2101.getTSVoltage() * 1000);  // the 5 V line of DC socket and Grove
+        s_mvExt = dongle_bus_out() ? 0 : (int)(M5.Power.Axp2101.getTSVoltage() * 1000);  // the 5 V line of DC socket and Grove, unless we feed it
 #else
         s_mvExt = (int)M5.Power.getExtVoltage(m5::ext_PA);
 #endif
         s_bat = M5.Power.getBatteryLevel();
         const auto c = M5.Power.isCharging();
         s_chg = c == m5::Power_Class::is_charging ? 1 : c == m5::Power_Class::is_discharging ? 0 : -1;
+#ifndef CONFIG_RELAY_CORES3  // there dongle.cpp switches it
         if (M5.Power.getExtOutput()) { M5.Power.setExtOutput(false); ev("Grove 5 V was on - switched off"); }
+#endif
         static int last = -2;
         const int src = (s_mvUsb > 4000 ? 1 : 0) + (s_mvExt > 4000 ? 2 : 0) + (s_chg == 1 ? 4 : 0);
         if (src != last) { last = src; ev("power: USB %d mV, Grove%s %d mV, battery %d mV, %s", (int)s_mvUsb, POWER_IN, (int)s_mvExt, (int)s_mvBat, s_chg == 1 ? "charging" : "not charging"); }

@@ -48,3 +48,4 @@ void dongle_answer(bool yes);
 void dongle_forget(void);
 void dongle_bye(void);            // before a restart: hang up properly
 esp_netif_t *dongle_netif(void);  // the net over it, nullptr = not there
+bool dongle_bus_out(void);         // the 5 V on DC socket and Grove are ours (from the battery)

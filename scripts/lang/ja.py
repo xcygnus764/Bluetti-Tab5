@@ -768,3 +768,6 @@ JA.update({
 "One test takes about 10 to 40 MB.": "1回で 10〜40 MB ほど通信します。",
 })
 JA.update({"MEASURE": "測る", "best second %d.%d Mbps": "最高 %d.%d Mbps"})
+JA.update({"BUS: 40 MHz": "バス：40 MHz", "BUS: 20 MHz": "バス：20 MHz", "YES, RESTART": "はい、再起動",
+"Bus to the C6 back to 20 MHz? The Tab5 restarts.": "C6 とのバスを 20 MHz に戻しますか？ Tab5 が再起動します。",
+"Try the bus to the C6 at 40 MHz? The Tab5 restarts, and goes back to 20 by itself if it fails.": "40 MHz で試しますか？ 再起動し、だめなら自動で 20 に戻ります。"})

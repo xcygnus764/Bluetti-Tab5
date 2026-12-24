@@ -34,3 +34,9 @@ const char *bluetti_c6_error(void);
 // cannot tell (built without it) or nothing was read yet.
 void bluetti_c6_mem_start(void);
 bool bluetti_c6_mem(int *freeKB, int *largestKB, int *minFreeKB);
+
+// The bus to the C6: 20 MHz, or 40 as a trial (goes back by itself if it fails).
+void bluetti_c6_bus_begin(void);      // at start-up, after the NVS
+int bluetti_c6_bus(void);             // 20 or 40, as chosen
+int bluetti_c6_bus_real(void);        // kHz in use, 0 = not started
+void bluetti_c6_bus_set(int mhz);     // restarts the Tab5

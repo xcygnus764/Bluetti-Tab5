@@ -98,7 +98,7 @@ static void runner(void *) {
   for (int i = 0; i < 150 && s_live > 0; i++) vTaskDelay(pdMS_TO_TICKS(100));
   bluetti_power_job(false);
   char m[240];
-  if (all) snprintf(m, sizeof(m), "speed: internet to Tab5 %d.%d Mbps, best second %d.%d (%s; waits in %u out %u, C6 %s)", s_i.kbps / 1000, s_i.kbps / 100 % 10, peak / 1000, peak / 100 % 10, s_i.way, hosted_rx_waits - rw, hosted_tx_waits - tw, bluetti_c6_version());
+  if (all) snprintf(m, sizeof(m), "speed: internet to Tab5 %d.%d Mbps, best second %d.%d (%s; waits in %u out %u, C6 %s, bus %d MHz)", s_i.kbps / 1000, s_i.kbps / 100 % 10, peak / 1000, peak / 100 % 10, s_i.way, hosted_rx_waits - rw, hosted_tx_waits - tw, bluetti_c6_version(), (bluetti_c6_bus_real() + 500) / 1000);
   else snprintf(m, sizeof(m), "speed: nothing came from the internet (%s)", s_i.way);
   ui_event(-1, m, "");
   s_i.state = all ? SPD_DONE : SPD_FAIL;

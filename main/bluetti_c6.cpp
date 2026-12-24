@@ -299,3 +299,83 @@ bool bluetti_c6_mem(int *freeKB, int *largestKB, int *minFreeKB) {
   if (minFreeKB) *minFreeKB = s_c6Min;
   return true;
 }
+
+// ---- the bus between the ESP32-P4 and the C6 (SDIO, 4 lines): 20 or 40 MHz ----
+// 40 is a trial (beta): the most the C6's side is made for, and on this board not
+// tried before. A bus that does not work means no Wi-Fi and no Bluetooth, so 40
+// goes back to 20 by itself: when the link broke while at 40, when two starts in
+// a row did not last a minute, or when the C6 did not answer within 90 s.
+#include "bluetti_wifi.h"
+#include "bluetti_web.h"
+#include "esp_attr.h"
+#include "nvs.h"
+extern "C" volatile int hosted_sdio_khz, hosted_sdio_real_khz;  // scripts/patch_hosted.py
+static RTC_NOINIT_ATTR uint32_t s_busBroke;
+static const uint32_t BUS_BROKE = 0xB05B40E5;
+extern "C" void hosted_link_broke(void) { s_busBroke = BUS_BROKE; }
+static volatile bool s_bus40 = false;
+static char s_busNote[96] = "";  // for the log, once it runs
+static void bus_save(int mhz, int tries) {
+  nvs_handle_t h;
+  if (nvs_open("c6bus", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "mhz", mhz);
+  nvs_set_i32(h, "tries", tries);
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void bus_watch(void *) {
+  vTaskDelay(pdMS_TO_TICKS(15000));
+  if (s_busNote[0]) ui_event(-1, s_busNote, "");
+  for (int s = 15; s_bus40; s += 5) {
+    const bool there = bluetti_wifi_available() || s_ver[0];
+    if (there && s >= 60) {
+      bus_save(40, 0);
+      char m[80];
+      snprintf(m, sizeof(m), "C6 bus: 40 MHz works (real %d.%d MHz)", hosted_sdio_real_khz / 1000, hosted_sdio_real_khz / 100 % 10);
+      ui_event(-1, m, "");
+      break;
+    }
+    if (!there && s >= 90) {
+      bus_save(20, 0);
+      ui_event(-1, "C6 bus: no answer at 40 MHz - back to 20, restarting", "");
+      bluetti_ble_prepare_reboot();
+      restart_soon(1500);
+      break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5000));
+  }
+  vTaskDelete(nullptr);
+}
+void bluetti_c6_bus_begin(void) {  // after the NVS, before the Wi-Fi and the Bluetooth start
+  int32_t mhz = 20, tries = 0;
+  nvs_handle_t h;
+  if (nvs_open("c6bus", NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_i32(h, "mhz", &mhz);
+    nvs_get_i32(h, "tries", &tries);
+    nvs_close(h);
+  }
+  const bool broke = s_busBroke == BUS_BROKE;
+  s_busBroke = 0;
+  if (mhz == 40 && (broke || tries >= 2)) {
+    snprintf(s_busNote, sizeof(s_busNote), "C6 bus: %s at 40 MHz - back to 20", broke ? "the link broke" : "two starts did not last");
+    mhz = 20;
+    bus_save(20, 0);
+  } else if (broke) snprintf(s_busNote, sizeof(s_busNote), "C6 bus: the link broke at 20 MHz, that was the restart");
+  s_bus40 = mhz == 40;
+  if (s_bus40) {
+    bus_save(40, (int)tries + 1);
+    hosted_sdio_khz = 40000;
+  }
+  if (s_bus40 || s_busNote[0]) xTaskCreate(bus_watch, "c6bus", 4096, nullptr, 1, nullptr);
+}
+int bluetti_c6_bus(void) { return s_bus40 ? 40 : 20; }
+int bluetti_c6_bus_real(void) { return hosted_sdio_real_khz; }
+void bluetti_c6_bus_set(int mhz) {  // restarts
+  bus_save(mhz == 40 ? 40 : 20, 0);
+  ui_event(-1, mhz == 40 ? "C6 bus: 40 MHz from the next start (trial), restarting" : "C6 bus: 20 MHz from the next start, restarting", "");
+  xTaskCreate([](void *) {
+    bluetti_ble_prepare_reboot();
+    restart_soon(1000);
+    vTaskDelete(nullptr);
+  }, "c6busr", 4096, nullptr, 2, nullptr);
+}

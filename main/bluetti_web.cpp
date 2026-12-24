@@ -1388,8 +1388,8 @@ static esp_err_t h_speednet(httpd_req_t *req) {
   }
   speed_info_t s;
   bluetti_speed_info(&s);
-  char j[240];
-  snprintf(j, sizeof(j), "{\"state\":%d,\"kbps\":%d,\"peak\":%d,\"left\":%d,\"way\":\"%s, C6 %s\"}", s.state, s.kbps, s.peak, s.left, s.way, bluetti_c6_version());
+  char j[260];
+  snprintf(j, sizeof(j), "{\"state\":%d,\"kbps\":%d,\"peak\":%d,\"left\":%d,\"way\":\"%s, C6 %s, bus %d MHz\"}", s.state, s.kbps, s.peak, s.left, s.way, bluetti_c6_version(), (bluetti_c6_bus_real() + 500) / 1000);
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   return httpd_resp_send(req, j, HTTPD_RESP_USE_STRLEN);

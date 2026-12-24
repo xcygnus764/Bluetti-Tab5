@@ -4375,6 +4375,7 @@ static void onC6FwAsk(lv_event_t *) { g_c6Ask = 1; showC6Fw(); }
 static void onC6FwAskStd(lv_event_t *) { g_c6Ask = 2; showC6Fw(); }
 static void onC6FwAskMid(lv_event_t *) { g_c6Ask = 3; showC6Fw(); }
 static void onC6FwAskTest8(lv_event_t *) { g_c6Ask = 4; showC6Fw(); }
+static void onC6BusAsk(lv_event_t *) { g_c6Ask = 5; showC6Fw(); }
 static void onC6FwNo(lv_event_t *) { g_c6Ask = 0; showC6Fw(); }
 static void onC6FwYes(lv_event_t *) {
   int which = g_c6Ask;
@@ -4382,6 +4383,7 @@ static void onC6FwYes(lv_event_t *) {
   if (which == 2) bluetti_c6_install_std();
   else if (which == 3) bluetti_c6_install_mid();
   else if (which == 4) bluetti_c6_install_test8();
+  else if (which == 5) { bluetti_c6_bus_set(bluetti_c6_bus() == 40 ? 20 : 40); return; }
   else bluetti_c6_install();
   showC6Fw();
 }
@@ -4446,10 +4448,12 @@ static void showC6Fw() {
   if (g_c6Ask) {
     lbl(scr, g_c6Ask == 2   ? "Write the standard C6 firmware (3 units)? Units 4-8 on the Tab5 stop connecting."
              : g_c6Ask == 3 ? "Write the 5-unit C6 firmware (faster Wi-Fi)? Units 6-8 on the Tab5 stop connecting."
+             : g_c6Ask == 5 ? (bluetti_c6_bus() == 40 ? "Bus to the C6 back to 20 MHz? The Tab5 restarts."
+                                                      : "Try the bus to the C6 at 40 MHz? The Tab5 restarts, and goes back to 20 by itself if it fails.")
              : g_c6Ask == 4 ? "Write the 8-unit TEST C6 firmware (2.13.82)? If it misbehaves, write 2.13.50 again."
                             : "Write the C6 firmware? Keep a USB downloader at hand the first time.",
         C_AMBER, &lv_font_montserrat_28, 250, 250);
-    button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);
+    button(250, 360, g_c6Ask == 5 ? "YES, RESTART" : "YES, WRITE", C_AMBER, onC6FwYes);
     button(640, 300, "CANCEL", C_SKY, onC6FwNo);
   } else if (st != C6FW_CHECKING) {
     button(250, 300, "CHECK", C_CYAN, wconn ? onC6FwCheck : nullptr);
@@ -4466,6 +4470,10 @@ static void showC6Fw() {
       lv_obj_set_style_border_width(tb, 2, 0);
       lv_obj_center(lbl(tb, "8 UNITS (TEST)", wconn ? C_AMBER : C_DIM, &lv_font_montserrat_28, 0, 0));
       if (wconn) clk(tb, onC6FwAskTest8, LV_EVENT_CLICKED, nullptr);
+      lv_obj_t *bb = panel(scr, 980, 610, 260, 64, 0x0C141B, C_SKY);  // the bus to it, 20 or 40 MHz
+      lv_obj_set_style_border_width(bb, 2, 0);
+      lv_obj_center(lbl(bb, bluetti_c6_bus() == 40 ? "BUS: 40 MHz" : "BUS: 20 MHz", C_SKY, &lv_font_montserrat_28, 0, 0));
+      clk(bb, onC6BusAsk, LV_EVENT_CLICKED, nullptr);
     }
   }
   static const char *const help[] = {
@@ -8853,6 +8861,7 @@ static void uiMain(void *) {
     ESP_LOGI(TAG, "settings restored from SD backup");
 
   bluetti_stats_begin();  // energy statistics (NVS)
+  bluetti_c6_bus_begin();  // 20 or 40 MHz to the C6, before anything uses it
   ui_settings_load();     // brightness + sleep timeout + volume + auto-dim + fast-charge
   {
     esp_reset_reason_t rr = esp_reset_reason();

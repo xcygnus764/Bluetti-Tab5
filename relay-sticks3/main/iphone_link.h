@@ -1,6 +1,6 @@
 // Part of dongle.cpp: an iPhone instead of the Bluetooth dongle, for its USB tethering.
-// Trial, step 1: get "Trust this computer" (ph_mux.h, ph_cert.h), then ask the iPhone's
-// network interface whether it is there. No traffic yet.
+// First "Trust this computer" (ph_mux.h, ph_cert.h), then the iPhone's own network
+// interface: one Ethernet frame per transfer, 2 bytes in front of those from the iPhone.
 #include "ph_cert.h"
 #include "ph_mux.h"
 
@@ -133,6 +133,130 @@ static bool eps(const usb_config_desc_t *cd, const usb_intf_desc_t *in, int off,
   }
   return *i && *o;
 }
+// ---------------- the net over the cable ----------------
+#define PN_IN 1536  // 24 x 64: 2 + 1514 fits
+static usb_transfer_t *s_pnIn[3], *s_pnOut[2];
+static volatile bool s_pnInBusy[3], s_pnOutBusy[2], s_pnOn = false, s_pnUp = false;
+static esp_netif_t *s_pnif = nullptr;
+static QueueHandle_t s_pnq = nullptr;
+static struct { esp_netif_driver_base_t base; } s_pnDrv;
+static volatile uint32_t s_pnRx = 0, s_pnTx = 0, s_pnDrop = 0;
+static uint8_t s_pnMac[6];
+static esp_err_t pn_tx(void *, void *buf, size_t n) {  // on lwIP's task
+  if (!s_pnUp || n < 14 || n > 1514) return ESP_OK;
+  TxF t = {(uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), (int)n};
+  if (!t.d) return ESP_ERR_NO_MEM;
+  memcpy(t.d, buf, n);
+  if (xQueueSend(s_pnq, &t, 0) != pdTRUE) { heap_caps_free(t.d); s_pnDrop = s_pnDrop + 1; return ESP_ERR_NO_MEM; }
+  s_upBytes = s_upBytes + n;
+  usb_host_client_unblock(s_cl);
+  return ESP_OK;
+}
+static esp_err_t pn_tx_wrap(void *h, void *buf, size_t n, void *) { return pn_tx(h, buf, n); }
+static esp_err_t pn_attach(esp_netif_t *n, void *args) {
+  s_pnDrv.base.netif = n;
+  esp_netif_driver_ifconfig_t c = {};
+  c.handle = args;
+  c.transmit = pn_tx;
+  c.transmit_wrap = pn_tx_wrap;
+  c.driver_free_rx_buffer = nif_free;
+  return esp_netif_set_driver_config(n, &c);
+}
+static void pn_in_cb(usb_transfer_t *t) {
+  const int k = (int)(intptr_t)t->context;
+  s_pnInBusy[k] = false;
+  if (t->status != USB_TRANSFER_STATUS_COMPLETED) return;
+  const int n = t->actual_num_bytes - 2;
+  if (n >= 14 && n <= 1514) {
+    s_pnRx = s_pnRx + 1;
+    uint8_t *b = s_pnUp ? (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
+    if (b) { memcpy(b, t->data_buffer + 2, n); esp_netif_receive(s_pnif, b, n, b); }  // the stack frees it
+  }
+  if (s_pnOn && !s_gone && usb_host_transfer_submit(t) == ESP_OK) s_pnInBusy[k] = true;
+}
+static void pn_out_cb(usb_transfer_t *t) { s_pnOutBusy[(int)(intptr_t)t->context] = false; }
+static void pn_pump() {
+  for (int k = 0; k < 2 && s_pnOn; k++) {
+    TxF t;
+    if (s_pnOutBusy[k]) continue;
+    if (xQueueReceive(s_pnq, &t, 0) != pdTRUE) return;
+    memcpy(s_pnOut[k]->data_buffer, t.d, t.n);
+    s_pnOut[k]->num_bytes = t.n;
+    heap_caps_free(t.d);
+    s_pnOutBusy[k] = true;
+    if (usb_host_transfer_submit(s_pnOut[k]) != ESP_OK) s_pnOutBusy[k] = false; else s_pnTx = s_pnTx + 1;
+  }
+}
+static bool pn_ip(char *o) {
+  esp_netif_ip_info_t ip;
+  if (!s_pnUp || esp_netif_get_ip_info(s_pnif, &ip) != ESP_OK || !ip.ip.addr) return false;
+  if (o) snprintf(o, 16, IPSTR, IP2STR(&ip.ip));
+  return true;
+}
+static bool pn_start(uint8_t in, uint8_t out) {  // the interface is taken and switched on: listen
+  esp_err_t e = ESP_OK;
+  for (int k = 0; k < 3 && e == ESP_OK; k++) if (!s_pnIn[k]) e = usb_host_transfer_alloc(PN_IN, 0, &s_pnIn[k]);
+  for (int k = 0; k < 2 && e == ESP_OK; k++) if (!s_pnOut[k]) e = usb_host_transfer_alloc(PN_IN, 0, &s_pnOut[k]);
+  if (!s_pnq) s_pnq = xQueueCreate(32, sizeof(TxF));
+  if (!s_pnif && e == ESP_OK) {
+    esp_netif_inherent_config_t ic = ESP_NETIF_INHERENT_DEFAULT_ETH();
+    ic.if_key = "USB_PHONE";
+    ic.if_desc = "usbphone";
+    ic.get_ip_event = 104;  // numbers nobody listens to
+    ic.lost_ip_event = 105;
+    ic.route_prio = 41;     // below the Wi-Fi; main.cpp chooses
+    esp_netif_config_t c = {};
+    c.base = &ic;
+    c.stack = ESP_NETIF_NETSTACK_DEFAULT_ETH;
+    s_pnif = esp_netif_new(&c);
+    s_pnDrv.base.post_attach = pn_attach;
+    if (!s_pnif || esp_netif_attach(s_pnif, &s_pnDrv) != ESP_OK) e = ESP_FAIL;
+  }
+  if (e != ESP_OK || !s_pnq) { evlog("iPhone: no memory for the net"); return false; }
+  s_pnOn = true;
+  s_pnRx = s_pnTx = s_pnDrop = 0;
+  for (int k = 0; k < 2; k++) {
+    s_pnOut[k]->device_handle = s_dev;
+    s_pnOut[k]->bEndpointAddress = out;
+    s_pnOut[k]->callback = pn_out_cb;
+    s_pnOut[k]->context = (void *)(intptr_t)k;
+    s_pnOut[k]->flags = USB_TRANSFER_FLAG_ZERO_PACK;
+  }
+  for (int k = 0; k < 3; k++) {
+    s_pnIn[k]->device_handle = s_dev;
+    s_pnIn[k]->bEndpointAddress = in;
+    s_pnIn[k]->callback = pn_in_cb;
+    s_pnIn[k]->context = (void *)(intptr_t)k;
+    s_pnIn[k]->num_bytes = PN_IN;
+    s_pnInBusy[k] = true;
+    e = usb_host_transfer_submit(s_pnIn[k]);
+    if (e != ESP_OK) { s_pnInBusy[k] = false; evlog("iPhone: the net does not listen (%s)", esp_err_to_name(e)); return false; }
+  }
+  return true;
+}
+static void pn_link(bool on) {
+  if (on == s_pnUp) return;
+  if (on) {
+    esp_netif_set_mac(s_pnif, s_pnMac);
+    s_pnUp = true;
+    esp_netif_action_start(s_pnif, nullptr, 0, nullptr);
+    esp_netif_action_connected(s_pnif, nullptr, 0, nullptr);  // asks for an address
+  } else {
+    s_pnUp = false;
+    esp_netif_action_disconnected(s_pnif, nullptr, 0, nullptr);
+    esp_netif_action_stop(s_pnif, nullptr, 0, nullptr);
+    TxF t;
+    while (xQueueReceive(s_pnq, &t, 0) == pdTRUE) heap_caps_free(t.d);
+    evlog("iPhone: net over the cable down (%u in, %u out, %u dropped)", (unsigned)s_pnRx, (unsigned)s_pnTx, (unsigned)s_pnDrop);
+  }
+}
+static void pn_stop(uint8_t in, uint8_t out) {
+  if (s_pnUp) pn_link(false);
+  s_pnOn = false;
+  if (!s_gone && in) { usb_host_endpoint_halt(s_dev, in); usb_host_endpoint_flush(s_dev, in); usb_host_endpoint_halt(s_dev, out); usb_host_endpoint_flush(s_dev, out); }
+  for (int k = 0; k < 100 && (s_pnInBusy[0] || s_pnInBusy[1] || s_pnInBusy[2] || s_pnOutBusy[0] || s_pnOutBusy[1]); k++) pump(20);
+}
+
 static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
   if (!s_ph) {
     s_ph = new PhMux();
@@ -145,7 +269,7 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
   }
   int muxIf = -1, netAlt = 0;
   s_netIf = 0xFF;
-  uint8_t ni, no;
+  uint8_t ni = 0, no = 0;
   for (int k = 0; k < cd->bNumInterfaces; k++)
     for (int alt = 0; alt < 3; alt++) {
       int off = 0;
@@ -173,13 +297,16 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
 
   enum { HI, SESSION, PUBKEY, CERTS, BUID, PAIR, TRUSTED, STOP } step = HI;
   bool asked = false, netOn = false;
-  int carrier = -2, opens = 0;
+  bool netRuns = false, hadIp = false;
+  int carrier = -2, opens = 0, tells = 0;
+  int64_t tellAt = 0;
   int64_t at = 0, sent = 0, begun = esp_timer_get_time() / 1000;
   std::string lastErr;
   s_retry = false;
   while (!s_gone) {
     pump(10);
     ph_out();
+    pn_pump();
     PhMux &m = *s_ph;
     const int64_t ms = esp_timer_get_time() / 1000;
     if (s_retry) {  // the button: once more from the start
@@ -192,7 +319,7 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
     }
     if (ms < at) continue;
     if (step == TRUSTED) {
-      at = ms + 2000;
+      at = ms + (carrier == 4 && hadIp ? 5000 : 2000);
       if (s_netIf == 0xFF) { words("信頼 OK。ネットの口がありません"); continue; }
       if (!netOn) {
         netOn = true;
@@ -200,6 +327,8 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
         const int a = ph_ctl(0x01, 11, (uint16_t)netAlt, s_netIf, 0);
         const int k = ph_ctl(0xC0, 0x00, 0, s_netIf, 64);
         evlog("iPhone: network interface: claim %s, switched on %s, address %d bytes", esp_err_to_name(e), a < 0 ? "NO" : "yes", k);
+        if (k >= 6) memcpy(s_pnMac, s_ctl->data_buffer + 8, 6);
+        if (e == ESP_OK && k >= 6) netRuns = pn_start(ni, no);
       }
       const int k = ph_ctl(0xC0, 0x45, 0, s_netIf, 64);
       const uint8_t *d = s_ctl->data_buffer + 8;
@@ -207,8 +336,19 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
       if (c != carrier) {
         carrier = c;
         evlog("iPhone: network interface says %d (4 = there)", c);
-        words(c == 4 ? "信頼 OK、ネットも OK" : "信頼 OK。共有をオンにしてください");
+        if (netRuns) pn_link(c == 4);
+        if (c != 4) words("信頼 OK。共有をオンにしてください");
+        else if (!netRuns) words("信頼 OK、ネットは動きません");
+        tells = 0;
+        tellAt = ms + 6000;
       }
+      const bool ip = pn_ip(nullptr);
+      if (ip != hadIp) {
+        hadIp = ip;
+        if (ip) evlog("iPhone: address given, USB tethering up");
+      }
+      if (c == 4 && netRuns) words(!ip ? "アドレスを待っています" : s_rest ? "USB テザリング待機中" : "USB テザリングで通信中");
+      if (c == 4 && !ip && ms > tellAt && tells < 4) { tells++; tellAt = ms + 15000; evlog("iPhone: no address yet (%u in, %u out)", (unsigned)s_pnRx, (unsigned)s_pnTx); }
       continue;
     }
     if (step == STOP) continue;
@@ -280,4 +420,5 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
       else { words("断られました"); step = STOP; }
     }
   }
+  if (netRuns || s_pnOn) pn_stop(ni, no);
 }

@@ -256,6 +256,9 @@ static void close_dev() {
   s_dev = nullptr;
 }
 
+struct TxF { uint8_t *d; int n; };  // a frame from lwIP, in the PSRAM
+static volatile uint32_t s_upBytes = 0;
+static void nif_free(void *, void *buf) { heap_caps_free(buf); }
 #include "iphone_link.h"
 
 static bool open_dev(uint8_t addr) {
@@ -443,10 +446,9 @@ static bool setup_radio() {
 // ---------------- the network interface: lwIP <-> the link ----------------
 static esp_netif_t *s_nif = nullptr;
 static QueueHandle_t s_txq = nullptr;  // frames from lwIP, each its own block in PSRAM
-struct TxF { uint8_t *d; int n; };
 static volatile bool s_nifUp = false;
 static struct { esp_netif_driver_base_t base; } s_drv;
-static volatile uint32_t s_upBytes = 0, s_txN = 0, s_rxN = 0, s_txDrop = 0;
+static volatile uint32_t s_txN = 0, s_rxN = 0, s_txDrop = 0;
 
 static esp_err_t nif_tx(void *, void *buf, size_t len) {  // on lwIP's task
   if (!s_nifUp || len < 14 || len > 1514) return ESP_OK;
@@ -459,7 +461,6 @@ static esp_err_t nif_tx(void *, void *buf, size_t len) {  // on lwIP's task
   return ESP_OK;
 }
 static esp_err_t nif_tx_wrap(void *h, void *buf, size_t len, void *) { return nif_tx(h, buf, len); }
-static void nif_free(void *, void *buf) { heap_caps_free(buf); }
 static esp_err_t nif_attach(esp_netif_t *n, void *args) {
   s_drv.base.netif = n;
   esp_netif_driver_ifconfig_t c = {};
@@ -795,5 +796,6 @@ void dongle_bye(void) {
   s_bye = true;
   vTaskDelay(pdMS_TO_TICKS(700));
 }
-esp_netif_t *dongle_netif(void) { return s_nifUp ? s_nif : nullptr; }
+esp_netif_t *dongle_netif(void) { return s_nifUp ? s_nif : pn_ip(nullptr) ? s_pnif : nullptr; }
+bool dongle_usb(void) { return s_i.state == DG_PHONE; }
 bool dongle_bus_out(void) { return s_busOut; }

@@ -41,5 +41,5 @@ With this the plug is no serial port any more: to write the stick, hold its side
 ## Trial: the iPhone's USB tethering on the CoreS3
 
 An iPhone instead of the dongle (USB-C adapter + A-to-C cable, power on the DC socket).
-Step 1, `main/iphone_link.h`: "Trust this computer" (usbmux and pairing: `ph_mux.h`,
-certificates: `ph_cert.h`), then a question to its network interface. No traffic yet.
+`main/iphone_link.h`: "Trust this computer" (usbmux and pairing: `ph_mux.h`,
+certificates: `ph_cert.h`), then the net over its network interface.

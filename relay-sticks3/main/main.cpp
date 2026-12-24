@@ -58,6 +58,7 @@
 #define ITSELF "CoreS3"
 #define VIA "BT テザリング"
 #define VIA_LOG "Bluetooth"
+#define alt_usb dongle_usb
 #define alt_netif dongle_netif  // the other way out when no Wi-Fi has internet
 #define alt_up dongle_up
 #define DG_HELP "<p><small>iPhone の登録は本体の画面で：画面を右へ進めて「BT テザリング」。Wi-Fi のネットの元が使えない間だけ、自動で BT テザリングに切り替わります。</small></p>"
@@ -71,6 +72,7 @@
 #define VIA "USB ケーブル"
 #define VIA_LOG "the USB cable"
 #define alt_netif usbnet_netif
+#define alt_usb() false
 #define alt_up usbnet_up
 #define DG_HELP "<p><small>試験中：iPhone の USB-C にスティックを挿し、「インターネット共有」をオンにすると、LAN アダプターとして iPhone のネットを受け取れるか試します。Wi-Fi のネットの元が使えない間だけ使います。</small></p>"
 #endif
@@ -479,7 +481,7 @@ button,input{font-size:1rem;padding:12px;border-radius:10px;border:1px solid #3a
 <h2>プログラムの更新</h2><button class=go id=nb onclick=net()>ネットから更新</button> <span id=nu></span><p><small>ファイルから更新（パソコン向け）</small></p><input type=file id=f><button onclick=up()>更新する</button> <span id=u></span>
 <script>
 const $=i=>document.getElementById(i),nap=t=>new Promise(r=>setTimeout(r,t)),mb=x=>x?(x/1000).toFixed(1)+' Mbps':'測れませんでした';
-async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.bt?(j.bt==2?')H" VIA R"H( でインターネットに出られます':')H" VIA R"H( につながりました。インターネットを確かめています'):j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver;if(j.dg)$('dg').textContent=')H" VIA R"H(：'+j.dg+(j.pw?'　電源：'+j.pw:'')}catch(e){}}
+async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.bt?(j.bt==2?(j.us?'USB テザリング':')H" VIA R"H(')+' でインターネットに出られます':(j.us?'USB テザリング':')H" VIA R"H(')+' につながりました。インターネットを確かめています'):j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver;if(j.dg)$('dg').textContent=(j.us?'USB テザリング':')H" VIA R"H(')+'：'+j.dg+(j.pw?'　電源：'+j.pw:'')}catch(e){}}
 let nsT='';async function ns(op,i){try{const o=op?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,i})}:{};const t=await(await fetch('/nets',o)).text();if(t==nsT)return;nsT=t;const j=JSON.parse(t),d=$('ns');d.textContent=j.l.length?'':'まだありません';
 j.l.forEach((s,i)=>{const p=document.createElement('p');p.append((i+1)+'. '+s+(i==j.cur?'　← いまこれ':'')+'　');const b=(t,f)=>{const x=document.createElement('button');x.textContent=t;x.onclick=f;p.append(x,' ')};if(i!=j.cur)b('これにする',()=>ns('go',i));if(i)b('上へ',()=>ns('up',i));b('消す',()=>{if(confirm(s+' を消しますか？'))ns('del',i)});d.append(p)})}catch(e){}}
 async function scan(){$('l').textContent='さがしています…';try{await fetch('/scan?go=1')}catch(e){}for(let i=0;i<12;i++){await nap(1500);try{const j=await(await fetch('/scan')).json();if(j.busy)continue;$('l').textContent=j.l.length?'':'見つかりませんでした';
@@ -519,7 +521,7 @@ static esp_err_t h_st(httpd_req_t *r) {
   char dg[260] = "";
   char w[64];
   alt_words(w, sizeof(w));
-  snprintf(dg, sizeof(dg), ",\"bt\":%d,\"dg\":\"%s\",\"pw\":\"%s\"", s_viaBt ? s_btNet ? 2 : 1 : 0, w, power_words());
+  snprintf(dg, sizeof(dg), ",\"us\":%d,\"bt\":%d,\"dg\":\"%s\",\"pw\":\"%s\"", alt_usb() ? 1 : 0, s_viaBt ? s_btNet ? 2 : 1 : 0, w, power_words());
   char b[480];
   snprintf(b, sizeof(b), "{\"joined\":%d,\"net\":%d,\"set\":%d,\"ch\":%d,\"rssi\":%d,\"n\":%d,\"ver\":\"%s\"%s}", s_joined, s_net, s_nn > 0 ? 1 : 0, a.primary, a.rssi, (int)s_clients, FW_VER, dg);
   return json(r, b);
@@ -846,7 +848,8 @@ static void draw() {
 #ifdef CONFIG_RELAY_CORES3
   dongle_info_t dg;
   dongle_info(&dg);
-  v.dongleOk = dg.net;
+  v.dongleOk = dg.net || (dongle_usb() && dongle_netif());
+  v.usb = dongle_usb();
   v.charging = s_chg == 1;
   if (s_page == 3) paint_bt(s_cv, dg, w); else paint_big(s_cv, v);
 #else
@@ -981,7 +984,7 @@ extern "C" void app_main(void) {
         esp_netif_set_dns_info(n, ESP_NETIF_DNS_MAIN, &d);  // for the update from the net
         s_viaBt = want;
         fresh();
-        ev("the net now comes over %s", want ? VIA_LOG : "Wi-Fi");
+        ev("the net now comes over %s", want ? alt_usb() ? "the USB cable" : VIA_LOG : "Wi-Fi");
         redraw = true;
       }
 #ifdef CONFIG_RELAY_CORES3

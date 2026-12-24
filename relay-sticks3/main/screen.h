@@ -6,6 +6,7 @@ struct View {
   const char *ap, *pass, *host;
   const char *dongle;  // CoreS3 only
   bool dongleOk;
+  bool usb;            // CoreS3: over the cable, not over Bluetooth
   int bt;              // 0 Wi-Fi, 1 over Bluetooth, 2 and it answers
   bool charging;
 };
@@ -88,7 +89,7 @@ template <class C> static void paint_big(C &c, const View &v) {
     txt("画面をタッチ：次へ", 8, 216, D);
     return;
   }
-  if (v.bt) txt(v.bt == 2 ? "BT で中継中" : "BT を確認中", 8, 6, v.bt == 2 ? G : Y);
+  if (v.bt) txt(v.bt == 2 ? (v.usb ? "USB で中継中" : "BT で中継中") : v.usb ? "USB を確認中" : "BT を確認中", 8, 6, v.bt == 2 ? G : Y);
   else txt(!v.set ? "ネットの元が未設定" : v.net ? "中継しています" : v.joined ? "確認しています" : v.badPass ? "パスワード違い？" : "さがしています", 8, 6, v.net ? G : Y);
   if (v.bat >= 0) {
     snprintf(b, sizeof(b), "%s%d%%", v.charging ? "充電" : "", v.bat);
@@ -104,14 +105,14 @@ template <class C> static void paint_big(C &c, const View &v) {
   txt("Mbps", 18 + w, 58, D);
   snprintf(b, sizeof(b), "最高 %.1f  送り %.1f", v.max, v.u);
   txt(b, 8, 100, B);
-  if (v.bt) snprintf(b, sizeof(b), "BT テザリング 機器%d台", v.clients);
+  if (v.bt) snprintf(b, sizeof(b), "%s テザリング 機器%d台", v.usb ? "USB" : "BT", v.clients);
   else if (v.joined) snprintf(b, sizeof(b), "回線%d %ddBm 機器%d台", v.cur, v.rssi, v.clients);
   else snprintf(b, sizeof(b), "機器%d台", v.clients);
   txt(b, 8, 132, W);
   c.setFont(&fonts::efontJA_16);
   txt("タッチ：つなぎ方   長押し：画面を消す", 8, 168, D);
   c.fillRect(0, 196, 320, 44, c.color888(0x16, 0x1E, 0x2A));
-  snprintf(b, sizeof(b), "ドングル：%s", v.dongle ? v.dongle : "");
+  snprintf(b, sizeof(b), "%s：%s", v.usb ? "iPhone" : "ドングル", v.dongle ? v.dongle : "");
   txt(b, 8, 202, v.dongleOk ? G : Y);
   txt("ここをタッチ：iPhone の登録", 8, 221, D);
 }

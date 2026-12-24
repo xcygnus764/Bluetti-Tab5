@@ -1,0 +1,32 @@
+--- a/slave/main/esp_hosted_coprocessor.c
++++ b/slave/main/esp_hosted_coprocessor.c
+@@ -728,16 +728,28 @@
+ 	int ret = 0;
+ 
+ #ifdef CONFIG_ESP_HOSTED_WIFI_TX_RETRY_ENABLED
++	/* Display Plus 2.13.82: 6 tries, 1 ms apart, then the packet was dropped. With
++	 * the station and the access point taking turns on one radio the 32 buffers
++	 * need longer to empty, and every drop slows the sender down. Now up to
++	 * 100 ms, so the queue fills back to the Tab5 instead. An interface that did
++	 * not take anything for that long (its device is gone) gets 3 ms until it
++	 * takes a packet again: the others wait behind it. */
++	static bool stuck[2];
++	const int k = wifi_if == WIFI_IF_AP ? 1 : 0;
++	const uint16_t most = stuck[k] ? 3 : 100;
+ 	uint16_t retry = 0;
+ 
+ 	do {
+ 		ret = esp_wifi_internal_tx(wifi_if, payload, payload_len);
+ 		// only retry if err is ESP_ERR_NO_MEM. Other errors are not Tx related
+ 		if (ret != ESP_ERR_NO_MEM) {
++			stuck[k] = false;
+ 			break;
+ 		}
+ 		vTaskDelay(pdMS_TO_TICKS(1));
+-	} while (++retry <= MAX_WIFI_TX_RETRY);
++	} while (++retry <= most);
++	if (ret == ESP_ERR_NO_MEM)
++		stuck[k] = true;
+ 
+ #else // CONFIG_ESP_HOSTED_WIFI_TX_RETRY_ENABLED
+ 	ret = esp_wifi_internal_tx(wifi_if, payload, payload_len);

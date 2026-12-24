@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "bluetti_ble.h"
+#include "bluetti_c6.h"
 #include "bluetti_ota.h"
 #include "bluetti_power.h"
 #include "bluetti_wifi.h"
@@ -97,7 +98,7 @@ static void runner(void *) {
   for (int i = 0; i < 150 && s_live > 0; i++) vTaskDelay(pdMS_TO_TICKS(100));
   bluetti_power_job(false);
   char m[240];
-  if (all) snprintf(m, sizeof(m), "speed: internet to Tab5 %d.%d Mbps, best second %d.%d (%s; waits in %u out %u)", s_i.kbps / 1000, s_i.kbps / 100 % 10, peak / 1000, peak / 100 % 10, s_i.way, hosted_rx_waits - rw, hosted_tx_waits - tw);
+  if (all) snprintf(m, sizeof(m), "speed: internet to Tab5 %d.%d Mbps, best second %d.%d (%s; waits in %u out %u, C6 %s)", s_i.kbps / 1000, s_i.kbps / 100 % 10, peak / 1000, peak / 100 % 10, s_i.way, hosted_rx_waits - rw, hosted_tx_waits - tw, bluetti_c6_version());
   else snprintf(m, sizeof(m), "speed: nothing came from the internet (%s)", s_i.way);
   ui_event(-1, m, "");
   s_i.state = all ? SPD_DONE : SPD_FAIL;

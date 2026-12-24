@@ -4446,7 +4446,7 @@ static void showC6Fw() {
   if (g_c6Ask) {
     lbl(scr, g_c6Ask == 2   ? "Write the standard C6 firmware (3 units)? Units 4-8 on the Tab5 stop connecting."
              : g_c6Ask == 3 ? "Write the 5-unit C6 firmware (faster Wi-Fi)? Units 6-8 on the Tab5 stop connecting."
-             : g_c6Ask == 4 ? "Write the 8-unit TEST C6 firmware (2.13.81)? If it misbehaves, write 2.13.50 again."
+             : g_c6Ask == 4 ? "Write the 8-unit TEST C6 firmware (2.13.82)? If it misbehaves, write 2.13.50 again."
                             : "Write the C6 firmware? Keep a USB downloader at hand the first time.",
         C_AMBER, &lv_font_montserrat_28, 250, 250);
     button(250, 360, "YES, WRITE", C_AMBER, onC6FwYes);

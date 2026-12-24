@@ -1,6 +1,10 @@
 #include "esp_attr.h"
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
+#include "esp_heap_caps.h"
+extern "C" {
+#include "esp_hosted_os_abstraction.h"
+}
 #include "ch_pick.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
@@ -373,6 +377,7 @@ static void do_connect(const char *ssid, const char *pass) {
   esp_wifi_connect();
 }
 
+static void *(*s_plainMalloc)(size_t) = nullptr;
 void bluetti_wifi_begin(void) {
   esp_err_t e = esp_event_loop_create_default();
   if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
@@ -383,6 +388,16 @@ void bluetti_wifi_begin(void) {
     return;
   }
   esp_netif_create_default_wifi_sta();
+  // Received packets wait in PSRAM. In the internal RAM (malloc's choice below 16 KB) a
+  // fast download left 1 KB of it for everything else.
+  if (!s_plainMalloc) {
+    s_plainMalloc = g_h.funcs->_h_malloc;
+    g_h.funcs->_h_malloc = [](size_t n) -> void * {
+      if (n >= 600 && n <= 1700)
+        if (void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) return p;
+      return s_plainMalloc(n);
+    };
+  }
   // Sharing the net switched on: more packets per go and more room for them on
   // the C6 (it had ~136 KB free). Only then: the others keep what is proven.
   {

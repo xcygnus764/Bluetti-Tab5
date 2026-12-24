@@ -8748,6 +8748,24 @@ static void expAutoTick() {
     return;
   }
 }
+// The Wi-Fi / Bluetooth antenna. A switch between the C6 and its two antennas (built in,
+// MMCX sockets) hangs on P0 of the IO expander 0x43: low = built in. The board library
+// leaves that pin an input without a pull, so nothing held the switch. Very strong signals
+// but two of three packets had to be sent again (nonchan 2026-12-24).
+// 0 = built in, 1 = MMCX, 2 = as the library leaves it (only to compare). Returns what
+// the line was before, -1 = not read.
+extern "C" int bluetti_antenna(int how) {
+  auto &bus = espp::M5StackTab5::get().internal_i2c();
+  uint8_t in = 0, out = 0, dir = 0;
+  if (!bus.read_at_register(0x43, 0x0F, &in, 1) || !bus.read_at_register(0x43, 0x05, &out, 1) || !bus.read_at_register(0x43, 0x03, &dir, 1)) return -1;
+  uint8_t o[2] = {0x05, (uint8_t)(how == 1 ? out | 1 : out & ~1)}, d[2] = {0x03, (uint8_t)(how == 2 ? dir & ~1 : dir | 1)};
+  bus.write(0x43, o, 2);
+  uint8_t hz = 0;
+  if (how != 2 && bus.read_at_register(0x43, 0x07, &hz, 1) && (hz & 1)) { uint8_t z[2] = {0x07, (uint8_t)(hz & ~1)}; bus.write(0x43, z, 2); }
+  bus.write(0x43, d, 2);
+  return (in & 1) | (dir & 1) << 1;  // bit 1: it was driven
+}
+static int g_antWas = -1;
 static void uiMain(void *) {
   ESP_LOGI(TAG, "=== BLUETTI Tab5 — touch dashboard ===");
 
@@ -8792,6 +8810,7 @@ static void uiMain(void *) {
 
   auto &tab5 = espp::M5StackTab5::get();
   tab5.initialize_io_expanders();
+  g_antWas = bluetti_antenna(0);
   if (!tab5.initialize_lcd()) {
     ESP_LOGE(TAG, "LCD init failed");
     while (true) vTaskDelay(pdMS_TO_TICKS(1000));
@@ -8916,6 +8935,11 @@ static void uiMain(void *) {
   showDashboard();
   // the opening screen goes up at once, over the dashboard being built, so the
   // empty dashboard is never seen while Bluetooth / Wi-Fi start
+  {
+    char m[96];
+    snprintf(m, sizeof(m), "antenna: built in (its switch was %s before)", g_antWas < 0 ? "not read" : g_antWas & 2 ? "held" : g_antWas & 1 ? "not held, high" : "not held, low");
+    ui_event(-1, m, "");
+  }
   if (updBoot) showUpdate();  // the update's progress instead
   else showDonate();
   lv_refr_now(nullptr);

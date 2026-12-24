@@ -1375,13 +1375,14 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "async function det(){const B=['cb','go','ab','sw'];B.forEach(i=>$(i).disabled=true);const o=$('co');o.textContent='';const add=t=>o.textContent+=t+'\\n';const s=await c6('start');"
        "if(s!='ok'){add(s=='old'?'C6 のプログラムが古いので測れません（C6 RADIO で 2.13.83 を書き込んでください）':'C6 から答えがありません');B.forEach(i=>$(i).disabled=false);return}"
        "add('測定中（約 1 分）…');let r='';const one=async(t,w,f)=>{await c6('start');const k=Math.round(await f());r+='■ '+t+'　'+mb(k)+'\\n'+await c6('tell&what='+w+'&k='+k)+'\\n\\n';o.textContent=r;await nap(1500)};"
-       "await one('Tab5 → この機器',1,()=>dl('/speed/data',1,7000));await c6('rest');await nap(3000);await one('Tab5 → この機器（ドングル休み）',4,()=>dl('/speed/data',1,7000));await c6('back');await nap(3000);await one('インターネット → この機器',2,()=>dl(BIN,3,9000));"
+       "await one('Tab5 → この機器',1,()=>dl('/speed/data',1,7000));await c6('ant2');await nap(1500);await one('Tab5 → この機器（前のアンテナの状態）',4,()=>dl('/speed/data',1,7000));await c6('ant0');await nap(1500);await one('インターネット → この機器',2,()=>dl(BIN,3,9000));"
        "await one('インターネット → Tab5',3,async()=>{let a=0;try{await fetch('/speed/net?start=1');for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1)break}}catch(e){}return a});"
        "add('おわり');B.forEach(i=>$(i).disabled=false)}"
        "async function bw(n){if(!confirm('Tab5 を再起動して、電波の幅を切り替えますか？'))return;$('co').textContent=await c6('bw'+n)=='ok'?'再起動しています。1 分ほどたって Wi-Fi がつながったら、もう一度「くわしく測る」を押してください':'切り替えできませんでした'}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
-// The C6 in numbers: ?do=start | tell&what=1..4&k=<kbps the device measured> | rest (dongle) | bw40 | bw20 (restarts).
+extern "C" int bluetti_antenna(int how);  // main.cpp
+// The C6 in numbers: ?do=start | tell&what=1..4&k=<kbps the device measured> | rest (dongle) | ant0 | ant2 (antenna switch held / as before) | bw40 | bw20 (restarts).
 // Only from our own page: the extra header keeps other sites out.
 static esp_err_t h_speedc6(httpd_req_t *req) {
   char q[64] = "", d[8] = "", v[12], x[4] = "";
@@ -1394,6 +1395,25 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
   if (!strcmp(d, "rest") || !strcmp(d, "back")) {
     bluetti_dongle_quiet(d[0] == 'r' ? 20 : 0);
     return httpd_resp_sendstr(req, "ok");
+  }
+  if (!strcmp(d, "ant0") || !strcmp(d, "ant2")) {
+    char t[32];
+    const int was = bluetti_antenna(d[3] - '0');
+    vTaskDelay(pdMS_TO_TICKS(50));
+    const int now = bluetti_antenna(d[3] - '0');
+    snprintf(t, sizeof(t), "%d %d", was, now);
+    if (d[3] == '2') {  // never left like that
+      static esp_timer_handle_t tm = nullptr;
+      esp_timer_create_args_t a = {};
+      a.callback = [](void *) { bluetti_antenna(0); };
+      a.name = "ant";
+      if (!tm) esp_timer_create(&a, &tm);
+      if (tm) { esp_timer_stop(tm); esp_timer_start_once(tm, 25000000); }
+      char m[64];
+      snprintf(m, sizeof(m), "antenna: not held for the test (the line is %s)", now & 1 ? "high" : "low");
+      ui_event(-1, m, "");
+    }
+    return httpd_resp_sendstr(req, t);
   }
   if (!strcmp(d, "bw40") || !strcmp(d, "bw20")) {
     bluetti_wifi_ht40_set(d[2] == '4');
@@ -1410,7 +1430,7 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
   const unsigned air = s.ms ? (unsigned)((uint64_t)s.rtt_ms * 100 / s.ms) : 0, wt = s.ms ? s.wait_ms * 100 / s.ms : 0;
   char as[12] = "-";
   if (air <= 100) snprintf(as, sizeof(as), "%u%%", air);  // the driver's sum is wrong right after a start
-  static const char *const W[] = {"?", "Tab5 -> device", "internet -> device", "internet -> Tab5", "Tab5 -> device, dongle quiet"};
+  static const char *const W[] = {"?", "Tab5 -> device", "internet -> device", "internet -> Tab5", "Tab5 -> device, antenna not held"};
   char m[230];
   snprintf(m, sizeof(m), "c6 test: %s %d.%d Mbps, core busy %u%% (wifi %u recv %u send %u sdio %u other %u), waits %u%% %u pk, given up %u", W[what >= 1 && what <= 4 ? what : 0], k / 1000, k / 100 % 10,
            (unsigned)(s.idle > 1000 ? 0 : (1000 - s.idle) / 10), (unsigned)s.wifi / 10, (unsigned)s.recv / 10, (unsigned)s.send / 10, (unsigned)s.sdio / 10, (unsigned)s.other / 10, wt, (unsigned)s.waited, (unsigned)s.dropped);

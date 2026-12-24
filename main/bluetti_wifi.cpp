@@ -398,10 +398,9 @@ static void do_connect(const char *ssid, const char *pass) {
   s_retry = 0;
   esp_wifi_connect();
 }
-// How wide the Wi-Fi sends. As the C6 comes it is 40 MHz: our dongle keeps off only the
-// 20 MHz of the channel, so its Bluetooth sat in the other half, next to the same
-// antenna. Two of three packets had to be sent again (nonchan 2026-12-24, C6 2.13.83);
-// the StickS3 relay, 20 MHz from the start, did 32 Mbps in the same place.
+// How wide the Wi-Fi sends. 20 MHz as on the StickS3 relay: our dongle keeps off only
+// the 20 MHz of the channel. It did not cure the many repeats by itself (nonchan
+// 2026-12-24: 58 to 113 % with either width, also with the dongle quiet).
 static bool s_ht40 = false;
 static void width(wifi_interface_t f) {
   const esp_err_t e = esp_wifi_set_bandwidth(f, s_ht40 ? WIFI_BW_HT40 : WIFI_BW_HT20);

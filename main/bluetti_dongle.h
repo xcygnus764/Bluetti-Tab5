@@ -56,6 +56,7 @@ typedef struct {
   unsigned sig;           // changes with any of the above
 } dongle_info_t;
 
+bool bluetti_dongle_start_net(void);  // for an update start without Wi-Fi: only the iPhone's net
 void bluetti_dongle_start(void);   // once; later calls do nothing
 void bluetti_dongle_boot(void);    // at start-up: starts it if it is switched on
 bool bluetti_dongle_is_on(void);

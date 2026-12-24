@@ -42,6 +42,7 @@ static volatile bool s_bye = false, s_leRest = false;
 static volatile int64_t s_pauseUntil = 0;
 static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
 static LeCore *s_le = nullptr;        // the BLE side, the same way
+static volatile bool s_netOnly = false;  // an update start: the net alone, no units
 static volatile bool s_leOn = true;  // BLUETTI over the dongle: on unless switched off
 static bool s_run = false;            // the set-up is through: events go to s_pan
 
@@ -720,8 +721,8 @@ static void run_link() {
     }
     c.tick(ms);
     c.kick();
-    le_pump(ms, s_leOn && s_i.le);
-    le_watch(ms, s_leOn && s_i.le && !s_bye);
+    le_pump(ms, s_leOn && !s_netOnly && s_i.le);
+    le_watch(ms, s_leOn && !s_netOnly && s_i.le && !s_bye);
     {
       const bool net = c.st == PAN_UP && c.ip[0];
       if (s_nifUp && (!net || memcmp(nifIp, c.ip, 4))) nif_down();
@@ -767,11 +768,11 @@ static void run_link() {
     }
     hadLink = linkNow;
     if (phSig != c.phSig || memcmp(o.ip, c.ip, 4) || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
-        o.leOn != s_leOn || o.leUp != (s_leOn && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) || o.leDeaf != s_deaf ||
+        o.leOn != s_leOn || o.leUp != (s_leOn && !s_netOnly && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) || o.leDeaf != s_deaf ||
         o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
         i.leOn = s_leOn;
-        i.leUp = s_leOn && i.le;
+        i.leUp = s_leOn && !s_netOnly && i.le;
         i.leLinks = le.links();
         i.leMax = le.limit;
         i.leErr = le.scanErr;
@@ -913,6 +914,14 @@ void bluetti_dongle_boot(void) {
     bluetti_dongle_start();
     vTaskDeleteWithCaps(nullptr);
   }, "dongle_boot", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+bool bluetti_dongle_start_net(void) {  // the update start found no Wi-Fi: the iPhone over Bluetooth, if it is set up
+  load_on();
+  if (!s_on) return false;
+  s_netOnly = true;
+  bluetti_dongle_start();
+  bluetti_dongle_now();
+  return true;
 }
 void bluetti_dongle_bye(void) {
   if (!s_run) return;

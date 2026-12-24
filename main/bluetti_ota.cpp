@@ -23,6 +23,7 @@ extern "C" void ui_event(int unit, const char *text, const char *src);
 #include "nvs.h"
 
 #include "bluetti_wifi.h"
+#include "bluetti_dongle.h"
 #include "bluetti_ble.h"
 #include "fw_build_version.h"  // FW_BUILD_VERSION, generated each build by main/CMakeLists.txt
 
@@ -656,7 +657,16 @@ bool bluetti_ota_boot_update(void) {
   return true;
 }
 static void boot_update_task(void *) {
-  for (int i = 0; i < 600 && bluetti_wifi_state() != BW_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(100));
+  // The dongle stays off in this start, the Wi-Fi is the fast way. Not there after
+  // 15 s: the iPhone over Bluetooth (in the car it is often the only net).
+  int max = 600;
+  for (int i = 0; i < max && bluetti_wifi_state() != BW_CONNECTED; i++) {
+    if (i == 150 && bluetti_dongle_start_net()) {
+      max = 1200;
+      ui_event(-1, "update: no Wi-Fi after 15 s - over the iPhone's Bluetooth", "");
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
   s_state = OTA_IDLE;
   apply_start();  // reports "Wi-Fi not connected" itself after a minute without it
   vTaskDelete(nullptr);

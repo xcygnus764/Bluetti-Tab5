@@ -1554,7 +1554,7 @@ static void statusBar(lv_obj_t *scr) {
   // Wi-Fi indicator (shows the IP when connected)
   if (bluetti_wifi_state() == BW_CONNECTED) {
     char wf[32];
-    snprintf(wf, sizeof(wf), bluetti_net_is_bt() ? "BT %s" : "WiFi %s", bluetti_wifi_ip());
+    snprintf(wf, sizeof(wf), bluetti_net_is_bt() ? "BT %s" : bluetti_bt_net_up() ? "W+B %s" : "WiFi %s", bluetti_wifi_ip());
     lbl(status, wf, C_GREEN, &lv_font_montserrat_28, 440, 12);  // clear of the date + weekday + temperature
   }
   // Tab5's own battery level + charge/discharge state.
@@ -2854,6 +2854,7 @@ static uint32_t overviewSig() {
   add(nowTm(&t) ? t.tm_hour * 60 + t.tm_min : -1);
   add(bluetti_wifi_state() == BW_CONNECTED);
   add(bluetti_net_is_bt());
+  add(bluetti_bt_net_up());
   add(cur);
   add(roomForUnit());
   add((int)bluetti_dpc_sig());
@@ -4051,6 +4052,10 @@ static void showSiri() {
     char host[48];
     snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : "bluetti");
     lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
+    if (bluetti_bt_net_up() && !bluetti_net_is_bt()) {  // the iPhone reaches it that way too
+      snprintf(host, sizeof(host), "iPhone over Bluetooth:  http://%s/", bluetti_bt_net_ip());
+      lbl(scr, host, C_LIGHT, &lv_font_montserrat_20, 250, 254);
+    }
   } else {
     lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 150);
   }
@@ -4738,12 +4743,12 @@ static void showSettings() {
            showWifi();
          });
   {
-    static const char *const MODES[5] = {"home only", "phone only", "home first", "phone first", "hotspot mode"};
+    static const char *const MODES[6] = {"home only", "phone only", "home first", "phone first", "hotspot mode", "hybrid"};
     char wm[96];
     const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
-    snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() % 5], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
+    snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() % 6], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
     setRow(list, y, "WI-FI CHOICE", wm, C_LIGHT, false, [](lv_event_t *) {
-      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 5);  // home only -> phone only -> home first -> phone first -> hotspot mode
+      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 6);  // ... -> hotspot mode -> hybrid (Wi-Fi + Bluetooth) -> home only
       showSettings();
     });
   }

@@ -356,13 +356,20 @@ static void task(void *) {
     const int64_t ms = now_ms();
     // WI-FI CHOICE "hotspot mode": the same moving between home and hotspot, with
     // or without calling the iPhone. The phone network is the hotspot by definition.
-    const bool mode4 = bluetti_wifi_mode() == 4;
+    const bool mode4 = bluetti_wifi_mode() >= 4;
     // The USB dongle links the iPhone over Bluetooth: the net goes that way (its
     // Wi-Fi hotspot sleeps and only wakes with the screen, so it is not waited for).
     // Wi-Fi is for home only: looked for every 30 s. The phone's Wi-Fi is taken only
     // when Bluetooth has not come up for 45 s, never with the choice "home only".
     const int wmode = bluetti_wifi_mode();
     const bool btWay = bluetti_dongle_way();
+    static int lastMode = -1;
+    if (wmode != lastMode) {  // another choice: look anew at once, home first
+      lastMode = wmode;
+      s_logic.btLooks = 3;
+      s_logic.homeBad = 0;
+      s_logic.t0 = 0;
+    }
     static int64_t noBt = 0;
     if (!btWay || bluetti_net_is_bt()) noBt = ms;
     const bool smart = mode4 || btWay;
@@ -410,7 +417,7 @@ static void task(void *) {
     in.on = (calls || smart) && hs >= 0 && !pairing;
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
     in.quick = smart;
-    in.noHs = btWay && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]);
+    in.noHs = btWay && wmode != 5 && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]);
     // near home? Heard while on the hotspot (every 30 s) or while looking for it.
     static int64_t homeSeen = -1000000;
     static bool lastHs = false;
@@ -657,7 +664,7 @@ void bluetti_tether_forget(void) {
 }
 void bluetti_tether_pause(bool on) {  // called about once a second
   s_pause = on;
-  if (bluetti_wifi_mode() == 4 || bluetti_dongle_way()) start_task();
+  if (bluetti_wifi_mode() >= 4 || bluetti_dongle_way()) start_task();
 }
 bool bluetti_tether_on_hotspot(void) { return s_onHs; }
 void bluetti_tether_go_home(void) { s_goHome = true; }

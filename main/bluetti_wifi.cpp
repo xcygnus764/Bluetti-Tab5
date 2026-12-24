@@ -150,7 +150,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         if (s_holdJoin) schedule_reconnect(3000);
         return;
       }
-      if ((s_mode == 4 || bluetti_dongle_way()) && s_autoPref >= 0 && s_state == BW_CONNECTED) {  // lost: the helper looks what is there
+      if ((s_mode >= 4 || bluetti_dongle_way()) && s_autoPref >= 0 && s_state == BW_CONNECTED) {  // lost: the helper looks what is there
         s_state = BW_IDLE;
         return;
       }
@@ -261,7 +261,7 @@ static void load_all(void) {
     if (nvs_get_str(h, KP[k], s_cp[k], &b) != ESP_OK) s_cp[k][0] = 0;
   }
   int32_t m = 0;
-  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 4) s_mode = m;
+  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 5) s_mode = m;
   if (nvs_get_i32(h, "hs", &m) == ESP_OK && (m == 0 || m == 1) && s_cs[m][0]) s_hs = m;
   nvs_close(h);
 }
@@ -359,14 +359,14 @@ void bluetti_wifi_begin(void) {
   // Hotspot mode never joins blindly: the helper (bluetti_tether.cpp) looks which
   // of the two networks is there and joins that one. Not during an update start:
   // the helper rests then, the usual tries go between the two.
-  if (s_mode == 4 && s_cs[1][0] && !bluetti_ble_is_quiet()) return;
+  if (s_mode >= 4 && s_cs[1][0] && !bluetti_ble_is_quiet()) return;
   connect_slot(pref_slot());
 }
 
 // UI loop, about once a second: while on the other network, look for the
 // preferred one every 3 minutes.
 void bluetti_wifi_tick(void) {
-  if (!s_avail || s_autoPref >= 0 || s_mode == 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
+  if (!s_avail || s_autoPref >= 0 || s_mode >= 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
   int64_t now = esp_timer_get_time();
   // Every 30 s: an iPhone's Personal Hotspot only shows for about 90 s while
   // nothing is joined to it, so 3 minutes often missed it (nonchan). The scan
@@ -387,9 +387,9 @@ void bluetti_wifi_tick(void) {
 }
 
 int bluetti_wifi_mode(void) { return s_mode; }
-int bluetti_wifi_mode_child(void) { return s_mode == 4 ? 2 : s_mode; }  // a CoreS3 knows 0 to 3 only
+int bluetti_wifi_mode_child(void) { return s_mode >= 4 ? 2 : s_mode; }  // a CoreS3 knows 0 to 3 only
 void bluetti_wifi_set_mode(int m) {
-  if (m < 0 || m > 4) return;
+  if (m < 0 || m > 5) return;
   s_mode = m;
   nvs_handle_t h;
   if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
@@ -399,7 +399,7 @@ void bluetti_wifi_set_mode(int m) {
   }
   s_autoPref = -1;  // the helper's wish belonged to the old choice (it stayed on the home network, 2026-12-24)
   // follow the new rule now: fixed or "first" -> the preferred network
-  if (m != 4 && s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
+  if (m < 4 && s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
 }
 const char *bluetti_wifi_saved(int slot) { return (slot == 0 || slot == 1) ? s_cs[slot] : ""; }
 const char *bluetti_wifi_saved_pass(int slot) { return (slot == 0 || slot == 1) ? s_cp[slot] : ""; }
@@ -416,6 +416,7 @@ void bluetti_wifi_bt_net(const char *ip) {
   else s_btNet = false;
 }
 bool bluetti_wifi_real(void) { return s_state == BW_CONNECTED; }
+const char *bluetti_bt_net_ip(void) { return s_btIp; }
 bool bluetti_bt_net_up(void) { return s_btNet; }
 bool bluetti_net_is_bt(void) { return s_btNet && s_state != BW_CONNECTED; }
 bw_state_t bluetti_wifi_state(void) { return s_btNet ? BW_CONNECTED : s_state; }
@@ -490,7 +491,7 @@ void bluetti_wifi_hold(bool on) {
   } else {
     s_hold = false;
     s_holdJoin = false;
-    if (s_state != BW_CONNECTED && s_mode != 4) connect_slot(pref_slot());  // the usual rule again
+    if (s_state != BW_CONNECTED && s_mode < 4) connect_slot(pref_slot());  // the usual rule again
   }
 }
 void bluetti_wifi_rest(void) {

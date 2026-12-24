@@ -719,8 +719,8 @@ static void run_link() {
     if (ms - at < 300) continue;
     at = ms;
     // On the home Wi-Fi the iPhone is left alone.
-    const int wm = bluetti_wifi_mode();  // "phone only" / "phone first": the iPhone also at home
-    const bool home = wm != 1 && wm != 3 && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
+    const int wm = bluetti_wifi_mode();  // "phone only" / "phone first" / "hybrid": the iPhone also at home
+    const bool home = wm != 1 && wm != 3 && wm != 5 && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (s_bye) { c.setWant(false); continue; }
     if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home);
     const bool linkNow = c.st != PAN_IDLE;

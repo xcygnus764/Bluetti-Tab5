@@ -49,4 +49,5 @@ int main(){
   { World w; w.quick=w.way=true; w.home=true; w.join=1; w.sec(60); w.bt=true; w.sec(5); w.home=false; w.hs=true; w.sec(300); CK(!w.online&&w.hsTry==0); w.home=true; w.sec(36); CK(w.online&&w.join==1); }  // drives off and comes back
   { World w; w.quick=w.way=true; w.hs=true; w.sec(40); CK(!w.online); w.sec(30); CK(w.online&&w.join==2); }  // Bluetooth does not come up: the phone's Wi-Fi after all
   { World w; w.quick=w.way=true; w.noHome=true; w.hs=true; w.bt=true; w.sec(600); CK(!w.online&&w.hsTry==0); }
+  { World w; w.quick=true; w.home=true; w.bt=true; w.sec(20); CK(w.online); w.home=false; w.hs=true; w.sec(20); CK(w.online&&w.join==2); w.hs=false; w.sec(30); CK(!w.online); w.home=true; w.sec(80); CK(w.online&&w.join==1); }  // hybrid: Wi-Fi moves as usual while Bluetooth stays up
   printf(bad?"%d NG\n":"all OK\n",bad); return bad; }

@@ -22,6 +22,7 @@ void bluetti_wifi_begin(void);          // init stack; auto-connect if creds sav
 bool bluetti_wifi_available(void);      // false if the stack couldn't start (C6 fw)
 bw_state_t bluetti_wifi_state(void);     // BW_CONNECTED also while only the Bluetooth hotspot link is up
 bool bluetti_wifi_real(void);            // the Wi-Fi itself is connected
+const char *bluetti_bt_net_ip(void);     // the address there
 bool bluetti_bt_net_up(void);            // the iPhone over Bluetooth is there, used or not
 bool bluetti_net_is_bt(void);            // the net is the iPhone over Bluetooth
 void bluetti_wifi_bt_net(const char *ip);  // from the dongle: up with this address, nullptr = down
@@ -45,6 +46,8 @@ int bluetti_wifi_slot(void);               // slot in use / being tried
 // 0 home only, 1 phone only, 2 home first, 3 phone first, 4 hotspot mode: home
 // whenever it is in range, else the phone's hotspot, looked for all the time
 // (bluetti_tether.cpp moves between the two)
+// 5 hybrid: Wi-Fi as in 4, and the iPhone stays linked over Bluetooth (USB dongle)
+// all the time, ready to carry the net the moment the Wi-Fi is lost
 int bluetti_wifi_mode(void);
 int bluetti_wifi_mode_child(void);         // the same for a CoreS3
 void bluetti_wifi_set_mode(int m);

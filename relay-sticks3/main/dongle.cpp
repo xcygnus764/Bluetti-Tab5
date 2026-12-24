@@ -662,12 +662,17 @@ static void task(void *) {
   s_pan->log = [](const char *w, int v) { evlog("dongle: %s (%d)", w, v); };
   load_all();
   vTaskDelay(pdMS_TO_TICKS(3000));
-  bool pc = false;
-  for (int k = 0; k < 50 && !pc; k++) { pc = usb_serial_jtag_is_connected(); vTaskDelay(pdMS_TO_TICKS(20)); }
-  if (!s_acl || pc) {
-    evlog("dongle: a computer is on the USB-C socket, not looking for a dongle");
-    state(DG_COMPUTER);
-    vTaskDelete(nullptr);
+  // Written from the Tab5 (or a computer) the cable is still in: wait until it is out,
+  // then look by itself. While the host runs, that can not be asked any more.
+  for (int quiet = 0; quiet < 50;) {
+    if (usb_serial_jtag_is_connected()) {
+      quiet = 0;
+      if (s_i.state != DG_COMPUTER) {
+        evlog("dongle: a computer is on the USB-C socket, waiting until it is unplugged");
+        state(DG_COMPUTER);
+      }
+    } else quiet++;
+    vTaskDelay(pdMS_TO_TICKS(20));
   }
   bool host = false;
   int64_t until = 0;  // looking until then

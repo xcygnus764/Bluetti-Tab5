@@ -103,7 +103,7 @@ static void dongle_words(char *o, size_t n) {
   }
   else if (d.state == DG_OTHER) snprintf(o, n, "別の機器 %04X:%04X", d.vid, d.pid);
   else {
-    static const char *const W[] = {"準備中", "パソコン接続中", "外から給電中", "USB が動きません", "さがしています", "ありません", "", "確認中", "", "応答なし"};
+    static const char *const W[] = {"準備中", "USB ケーブルを抜いてください", "外から給電中", "USB が動きません", "さがしています", "ありません", "", "確認中", "", "応答なし"};
     snprintf(o, n, "%s", W[d.state]);
   }
 }
@@ -859,7 +859,11 @@ extern "C" void app_main(void) {
   M5.Power.setChargeVoltage(4100);
   M5.Power.setBatteryCharge(true);
 #endif
+#ifdef CONFIG_RELAY_CORES3
+  if (M5.Display.width() < M5.Display.height()) M5.Display.setRotation(M5.Display.getRotation() ^ 1);  // this panel lies by itself
+#else
   M5.Display.setRotation(1);
+#endif
   M5.Display.setBrightness(110);
   s_cv.setColorDepth(16);
   s_cv.setPsram(true);

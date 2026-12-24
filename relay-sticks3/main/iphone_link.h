@@ -167,10 +167,16 @@ static esp_err_t pn_attach(esp_netif_t *n, void *args) {
   c.driver_free_rx_buffer = nif_free;
   return esp_netif_set_driver_config(n, &c);
 }
+static volatile int s_pnBad = 0;  // a transfer ended with an error: the endpoint stands still until it is cleared
+static uint8_t s_pnInEp = 0, s_pnOutEp = 0;
 static void pn_in_cb(usb_transfer_t *t) {
   const int k = (int)(intptr_t)t->context;
   s_pnInBusy[k] = false;
-  if (t->status != USB_TRANSFER_STATUS_COMPLETED) return;
+  if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
+    if (t->status != USB_TRANSFER_STATUS_CANCELED && t->status != USB_TRANSFER_STATUS_NO_DEVICE) s_pnBad = t->status;
+    s_pnRest[k] = true;
+    return;
+  }
   s_pnAll = s_pnAll + 1;
   const int n = t->actual_num_bytes - 2;
   if (n >= 14 && n <= 1514) {
@@ -181,8 +187,29 @@ static void pn_in_cb(usb_transfer_t *t) {
   if (n <= 2) { s_pnNone = s_pnNone + 1; s_pnRest[k] = true; return; }  // empty, or a note of 4 bytes
   if (s_pnOn && !s_gone && usb_host_transfer_submit(t) == ESP_OK) s_pnInBusy[k] = true;
 }
-static void pn_out_cb(usb_transfer_t *t) { s_pnOutBusy[(int)(intptr_t)t->context] = false; }
+static volatile int s_pnBadOut = 0;
+static void pn_out_cb(usb_transfer_t *t) {
+  s_pnOutBusy[(int)(intptr_t)t->context] = false;
+  if (t->status != USB_TRANSFER_STATUS_COMPLETED && t->status != USB_TRANSFER_STATUS_CANCELED && t->status != USB_TRANSFER_STATUS_NO_DEVICE) s_pnBadOut = t->status;
+}
+static void pn_clear() {  // set an endpoint going again after an error
+  static int told = 0;
+  for (int o = 0; o < 2; o++) {
+    volatile int &bad = o ? s_pnBadOut : s_pnBad;
+    if (!bad || s_gone || !s_pnOn) continue;
+    const int why = bad;
+    const uint8_t ep = o ? s_pnOutEp : s_pnInEp;
+    usb_host_endpoint_halt(s_dev, ep);
+    usb_host_endpoint_flush(s_dev, ep);
+    for (int k = 0; k < 25 && (o ? s_pnOutBusy[0] || s_pnOutBusy[1] : s_pnInBusy[0] || s_pnInBusy[1] || s_pnInBusy[2]); k++) pump(10);
+    const esp_err_t e = usb_host_endpoint_clear(s_dev, ep);
+    ph_ctl(0x02, 1, 0, ep, 0);  // "clear halt" for the phone: both start counting at 0 again
+    if (told < 12) { told++; evlog("iPhone: net %s stood still (%d: 1 broken, 4 stall, 5 too long), going again: %s", o ? "out" : "in", why, esp_err_to_name(e)); }
+    bad = 0;
+  }
+}
 static void pn_pump() {
+  if (s_pnBad || s_pnBadOut) pn_clear();
   static int64_t at = 0;
   if (s_pnOn && !s_gone && esp_timer_get_time() - at > 5000) {
     at = esp_timer_get_time();
@@ -226,6 +253,9 @@ static bool pn_start(uint8_t in, uint8_t out) {  // the interface is taken and s
   }
   if (e != ESP_OK || !s_pnq) { evlog("iPhone: no memory for the net"); return false; }
   s_pnOn = true;
+  s_pnInEp = in;
+  s_pnOutEp = out;
+  s_pnBad = s_pnBadOut = 0;
   s_pnRx = s_pnTx = s_pnDrop = 0;
   s_pnRest[0] = s_pnRest[1] = s_pnRest[2] = false;
   for (int k = 0; k < 2; k++) {

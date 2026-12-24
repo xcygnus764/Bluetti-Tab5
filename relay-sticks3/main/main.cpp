@@ -397,6 +397,27 @@ static void wifi_begin() {
   esp_netif_dhcps_start(s_apIf);
   ESP_ERROR_CHECK(esp_wifi_start());
   load();
+  if (!s_nets[0].ch) {  // free to choose our channel: the quietest of 1, 6, 11
+    wifi_scan_config_t sc = {};
+    sc.scan_time.active.min = 60;
+    sc.scan_time.active.max = 100;
+    if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+      vTaskDelay(150);  // on_event() has fetched the list
+      const wifi_ap_record_t *l = s_aps;
+      const int n = s_apsN;
+      int best = 0, sum[3] = {0, 0, 0};
+      for (int k = 0; k < 3; k++) {
+        const int c = 1 + 5 * k;
+        for (int i = 0; i < n; i++) {
+          const int d = l[i].primary > c ? l[i].primary - c : c - l[i].primary;
+          if (d < 4 && l[i].rssi > -90) sum[k] += (l[i].rssi + 90) * (4 - d);
+        }
+        if (sum[k] < sum[best]) best = k;
+      }
+      s_ch = (uint8_t)(1 + 5 * best);
+      ev("channel %d chosen (load of 1, 6, 11: %d, %d, %d)", s_ch, sum[0], sum[1], sum[2]);
+    }
+  }
   wifi_config_t a = {};
   strncpy((char *)a.ap.ssid, s_ap, sizeof(a.ap.ssid));
   a.ap.ssid_len = strlen(s_ap);

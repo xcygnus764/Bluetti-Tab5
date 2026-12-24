@@ -49,6 +49,8 @@ int bluetti_wifi_slot(void);               // slot in use / being tried
 // (bluetti_tether.cpp moves between the two)
 // 5 hybrid: Wi-Fi as in 4, and the iPhone stays linked over Bluetooth (USB dongle)
 // all the time, ready to carry the net the moment the Wi-Fi is lost
+bool bluetti_wifi_tx64(void);         // trial: 64 send buffers on the C6 while sharing (next start)
+void bluetti_wifi_tx64_set(bool on);
 int bluetti_wifi_mode(void);
 int bluetti_wifi_mode_child(void);         // the same for a CoreS3
 void bluetti_wifi_set_mode(int m);

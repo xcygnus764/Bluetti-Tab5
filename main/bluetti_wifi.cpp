@@ -381,6 +381,12 @@ static void do_connect(const char *ssid, const char *pass) {
   s_retry = 0;
   esp_wifi_connect();
 }
+bool bluetti_wifi_tx64(void) {
+  nvs_handle_t h;
+  int32_t v = 0;
+  if (nvs_open("share", NVS_READONLY, &h) == ESP_OK) { nvs_get_i32(h, "tx64", &v); nvs_close(h); }
+  return v == 1;
+}
 
 static void *(*s_plainMalloc)(size_t) = nullptr;
 void bluetti_wifi_begin(void) {
@@ -428,6 +434,14 @@ void bluetti_wifi_begin(void) {
       ic.rx_ba_win = 32;
     }
   }
+  const bool tx64 = s_big && bluetti_wifi_tx64();
+  if (tx64) {  // trial: 64 send buffers as needed instead of 32 fixed ones
+    ic.tx_buf_type = 1;
+    ic.static_tx_buf_num = 0;
+    ic.cache_tx_buf_num = 0;
+    ic.dynamic_tx_buf_num = 64;
+    ic.feature_caps &= ~(uint64_t)CONFIG_FEATURE_CACHE_TX_BUF_BIT;
+  }
   e = esp_wifi_init(&ic);
   if (e != ESP_OK && s_big) {  // no room: the normal sizes
     wev("wifi: the big buffers were refused (%s), normal ones", esp_err_to_name(e));
@@ -435,7 +449,7 @@ void bluetti_wifi_begin(void) {
     esp_wifi_deinit();
     wifi_init_config_t nc = WIFI_INIT_CONFIG_DEFAULT();
     e = esp_wifi_init(&nc);
-  } else if (s_big) wev("wifi: big buffers for sharing (window %d)", (int)ic.rx_ba_win);
+  } else if (s_big) wev("wifi: big buffers for sharing (window %d%s)", (int)ic.rx_ba_win, tx64 ? ", 64 send buffers" : "");
   if (e != ESP_OK) {
     ESP_LOGW(TAG, "esp_wifi_init: %d (co-processor may be BLE-only)", e);
     return;
@@ -899,6 +913,14 @@ void bluetti_wifi_free_note(bool f) {
   nvs_commit(h);
   nvs_close(h);
   wev("wifi: next start with %s", f ? "the widest buffers (when sharing)" : "the usual buffers");
+}
+void bluetti_wifi_tx64_set(bool on) {
+  nvs_handle_t h;
+  if (nvs_open("share", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "tx64", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+  wev("wifi: from the next start with %s", on ? "64 send buffers (trial)" : "the usual send buffers");
 }
 int bluetti_wifi_channel(void) { return bluetti_wifi_real() ? (int)s_staCh : s_shareUp ? (int)s_shCh : 0; }
 void bluetti_share_note(bool fast) {

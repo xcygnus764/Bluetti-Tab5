@@ -35,6 +35,12 @@ const char *bluetti_c6_error(void);
 void bluetti_c6_mem_start(void);
 bool bluetti_c6_mem(int *freeKB, int *largestKB, int *minFreeKB);
 
+// What the C6 is busy with (c6_stat.h; C6 2.13.83 and later): start counting, then ask.
+#include "c6_stat.h"
+bool bluetti_c6_stat_ok(void);
+bool bluetti_c6_stat_start(void);
+bool bluetti_c6_stat_get(c6stat_t *o);  // waits up to 1.5 s
+
 // The bus to the C6: 20 MHz, or 40 as a trial (goes back by itself if it fails).
 void bluetti_c6_bus_begin(void);      // at start-up, after the NVS
 int bluetti_c6_bus(void);             // 20 or 40, as chosen

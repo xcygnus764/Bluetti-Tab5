@@ -379,3 +379,31 @@ void bluetti_c6_bus_set(int mhz) {  // restarts
     vTaskDelete(nullptr);
   }, "c6busr", 4096, nullptr, 2, nullptr);
 }
+
+// ---- what the C6 is busy with ----
+static c6stat_t s_stat;
+static volatile bool s_statNew = false;
+static void on_stat(uint32_t, const uint8_t *d, size_t n, void *) {
+  if (n != sizeof(s_stat)) return;
+  memcpy(&s_stat, d, n);
+  s_statNew = true;
+}
+bool bluetti_c6_stat_ok(void) {
+  int a = 0, b = 0, c = 0;
+  return sscanf(s_ver, "%d.%d.%d", &a, &b, &c) == 3 && a == 2 && b == 13 && c >= 83 && c < 90;
+}
+static bool stat_ask(uint8_t what) {
+  if (!bluetti_c6_stat_ok()) return false;
+  static bool reg = false;
+  if (!reg) reg = esp_hosted_register_custom_callback(C6STAT_ANSWER, on_stat, nullptr) == ESP_OK;
+  return reg && esp_hosted_send_custom_data(C6STAT_ASK, &what, 1) == ESP_OK;
+}
+bool bluetti_c6_stat_start(void) { return stat_ask(1); }
+bool bluetti_c6_stat_get(c6stat_t *o) {
+  s_statNew = false;
+  if (!stat_ask(2)) return false;
+  for (int i = 0; i < 150 && !s_statNew; i++) vTaskDelay(pdMS_TO_TICKS(10));
+  if (!s_statNew || s_stat.ver != C6STAT_VER) return false;
+  *o = s_stat;
+  return true;
+}

@@ -789,3 +789,5 @@ JA.update({"CORES3 RELAY": "CoreS3 中継器", "SWITCH TO CORES3 RELAY": "CoreS3
 "3. Then unplug the cable, put the dongle on the CoreS3 and give it power.": "3. 終わったらケーブルを抜き、CoreS3 にドングルを挿して電源を入れます。"})
 BIG.append("CORES3 RELAY")
 JA.update({"Not found? Hold its reset button about 3 s until the green light comes on, WRITE again.": "見つからないときは、緑のランプが点くまでリセットボタンを約3秒押し、もう一度書き込みます。"})
+
+JA.update({"OFF ON THE HOME WI-FI: ON": "自宅 Wi-Fi では自動で切る：オン", "OFF ON THE HOME WI-FI: OFF": "自宅 Wi-Fi では自動で切る：オフ"})

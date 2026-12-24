@@ -7415,6 +7415,15 @@ static void showDongle() {
     }
   }
   int y = d.ask ? 360 : 270;
+  if (ok && d.paired && !d.ask && !d.pairing && bluetti_wifi_mode() == 5) {  // the other choices do it anyway, or never ("phone ...")
+    clk(tetherBtn(scr, 250, 266, 586, d.homeOff ? "OFF ON THE HOME WI-FI: ON" : "OFF ON THE HOME WI-FI: OFF", d.homeOff ? C_GREEN : C_GRAY, false),
+        [](lv_event_t *) {
+          dongle_info_t n;
+          bluetti_dongle_info(&n);
+          bluetti_dongle_set_home_off(!n.homeOff);
+        }, LV_EVENT_CLICKED, nullptr);
+    y = 344;
+  }
   const bool list = ok && d.pairing && !d.ask && !d.pan;
   if (list)
     for (int k = 0; k < d.nph && k < 4; k++) {

@@ -40,6 +40,7 @@ typedef struct {
   char ph[4][32];         // their names ("" = not known yet)
   int pan;                // PanSt: 0 not linked, 1 calling, 2 securing, 3 opening, 4 up
   int panErr;             // why not (0 = nothing wrong yet)
+  bool homeOff;           // choice: on the home Wi-Fi never, also with "multihoming"
   bool home;              // resting: the Tab5 is on another Wi-Fi than the hotspot
   int lastUpSec;          // how long the last link was up, -1 = none yet
   uint8_t ip[4];          // given by the iPhone
@@ -62,6 +63,7 @@ void bluetti_dongle_boot(void);    // at start-up: starts it if it is switched o
 bool bluetti_dongle_is_on(void);
 void bluetti_dongle_bye(void);     // before a restart: hang up properly, or the iPhone takes no call for 20 s
 void bluetti_dongle_set_on(bool on);
+void bluetti_dongle_set_home_off(bool on);  // no link to the iPhone while the home Wi-Fi is there
 bool bluetti_dongle_way(void);      // the iPhone is linked by the dongle, or is being called: the net goes that way
 void bluetti_dongle_scan_rest(bool on);  // no listening for stations for a moment
 void bluetti_dongle_pause(int sec);     // let the iPhone's Bluetooth link go for so long (0 = take it back now)

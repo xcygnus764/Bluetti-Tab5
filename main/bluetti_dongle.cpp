@@ -38,6 +38,7 @@ static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
+static volatile bool s_homeOff = false;  // the owner's choice
 static volatile bool s_bye = false, s_leRest = false;
 static volatile int s_calm = 0;           // speed test: 1 the phone's link rests, 2 it is cut, 3 the stations slower too
 static volatile int64_t s_calmUntil = 0;
@@ -763,7 +764,12 @@ static void run_link() {
     at = ms;
     // On the home Wi-Fi the iPhone is left alone.
     const int wm = bluetti_wifi_mode();  // "phone only" / "phone first" / "hybrid": the iPhone also at home
-    const bool home = wm != 1 && wm != 3 && wm != 5 && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
+    // The owner's choice for "multihoming" too: off once the home Wi-Fi has held for 20 s,
+    // back at once when it is lost.
+    static int64_t homeAt = 0;
+    if (!bluetti_wifi_real() || bluetti_wifi_slot() != 0) homeAt = 0; else if (!homeAt) homeAt = ms;
+    const bool mayRest = (wm != 1 && wm != 3 && wm != 5) || (wm == 5 && s_homeOff && homeAt && ms - homeAt > 20000);
+    const bool home = mayRest && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (s_bye) { c.setWant(false); continue; }
     if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil && !(calm >= 2 && bluetti_wifi_real()));
     const bool linkNow = c.st != PAN_IDLE;
@@ -779,7 +785,7 @@ static void run_link() {
     hadLink = linkNow;
     if (phSig != c.phSig || memcmp(o.ip, c.ip, 4) || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
         o.leOn != s_leOn || o.leUp != (s_leOn && !s_netOnly && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) || o.leDeaf != s_deaf ||
-        o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
+        o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.homeOff != s_homeOff || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
         i.leOn = s_leOn;
         i.leUp = s_leOn && !s_netOnly && i.le;
@@ -797,6 +803,7 @@ static void run_link() {
         i.keyLost = c.keyLost;
         i.home = home;
         i.on = s_on;
+        i.homeOff = s_homeOff;
         i.upSec = up;
         i.nph = c.nph;
         for (int k = 0; k < c.nph; k++) memcpy(i.ph[k], c.ph[k].name, 32);
@@ -858,6 +865,7 @@ static void load_on() {
   if (nvs_open("dongle", NVS_READONLY, &h) != ESP_OK) return;
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
+  if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
   nvs_close(h);
 }
 static void nousb(esp_err_t e) {
@@ -946,6 +954,16 @@ void bluetti_dongle_set_on(bool on) {
   nvs_handle_t h;
   if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
   nvs_set_i32(h, "on", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+void bluetti_dongle_set_home_off(bool on) {
+  s_homeOff = on;
+  if (on) s_forceUntil = 0;
+  evlog("dongle: off on the home Wi-Fi: %s", on ? "yes" : "no");
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "hoff", on ? 1 : 0);
   nvs_commit(h);
   nvs_close(h);
 }

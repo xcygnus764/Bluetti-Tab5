@@ -50,6 +50,7 @@ typedef struct {
   bool leOn;              // carries BLUETTI units (kept over a restart)
   bool leUp;              // does so now
   int leLinks, leMax, leErr;
+  bool leDeaf;            // set up three times and still not one advert
   uint32_t leAdv;         // adverts heard, all makes
   char err[48];
   unsigned sig;           // changes with any of the above

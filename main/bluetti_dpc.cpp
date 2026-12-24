@@ -328,7 +328,7 @@ static void pairEnd(dpc_pair_t st) {
   s_pwant = false;
   if (s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
   evlog("CoreS3 %s pairing: %s", s_pid,
-        st == DPC_PAIR_DONE ? "registered" : st == DPC_PAIR_REFUSED ? "refused on the CoreS3" : "failed");
+        st == DPC_PAIR_DONE ? "registered" : st == DPC_PAIR_REFUSED ? "refused on the CoreS3" : st == DPC_PAIR_NOTREADY ? "TAB5 not pressed on the CoreS3" : "failed");
   bump();
 }
 static int on_state_read(uint16_t, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *) {
@@ -370,6 +370,21 @@ static int on_written(uint16_t, const struct ble_gatt_error *err, struct ble_gat
   esp_timer_start_periodic(s_poll, 1000000);
   return 0;
 }
+// Its answer is read before we ask. A CoreS3 that waits for a Tab5 says '0'. Any
+// other value is left from the last pairing: it ignores us then, and that old '1'
+// was taken for a new OK - the Tab5 alone had the new key (2026-12-24, masapp).
+static int on_state_before(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *) {
+  if (s_pair != DPC_PAIR_CONNECTING) return 0;
+  char v = 0;
+  if (err->status == 0 && attr && OS_MBUF_PKTLEN(attr->om) > 0) os_mbuf_copydata(attr->om, 0, 1, &v);
+  if (v != '0') {
+    pairEnd(v ? DPC_PAIR_NOTREADY : DPC_PAIR_FAILED);
+    return 0;
+  }
+  struct os_mbuf *om = ble_hs_mbuf_from_flat(s_payload, strlen(s_payload));
+  if (!om || ble_gattc_write_long(conn, s_hData, 0, om, on_written, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
+  return 0;
+}
 static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *chr, void *) {
   if (err->status == 0 && chr) {
     if (ble_uuid_cmp(&chr->uuid.u, &U_DATA.u) == 0) s_hData = chr->val_handle;
@@ -377,8 +392,7 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct 
     return 0;
   }
   if (err->status == BLE_HS_EDONE && s_hData && s_hState) {
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(s_payload, strlen(s_payload));
-    if (!om || ble_gattc_write_long(conn, s_hData, 0, om, on_written, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
+    if (ble_gattc_read(conn, s_hState, on_state_before, nullptr) != 0) pairEnd(DPC_PAIR_FAILED);
   } else {
     pairEnd(DPC_PAIR_FAILED);
   }

@@ -599,6 +599,7 @@ static void le_adv(const uint8_t *mac, uint8_t type, int rssi, const uint8_t *d,
   memcpy(b + 11, name, l);
   if (uxQueueMessagesWaiting(s_leRx) < 40) fr_put(s_leRx, relay::R_ADV, 0, b, 11 + l);
 }
+static bool s_deaf = false;        // for the screen
 static bool s_again = false;       // set the dongle up from the start
 static void le_watch(int64_t ms, bool on) {  // how listening goes, for the log
   static int64_t onAt = 0;
@@ -614,6 +615,7 @@ static void le_watch(int64_t ms, bool on) {  // how listening goes, for the log
           (unsigned)(e.advs - a0), (unsigned)(s_leMine - m0), e.links(), e.deaf, e.scanErr);
   }
   if (e.advs && !e.deaf) resets = 0;
+  s_deaf = resets >= 2 && e.deaf >= 2;
   if (e.deaf >= 2 && resets < 2 && !e.busy() && s_pan->st == PAN_IDLE && !s_pan->pairing) {
     resets++;
     a0 = 0;  // the count starts anew with it
@@ -732,7 +734,7 @@ static void run_link() {
     }
     hadLink = linkNow;
     if (phSig != c.phSig || memcmp(o.ip, c.ip, 4) || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
-        o.leOn != s_leOn || o.leUp != (s_leOn && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) ||
+        o.leOn != s_leOn || o.leUp != (s_leOn && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) || o.leDeaf != s_deaf ||
         o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
         i.leOn = s_leOn;
@@ -741,6 +743,7 @@ static void run_link() {
         i.leMax = le.limit;
         i.leErr = le.scanErr;
         i.leAdv = le.advs;
+        i.leDeaf = s_deaf;
         i.pan = c.st;
         i.panErr = c.lastErr;
         i.paired = c.have;

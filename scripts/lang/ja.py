@@ -696,3 +696,7 @@ JA.update({
  "LINK: USB": "接続：USB", "now via the USB dongle": "今は USB ドングル経由",
 })
 JA.update({"ADD: USB": "追加：USB", "AUTO: USB FIRST": "自動：USB 優先"})
+JA.update({
+ "The CoreS3 is not waiting. Press TAB5 on its Wi-Fi page first (WAITING), then try again.": "CoreS3 が待ち受けていません。先に CoreS3 の Wi-Fi 画面で TAB5 を押し、WAITING になってからもう一度どうぞ。",
+ "This dongle hears no device at all. Try another one (ELECOM LBT-UAN06C2 works).": "このドングルは電波を1つも拾えていません。別のドングルを使ってください（エレコム LBT-UAN06C2 は動作確認済み）。",
+})

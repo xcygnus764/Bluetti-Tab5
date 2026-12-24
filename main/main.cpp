@@ -6105,6 +6105,7 @@ static void showDpcPair() {
       break;
     case DPC_PAIR_REFUSED: msg = "Refused on the CoreS3."; col = C_AMBER; break;
     case DPC_PAIR_FAILED: msg = "Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again."; col = C_AMBER; break;
+    case DPC_PAIR_NOTREADY: msg = "The CoreS3 is not waiting. Press TAB5 on its Wi-Fi page first (WAITING), then try again."; col = C_AMBER; break;
     case DPC_PAIR_NOROOM: msg = "No free Bluetooth link: units take them all. The CoreS3 needs one. Forget a unit in DEVICE (or switch one off), then try again."; col = C_AMBER; break;
     case DPC_PAIR_FULL: msg = "4 CoreS3s are registered. Forget one first (CORES3 >)."; col = C_AMBER; break;
     default: msg = ""; break;
@@ -6980,6 +6981,7 @@ static void showUsbBle() {
       if (!d.le) m = "This dongle cannot do BLE";
       else if (!d.leOn) { m = "This dongle can do BLE"; col = C_GREEN; }
       else if (d.leErr) m = "The dongle does not listen";
+      else if (d.leDeaf) m = "This dongle hears no device at all. Try another one (ELECOM LBT-UAN06C2 works).";
       else if (!d.leAdv) { m = "Listening..."; col = C_SKY; }
       else { snprintf(b, sizeof(b), "Works  -  %d units linked over the dongle", d.leLinks); m = b; col = C_GREEN; }
       break;

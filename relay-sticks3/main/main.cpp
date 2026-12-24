@@ -40,10 +40,11 @@ static const char *HOST = "192.168.5.1";  // not 192.168.4.x: that is the Tab5's
 #define NOW() (esp_timer_get_time() / 1000)
 
 // ---------------- log (RAM, http://192.168.5.1/log) ----------------
-static char s_log[80][112];
+static char (*s_log)[112];  // [80], in the PSRAM
 static unsigned s_logN = 0;
 static portMUX_TYPE s_logMux = portMUX_INITIALIZER_UNLOCKED;
 static void ev(const char *fmt, ...) {
+  if (!s_log) return;
   char b[112];
   const int s = (int)(NOW() / 1000);
   int k = snprintf(b, sizeof(b), "%d:%02d:%02d ", s / 3600, s / 60 % 60, s % 60);
@@ -350,7 +351,7 @@ const $=i=>document.getElementById(i),nap=t=>new Promise(r=>setTimeout(r,t)),mb=
 async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.joined?(j.net?'インターネットに出られます':'iPhone につながりました。インターネットを確かめています'):(j.set?'iPhone をさがしています':'iPhone がまだ決まっていません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver}catch(e){}}
 async function scan(){$('l').textContent='さがしています…';try{await fetch('/scan?go=1')}catch(e){}for(let i=0;i<12;i++){await nap(1500);try{const j=await(await fetch('/scan')).json();if(j.busy)continue;$('l').textContent=j.l.length?'':'見つかりませんでした';
 for(const a of j.l){const b=document.createElement('button');b.className='n';b.textContent=a.s+'　'+a.r+' dBm';b.onclick=()=>{$('s').value=a.s;document.querySelectorAll('.n').forEach(x=>x.classList.remove('on'));b.classList.add('on');$('p').focus()};$('l').appendChild(b)}return}catch(e){}}$('l').textContent='見つかりませんでした。もう一度お試しください'}
-async function save(){if(!$('s').value){$('m').textContent='iPhone をえらんでください';return}if($('p').value&&$('p').value.length<8){$('m').textContent='パスワードは 8 文字以上です';return}$('m').textContent='つないでいます…';try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({s:$('s').value,p:$('p').value})});$('m').textContent=r.ok?'保存しました。一度 Wi-Fi が切れることがあります':'保存できませんでした'}catch(e){$('m').textContent='つなぎなおしています'}}
+async function save(){if(!$('s').value){$('m').textContent='iPhone をえらんでください';return}if($('p').value&&$('p').value.length<8){$('m').textContent='パスワードは 8 文字以上です';return}$('m').textContent='つないでいます…';try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({s:$('s').value,p:$('p').value})});if(r.ok)$('p').value='';$('m').textContent=r.ok?'保存しました。一度 Wi-Fi が切れることがあります':'保存できませんでした'}catch(e){$('m').textContent='つなぎなおしています'}}
 async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;const s=performance.now();const stop=setTimeout(()=>ac.abort(),ms);
 const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+'?x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();for(;;){const v=await d.read();if(v.done)break;got+=v.value.length;const t=performance.now();if(!t0&&t-s>1500){t0=t;base=got}}}}catch(e){}};
 await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}
@@ -375,7 +376,8 @@ static esp_err_t h_st(httpd_req_t *r) {
   httpd_req_get_url_query_str(r, q, sizeof(q));
   if (httpd_query_key_value(q, "b", v, sizeof(v)) == ESP_OK) {
     const int b = atoi(v), c = httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
-    ev("speed: stick to device %d.%d, internet to device %d.%d Mbps", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10);
+    ev("speed: stick to device %d.%d, internet to device %d.%d Mbps (waits %u, drops %u, RAM low %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10,
+       (unsigned)s_waits, (unsigned)s_drops, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
   }
   wifi_ap_record_t a = {};
   if (s_joined) esp_wifi_sta_get_ap_info(&a);
@@ -475,8 +477,8 @@ static esp_err_t h_log(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
   std::string o = std::string("Stick Relay ") + FW_VER;
   char b[160];
-  snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), waits %u, drops %u, answer %d ms\n\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
-           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)s_waits, (unsigned)s_drops, (int)s_rtt);
+  snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, answer %d ms\n\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_waits, (unsigned)s_drops, (int)s_rtt);
   o += b;
   const unsigned n = s_logN, from = n > 80 ? n - 80 : 0;
   for (unsigned i = from; i < n; i++) {
@@ -562,6 +564,7 @@ static void draw() {
 }
 
 extern "C" void app_main(void) {
+  s_log = (char (*)[112])heap_caps_calloc_prefer(80, 112, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
   esp_err_t e = nvs_flash_init();
   if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) { nvs_flash_erase(); nvs_flash_init(); }
   auto cfg = M5.config();

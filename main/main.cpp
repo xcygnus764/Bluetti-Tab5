@@ -4912,6 +4912,8 @@ static void showSettings() {
                          !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
     lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
+    if (bluetti_tether_on_hotspot())  // on the phone's Wi-Fi, home saved: without waiting for the search
+      setRow(list, y, "TO HOME", "leave the phone's Wi-Fi and join the home one now", C_GREEN, false, [](lv_event_t *) { bluetti_tether_go_home(); showSettings(); });
     p = setRow(list, y, "IPHONE: USB OR WI-FI", "with the iPhone on the cable. Tap to change", C_LIGHT, false, [](lv_event_t *) {
       bluetti_dongle_set_phone_order((bluetti_dongle_phone_order() + 2) % 3);
       showSettings();

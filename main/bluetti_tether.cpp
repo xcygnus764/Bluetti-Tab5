@@ -519,12 +519,13 @@ static void task(void *) {
     // must be there twice in a row). If home was joined and lost again within
     // 3 minutes it is too weak here: leave it alone for 10 minutes.
     {
-      static int64_t backAt = 0, wentAt = 0, restUntil = 0;
+      static int64_t backAt = 0, wentAt = 0, restUntil = 0, heardAt = 0, tellAt = 0;
+      static int looks = 0, heard = 0, bestR = -127, hung = 0;
       static bool backLook = false;
       static int weak = 0;
       const bool onHs = in.on && !in.paused && online && in.haveHome && bluetti_wifi_slot() == hs;
       if (onHs && wentAt) {
-        if (ms - wentAt < 180000) restUntil = ms + 600000;
+        if (ms - wentAt < 180000) restUntil = ms + 180000;  // too weak here: only when it is strong
         wentAt = 0;
       }
       if (onHs && s_goHome) {  // the button: no conditions
@@ -537,16 +538,30 @@ static void task(void *) {
         evlog("tether: to the other saved network (button)");
         bluetti_wifi_join(1 - hs);
       } else if (onHs) {
-        if (!backLook && ms - backAt > (bluetti_share_clients() > 0 ? 15000 : 30000) && ms >= restUntil) {  // one short channel each while devices are joined
+        if (!backLook && ms - backAt > (bluetti_share_clients() > 0 ? 10000 : 20000)) {  // one short channel each while devices are joined
           backAt = ms;
           backLook = true;
           bluetti_wifi_look(1 - hs);
+        } else if (backLook && bluetti_wifi_look_result() == -1 && ms - backAt > 14000) {
+          backLook = false;  // the end of that search was never told: it used to wait for it forever
+          hung++;
         } else if (backLook && bluetti_wifi_look_result() != -1) {
           backLook = false;
+          looks++;
           const int rssi = bluetti_wifi_look_result() == 1 ? bluetti_wifi_look_rssi() : -127;
           if (rssi > -127) s_homeHeard = true;
-          weak = rssi >= -82 ? weak + 1 : 0;
-          if (rssi >= -70 || weak >= 2) {
+          if (rssi > -127) { heard++; if (rssi > bestR) bestR = rssi; }
+          // with devices joined only one channel is heard at a time: a turn on another says nothing
+          if (ms - heardAt > 60000) weak = 0;
+          if (rssi >= -82) { weak++; heardAt = ms; }
+          if (!tellAt) tellAt = ms;
+          if (ms - tellAt > 300000) {
+            evlog("tether: on the phone's Wi-Fi: home heard %d of %d looks, best %d dBm, %d hung%s", heard, looks, bestR, hung, ms < restUntil ? ", resting after a weak try" : "");
+            tellAt = ms;
+            looks = heard = hung = 0;
+            bestR = -127;
+          }
+          if (ms < restUntil ? rssi >= -62 : rssi >= -70 || weak >= 2) {
             weak = 0;
             wentAt = ms;
             evlog("tether: the other saved network is here (rssi %d) - leaving the hotspot", rssi);

@@ -560,12 +560,15 @@ static esp_err_t h_data(httpd_req_t *r) {  // as fast as it goes, 9 s at most
   if (e == ESP_OK) httpd_resp_send_chunk(r, nullptr, 0);
   return e;
 }
+static volatile int s_mvBat = 0, s_mvUsb = 0, s_mvExt = 0, s_chg = -1;  // read by the main loop
 static esp_err_t h_log(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
   std::string o = std::string("Stick Relay ") + FW_VER;
   char b[200];
-  snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, closed %u, answer %d ms\n\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
+  snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, closed %u, answer %d ms\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_waits, (unsigned)s_drops, (unsigned)s_resets, (int)s_rtt);
+  o += b;
+  snprintf(b, sizeof(b), "battery %d mV (%s), USB %d mV, Grove %d mV\n\n", (int)s_mvBat, s_chg == 1 ? "charging" : s_chg == 0 ? "not charging" : "?", (int)s_mvUsb, (int)s_mvExt);
   o += b;
   const unsigned n = s_logN, from = n > 80 ? n - 80 : 0;
   for (unsigned i = from; i < n; i++) {
@@ -750,6 +753,9 @@ extern "C" void app_main(void) {
   cfg.internal_spk = false;
   cfg.internal_mic = false;
   cfg.internal_imu = false;
+  // The Grove port takes 5 V instead of giving it: the stick can hang on the Tab5's
+  // Grove port for its power. With the output on, two 5 V would be tied together.
+  cfg.output_power = false;
   M5.begin(cfg);
   M5.Display.setRotation(1);
   M5.Display.setBrightness(110);
@@ -864,6 +870,18 @@ extern "C" void app_main(void) {
       d0 = d; u0 = u; sec = t;
       ap_ready();
       sta_ready();
+      static int pw = 0;
+      if (pw++ % 5 == 0) {
+        s_mvBat = M5.Power.getBatteryVoltage();
+        s_mvUsb = M5.Power.getVBUSVoltage();
+        s_mvExt = (int)M5.Power.getExtVoltage(m5::ext_PA);
+        const auto c = M5.Power.isCharging();
+        s_chg = c == m5::Power_Class::is_charging ? 1 : c == m5::Power_Class::is_discharging ? 0 : -1;
+        if (M5.Power.getExtOutput()) { M5.Power.setExtOutput(false); ev("Grove 5 V was on - switched off"); }
+        static int last = -2;
+        const int src = (s_mvUsb > 4000 ? 1 : 0) + (s_mvExt > 4000 ? 2 : 0);
+        if (src != last) { last = src; ev("power: USB %d mV, Grove %d mV, battery %d mV", (int)s_mvUsb, (int)s_mvExt, (int)s_mvBat); }
+      }
       if (!okd && t > 30000) { okd = true; esp_ota_mark_app_valid_cancel_rollback(); }
       redraw = true;
     }

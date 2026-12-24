@@ -22,6 +22,7 @@ void bluetti_wifi_begin(void);          // init stack; auto-connect if creds sav
 bool bluetti_wifi_available(void);      // false if the stack couldn't start (C6 fw)
 bw_state_t bluetti_wifi_state(void);     // BW_CONNECTED also while only the Bluetooth hotspot link is up
 bool bluetti_wifi_real(void);            // the Wi-Fi itself is connected
+bool bluetti_bt_net_up(void);            // the iPhone over Bluetooth is there, used or not
 bool bluetti_net_is_bt(void);            // the net is the iPhone over Bluetooth
 void bluetti_wifi_bt_net(const char *ip);  // from the dongle: up with this address, nullptr = down
 const char *bluetti_wifi_ssid(void);    // current / target SSID ("" if none)

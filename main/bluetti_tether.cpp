@@ -366,6 +366,12 @@ static void task(void *) {
     static int64_t noBt = 0;
     if (!btWay || bluetti_net_is_bt()) noBt = ms;
     const bool smart = mode4 || btWay;
+    // "phone only": off the home Wi-Fi. "phone first": as soon as the iPhone is linked.
+    if (btWay && !s_pause && !bluetti_ble_is_quiet() && bluetti_wifi_real() && bluetti_wifi_slot() == 0 &&
+        (wmode == 1 || (wmode == 3 && bluetti_bt_net_up()))) {
+      evlog("tether: leaving the home Wi-Fi, the choice is phone %s", wmode == 1 ? "only" : "first");
+      bluetti_wifi_hold(true);
+    }
     if (s_on || smart) keep_alive(ms);
     const bool pairing = ms < s_pairUntil;
     const bool wifiWay = s_method == 1;
@@ -402,7 +408,7 @@ static void task(void *) {
     in.ms = ms;
     const bool calls = s_on && known && (wifiWay || s_started);  // may call the iPhone
     in.on = (calls || smart) && hs >= 0 && !pairing;
-    in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && wmode == 1);
+    in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
     in.quick = smart;
     in.noHs = btWay && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]);
     // near home? Heard while on the hotspot (every 30 s) or while looking for it.

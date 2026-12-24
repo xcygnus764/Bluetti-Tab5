@@ -397,6 +397,7 @@ void bluetti_wifi_set_mode(int m) {
     nvs_commit(h);
     nvs_close(h);
   }
+  s_autoPref = -1;  // the helper's wish belonged to the old choice (it stayed on the home network, 2026-12-24)
   // follow the new rule now: fixed or "first" -> the preferred network
   if (m != 4 && s_avail && s_cur != pref_slot() && s_cs[pref_slot()][0]) connect_slot(pref_slot());
 }
@@ -415,6 +416,7 @@ void bluetti_wifi_bt_net(const char *ip) {
   else s_btNet = false;
 }
 bool bluetti_wifi_real(void) { return s_state == BW_CONNECTED; }
+bool bluetti_bt_net_up(void) { return s_btNet; }
 bool bluetti_net_is_bt(void) { return s_btNet && s_state != BW_CONNECTED; }
 bw_state_t bluetti_wifi_state(void) { return s_btNet ? BW_CONNECTED : s_state; }
 const char *bluetti_wifi_ssid(void) { return bluetti_net_is_bt() ? "Bluetooth" : s_ssid; }

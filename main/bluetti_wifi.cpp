@@ -2,6 +2,8 @@
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "ch_pick.h"
+#include "esp_netif_net_stack.h"
+#include "lwip/netif.h"
 #include "bluetti_wifi.h"
 #include "esp_random.h"
 #include "bluetti_dongle.h"
@@ -45,6 +47,7 @@ static bool s_big = false;  // started with the bigger Wi-Fi buffers
 static int s_freeKept = -1;  // NVS share/free: the last run had the radio to itself
 static void share_apply();
 static void share_ch_tick();
+static void share_napt_tick();
 static volatile int s_shCh = 6, s_staCh = 0;  // channel of the shared network / of the joined one
 static esp_netif_dns_info_t s_dns[2] = {};
 static esp_netif_t *s_staIf = nullptr;
@@ -203,6 +206,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         }
         schedule_reconnect(delay_ms);
       }
+    } else if (id == WIFI_EVENT_AP_STOP) {
+      s_apSta = 0;
     } else if (id == WIFI_EVENT_AP_STACONNECTED) {
       s_apSta = s_apSta + 1;
     } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
@@ -442,6 +447,7 @@ void bluetti_wifi_begin(void) {
 // UI loop, about once a second: while on the other network, look for the
 // preferred one every 3 minutes.
 void bluetti_wifi_tick(void) {
+  share_napt_tick();
   share_ch_tick();
   if (!s_avail || s_autoPref >= 0 || s_mode >= 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
   int64_t now = esp_timer_get_time();
@@ -743,6 +749,20 @@ static void share_ch_task(void *) {
   vTaskDelete(nullptr);
 }
 // About once a second: a look 60 s after the Wi-Fi was lost, and every 15 min while nobody is joined.
+static void share_napt_tick() {
+  // Every restart of the access point (its settings or channel changed) makes its
+  // interface anew, without the address translation: the devices then reach the
+  // Tab5 itself but not the internet (nonchan 2026-12-24). So it is looked after.
+  if (!s_shareUp || s_shareBusy || !s_apNetif) return;
+  const struct netif *n = (const struct netif *)esp_netif_get_netif_impl(s_apNetif);
+  if (!n || !netif_is_up(n) || n->napt) return;
+  const esp_err_t e = esp_netif_napt_enable(s_apNetif);
+  static int64_t told = 0;
+  if (e == ESP_OK || !told || esp_timer_get_time() - told > 60000000LL) {
+    told = esp_timer_get_time();
+    wev("wifi: sharing: the way to the internet had gone - set again (%s)", esp_err_to_name(e));
+  }
+}
 static void share_ch_tick() {
   static int64_t lost = 0, looked = 0;
   if (!s_avail || !s_shareUp || s_shareBusy || bluetti_wifi_real() || bluetti_ble_is_quiet()) { if (bluetti_wifi_real() || !s_shareUp) lost = 0; return; }

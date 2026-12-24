@@ -78,6 +78,7 @@ static void connect_slot(int k) {
 EXT_RAM_BSS_ATTR static wifi_ap_record_t s_aps[20];
 static volatile int s_ap_n = 0;
 static volatile bool s_scanning = false;
+static volatile int64_t s_scanAt = 0;  // since when
 
 // Reconnect driver: keep retrying forever with escalating backoff so that a
 // long Wi-Fi outage (router reboot, hotspot off for hours) recovers on its own.
@@ -393,6 +394,7 @@ void bluetti_wifi_tick(void) {
   s_lastPrefScan = now;
   s_ap_n = 0;
   s_scanning = true;
+  s_scanAt = esp_timer_get_time();
   s_prefScan = true;
   wifi_scan_config_t sc;
   memset(&sc, 0, sizeof(sc));
@@ -457,6 +459,7 @@ void bluetti_wifi_scan_start(void) {
   if (!s_avail || s_scanning) return;
   s_ap_n = 0;
   s_scanning = true;
+  s_scanAt = esp_timer_get_time();
   wifi_scan_config_t sc;
   memset(&sc, 0, sizeof(sc));
   sc.show_hidden = false;
@@ -535,6 +538,11 @@ void bluetti_wifi_rest(void) {
 // Is that saved network in range? One short look for its name only.
 void bluetti_wifi_look(int slot) {
   s_look = 0;
+  if (s_scanning && esp_timer_get_time() - s_scanAt > 12000000LL) {  // its end was never told: no look would ever start again
+    wev("wifi: a scan got stuck - started anew");
+    esp_wifi_scan_stop();
+    s_scanning = s_lookScan = s_prefScan = false;
+  }
   if (!s_avail || slot < 0 || slot > 1 || !s_cs[slot][0] || s_scanning) return;
   if (s_hold) {
     s_holdJoin = false;
@@ -549,12 +557,16 @@ void bluetti_wifi_look(int slot) {
   memset(&sc, 0, sizeof(sc));
   sc.ssid = (uint8_t *)s_lookSsid;
   sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
-  sc.scan_time.active.min = 40;
-  sc.scan_time.active.max = 80;
+  // nothing hangs on the Wi-Fi (the net goes over Bluetooth): listen longer, short
+  // looks miss a phone among all the Bluetooth traffic around
+  const bool calm = s_hold && s_btNet;
+  sc.scan_time.active.min = calm ? 100 : 40;
+  sc.scan_time.active.max = calm ? 180 : 80;
   s_ap_n = 0;
   s_look = -1;
   s_lookScan = true;
   s_scanning = true;
+  s_scanAt = esp_timer_get_time();
   // Right after letting go of a join the Wi-Fi may still refuse: a look that
   // did not start must not count as "not in range" (the home network would be
   // taken for gone), so it is tried for 2 s.

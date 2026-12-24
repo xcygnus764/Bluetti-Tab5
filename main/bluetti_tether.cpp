@@ -453,6 +453,22 @@ static void task(void *) {
     if (smart && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
     TetherOut o = s_logic.step(in);
     if (!calls) o.adv = false;
+    {  // how looking for the phone's Wi-Fi goes, for the log
+      static int64_t hsAt = 0, toldAt = 0;
+      static int misses = 0;
+      if (hsAt && (o.act != TA_NONE || s_logic.st != TS_LOOK_HS)) {
+        if (o.act == TA_JOIN_HS) {
+          evlog("tether: the phone's Wi-Fi is there (rssi %d) after %d looks without it - joining", bluetti_wifi_look_rssi(), misses);
+          misses = 0;
+        } else if (++misses == 1 || misses == 5 || ms - toldAt > 300000) {
+          toldAt = ms;
+          evlog("tether: the phone's Wi-Fi was not heard, look %d (%d ms)", misses, (int)(ms - hsAt));
+        }
+        hsAt = 0;
+      }
+      if (o.act == TA_LOOK_HS) hsAt = ms;
+      if (online) misses = 0;
+    }
     // the net goes over Bluetooth: no more tries for the phone's Wi-Fi in the background
     if (in.on && !in.paused && in.noHs && !online && s_logic.st == TS_CALL) bluetti_wifi_rest();
     switch (o.act) {

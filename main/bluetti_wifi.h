@@ -72,6 +72,7 @@ void bluetti_share_set(bool on);           // kept over a restart
 bool bluetti_share_on(void);
 bool bluetti_share_running(void);
 int bluetti_share_clients(void);
+bool bluetti_share_big(void);  // the Wi-Fi was started with the bigger buffers (sharing was on at the start)
 void bluetti_share_note(bool fast);  // one log line: full speed for the sharing on / off
 const char *bluetti_share_ssid(void);      // made on this Tab5, never logged
 const char *bluetti_share_pass(void);

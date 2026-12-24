@@ -7081,6 +7081,7 @@ static void showShare() {
     snprintf(b, sizeof(b), "WIFI:T:WPA;S:%s;P:%s;;", bluetti_share_ssid(), bluetti_share_pass());
     lv_obj_t *qr = makeQr(scr, b, 8);
     if (qr) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 880, 280);
+    if (!bluetti_share_big()) lbl(scr, "Faster after a restart of the Tab5", C_AMBER, &lv_font_montserrat_20, 250, 532);
     lbl(scr, "Join by camera", C_DIM, &lv_font_montserrat_20, 900, 252);
   } else if (bluetti_share_error()[0]) {
     snprintf(b, sizeof(b), "Did not start: %s", bluetti_share_error());

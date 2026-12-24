@@ -40,6 +40,7 @@ static char s_cs[2][33] = {"", ""}, s_cp[2][65] = {"", ""};
 static int s_mode = 0;
 static volatile bool s_share = false, s_shareUp = false, s_shareBusy = false;
 static void share_load();
+static bool s_big = false;  // started with the bigger Wi-Fi buffers
 static void share_apply();
 static esp_netif_dns_info_t s_dns[2] = {};
 static esp_netif_t *s_staIf = nullptr;
@@ -350,8 +351,32 @@ void bluetti_wifi_begin(void) {
     return;
   }
   esp_netif_create_default_wifi_sta();
+  // Sharing the net switched on: more packets per go and more room for them on
+  // the C6 (it had ~136 KB free). Only then: the others keep what is proven.
+  {
+    nvs_handle_t h;
+    int32_t v = 0;
+    if (nvs_open("share", NVS_READONLY, &h) == ESP_OK) {
+      nvs_get_i32(h, "on", &v);
+      nvs_close(h);
+    }
+    s_big = v == 1;
+  }
   wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+  if (s_big) {
+    ic.static_rx_buf_num = 16;
+    ic.dynamic_rx_buf_num = 48;
+    ic.static_tx_buf_num = 24;
+    ic.rx_ba_win = 16;
+  }
   e = esp_wifi_init(&ic);
+  if (e != ESP_OK && s_big) {  // no room: the normal sizes
+    wev("wifi: the big buffers were refused (%s), normal ones", esp_err_to_name(e));
+    s_big = false;
+    esp_wifi_deinit();
+    wifi_init_config_t nc = WIFI_INIT_CONFIG_DEFAULT();
+    e = esp_wifi_init(&nc);
+  } else if (s_big) wev("wifi: big buffers for sharing (window 16)");
   if (e != ESP_OK) {
     ESP_LOGW(TAG, "esp_wifi_init: %d (co-processor may be BLE-only)", e);
     return;
@@ -722,6 +747,7 @@ void bluetti_share_set(bool on) {
 bool bluetti_share_on(void) { return s_share; }
 bool bluetti_share_running(void) { return s_shareUp; }
 int bluetti_share_clients(void) { return s_shareUp ? (int)s_apSta : 0; }
+bool bluetti_share_big(void) { return s_big; }
 void bluetti_share_note(bool fast) {
   wifi_ap_record_t a;
   if (!fast) wev("wifi: sharing: nobody joined, normal power save");

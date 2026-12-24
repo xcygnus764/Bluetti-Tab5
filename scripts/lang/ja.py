@@ -712,3 +712,4 @@ JA.update({
  "no net at the moment": "今はネットにつながっていません", "Join by camera": "カメラで読み取って接続", "Did not start: %s": "始められません：%s", "Starting...": "準備しています…",
  "Bluetooth carries about 0.5 Mbps: enough for small devices, not for video. Joined devices can open the Tab5's page.": "Bluetooth は約 0.5 Mbps です。小さな機器には十分ですが、動画には向きません。つないだ機器からは Tab5 の画面も開けます。",
 })
+JA.update({"Faster after a restart of the Tab5": "Tab5 を再起動すると、もっと速くなります"})

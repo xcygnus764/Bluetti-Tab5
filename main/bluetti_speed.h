@@ -12,3 +12,4 @@ struct speed_info_t {
 void bluetti_speed_start(void);
 void bluetti_speed_info(speed_info_t *o);
 void bluetti_speed_way(char *b, int n);  // "Wi-Fi ch 6 -45 dBm, BT too, 1 device joined"
+unsigned bluetti_speed_waits(bool in);  // how often the Wi-Fi path was full since the start

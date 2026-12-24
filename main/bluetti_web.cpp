@@ -1368,8 +1368,8 @@ static esp_err_t h_speednet(httpd_req_t *req) {
   if (httpd_query_key_value(q, "start", v, sizeof(v)) == ESP_OK) bluetti_speed_start();
   if (httpd_query_key_value(q, "b", v, sizeof(v)) == ESP_OK) {  // the device's own two figures, for the log
     const int b = atoi(v), c = httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
-    char m[96];
-    snprintf(m, sizeof(m), "speed: Tab5 to a device %d.%d Mbps, internet to it %d.%d Mbps", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10);
+    char m[140];
+    snprintf(m, sizeof(m), "speed: Tab5 to a device %d.%d Mbps, internet to it %d.%d Mbps (waits so far: in %u out %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10, bluetti_speed_waits(true), bluetti_speed_waits(false));
     ui_event(-1, m, "");
   }
   speed_info_t s;

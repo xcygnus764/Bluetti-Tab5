@@ -16,6 +16,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
+extern "C" volatile unsigned int hosted_rx_waits, hosted_tx_waits;  // scripts/patch_hosted.py
 extern "C" void ui_event(int unit, const char *what, const char *src);
 
 // Our own published file (5 MB), read into nothing. Three connections: one alone
@@ -64,6 +65,7 @@ static uint32_t total() {
   return s;
 }
 static void runner(void *) {
+  const unsigned rw = hosted_rx_waits, tw = hosted_tx_waits;
   bluetti_power_job(true);
   bluetti_speed_way(s_i.way, sizeof(s_i.way));
   for (int i = 0; i < CONNS; i++) s_got[i] = 0;
@@ -94,8 +96,8 @@ static void runner(void *) {
   const uint32_t all = total();
   for (int i = 0; i < 150 && s_live > 0; i++) vTaskDelay(pdMS_TO_TICKS(100));
   bluetti_power_job(false);
-  char m[200];
-  if (all) snprintf(m, sizeof(m), "speed: internet to Tab5 %d.%d Mbps, best second %d.%d (%s)", s_i.kbps / 1000, s_i.kbps / 100 % 10, peak / 1000, peak / 100 % 10, s_i.way);
+  char m[240];
+  if (all) snprintf(m, sizeof(m), "speed: internet to Tab5 %d.%d Mbps, best second %d.%d (%s; waits in %u out %u)", s_i.kbps / 1000, s_i.kbps / 100 % 10, peak / 1000, peak / 100 % 10, s_i.way, hosted_rx_waits - rw, hosted_tx_waits - tw);
   else snprintf(m, sizeof(m), "speed: nothing came from the internet (%s)", s_i.way);
   ui_event(-1, m, "");
   s_i.state = all ? SPD_DONE : SPD_FAIL;
@@ -109,3 +111,4 @@ void bluetti_speed_start(void) {
   if (xTaskCreate(runner, "speed_run", 4096, nullptr, 3, nullptr) != pdPASS) s_i.state = SPD_FAIL;
 }
 void bluetti_speed_info(speed_info_t *o) { *o = s_i; }
+unsigned bluetti_speed_waits(bool in) { return in ? hosted_rx_waits : hosted_tx_waits; }

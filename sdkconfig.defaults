@@ -176,3 +176,6 @@ CONFIG_LWIP_TCP_WND_DEFAULT=65534
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534
 CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=0
 CONFIG_LWIP_TCP_SACK_OUT=y
+# After the first `idf.py reconfigure` (it downloads the components) run
+#   python scripts/patch_hosted.py managed_components/espressif__esp_hosted
+# The build does not link without it (hosted_rx_waits).

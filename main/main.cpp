@@ -1344,9 +1344,80 @@ static void onStatusTap(lv_event_t *) {
 static lv_obj_t *g_battLbl = nullptr;
 static bool g_battPresent = false;  // NP-F550 in the bay (debounced); gates the charger
 static void qc_apply();             // defined later
+static void qc_on();
+// An empty pack looks like an empty bay: its protection has cut it off, it reads
+// far below 5.5 V, so the charger stayed off for good and no battery was shown.
+// So try once - after the start, when a pack disappears, when charging is switched
+// on: charger on for up to 25 s. Current flowing = there is a pack (an empty bay
+// takes none). Then charge it until it reads like a normal one.
+static int g_qcEnable = 1;     // Tab5 charge switch: 1 = on (1000mA), 0 = off (CHG_EN low). Default on.
+static int g_packWake = 0;        // 0 no, 1 trying, 2 charging an empty pack
+static bool g_packTry = true;     // a try is due
+static bool battWake(const espp::M5StackTab5::BatteryStatus &bs) {  // true: it handles the charger now
+  static uint32_t t0 = 0, last = 0, flowAt = 0;
+  static int hits = 0, good = 0;
+  static float vmax = 0;
+  const uint32_t now = lv_tick_get();
+  char b[120];
+  if (!g_packWake) {
+    if (!g_packTry || !g_qcEnable || g_battPresent || bs.is_present) { t0 = now; return false; }
+    if (now < 15000 || now - t0 < 8000) return false;
+    g_packTry = false;
+    g_packWake = 1;
+    t0 = last = now;
+    hits = good = 0;
+    vmax = 0;
+    snprintf(b, sizeof(b), "Tab5 battery: none seen (%.2f V) - charger on for a moment, in case it is empty", bs.voltage_v);
+    ui_event(-1, b, "");
+    qc_on();
+    return true;
+  }
+  if (now - last < 900) return true;
+  last = now;
+  const bool flow = bs.current_ma < -15.0f;
+  if (bs.voltage_v > vmax) vmax = bs.voltage_v;
+  const char *end = nullptr;
+  if (g_packWake == 1) {
+    hits = flow ? hits + 1 : 0;
+    if (hits >= 4) {
+      g_packWake = 2;
+      t0 = flowAt = now;
+      snprintf(b, sizeof(b), "Tab5 battery: it is empty and takes charge (%.2f V, %.0f mA)", bs.voltage_v, -bs.current_ma);
+      ui_event(-1, b, "");
+    } else if (now - t0 > 25000) end = "no charge current, so no battery";
+  } else {
+    if (flow) flowAt = now;
+    good = flow && bs.voltage_v >= 6.0f ? good + 1 : 0;
+    if (good >= 10) {  // from here on like any pack; the charger stays on
+      g_packWake = 0;
+      g_battPresent = true;
+      snprintf(b, sizeof(b), "Tab5 battery: back to normal (%.2f V)", bs.voltage_v);
+      ui_event(-1, b, "");
+      return false;
+    }
+    if (now - flowAt > 15000) end = "the charge current stopped";
+    else if (now - t0 > 1800000) end = "still below 6 V after 30 min - charging stopped, the pack may be worn out";
+  }
+  if (end) {
+    g_packWake = 0;
+    qc_apply();  // off
+    snprintf(b, sizeof(b), "Tab5 battery: %s (%.2f V now, %.2f V at most)", end, bs.voltage_v, vmax);
+    ui_event(-1, b, "");
+  }
+  return true;
+}
 static void battRefresh() {
   auto &t = espp::M5StackTab5::get();
   auto bs = t.read_battery_status();
+  if (battWake(bs)) {
+    if (g_battLbl) {
+      char w[40] = "";
+      if (g_packWake == 2) snprintf(w, sizeof(w), "BAT LOW +%dmA", (int)(-bs.current_ma + 0.5f));
+      lv_label_set_text(g_battLbl, w);
+      lv_obj_set_style_text_color(g_battLbl, TC(C_AMBER), 0);
+    }
+    return;
+  }
   // Follow the pack being inserted / removed, whatever screen is shown: the charger
   // must be off with an empty bay. Two readings in a row, so one bad I2C read
   // doesn't interrupt a charge.
@@ -1356,6 +1427,7 @@ static void battRefresh() {
   } else if (++s_diff >= 2) {
     s_diff = 0;
     g_battPresent = bs.is_present;
+    if (!g_battPresent) g_packTry = true;  // taken out, or cut off because it is empty
     qc_apply();
   }
   if (!g_battLbl) return;
@@ -3090,7 +3162,6 @@ static int g_sleepMin = 0;     // screen off after N min idle, 0 = never
 static int g_volume = 80;      // beep volume %
 // auto night-dim (time-based, 1-hour granularity)
 static int g_dimEnable = 0;    // 0 = off, 1 = on
-static int g_qcEnable = 1;     // Tab5 charge switch: 1 = on (1000mA), 0 = off (CHG_EN low). Default on.
 static int g_dimBright = 1;    // brightness % when dark (sensor) / in the dim window (clock)
 static int g_dimStart = 22;    // dim from this hour (0-23)
 static int g_dimEnd = 7;       // dim until this hour (0-23, exclusive)
@@ -4498,12 +4569,18 @@ static void qc_apply() {
   auto &t = espp::M5StackTab5::get();
   t.set_charging_enabled(false);
   if (!g_qcEnable || !g_battPresent) return;
+  qc_on();
+}
+static void qc_on() {
+  auto &t = espp::M5StackTab5::get();
   t.set_io_expander_output(0x44, 5, false);  // low = 1000mA
   vTaskDelay(pdMS_TO_TICKS(50));
   t.set_charging_enabled(true);
 }
 static void onQuickCharge(lv_event_t *) {
   g_qcEnable = !g_qcEnable;
+  g_packWake = 0;
+  g_packTry = true;  // on again: look for an empty pack too
   qc_apply();
   ui_settings_save();
   showSettings();  // redraw to refresh the toggle label / colour

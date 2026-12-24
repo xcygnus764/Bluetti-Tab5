@@ -1,0 +1,12 @@
+diff --git a/src/class/net/ecm_rndis_device.c b/src/class/net/ecm_rndis_device.c
+index 643bcfb..9416abd 100644
+--- a/src/class/net/ecm_rndis_device.c
++++ b/src/class/net/ecm_rndis_device.c
+@@ -115,6 +115,7 @@ void netd_report(uint8_t *buf, uint16_t len) {
+ // USBD Driver API
+ //--------------------------------------------------------------------+
+ void netd_init(void) {
++  can_xmit = false;  // not before the data interface is on again
+   tu_memclr(&_netd_itf, sizeof(_netd_itf));
+ }
+ 

@@ -17,7 +17,7 @@ template <class C> static void paint(C &c, const View &v) {
   c.setTextDatum(lgfx::top_left);
   c.setFont(&fonts::efontJA_16);
   c.setTextSize(1);
-  char b[64];
+  char b[100];
   if (v.page) {  // a QR code on the left, words on the right
     char q[120];
     if (v.page == 1) snprintf(q, sizeof(q), "WIFI:T:WPA;S:%s;P:%s;;", v.ap, v.pass);
@@ -42,8 +42,8 @@ template <class C> static void paint(C &c, const View &v) {
     txt("A：次へ", 143, 114, D);
     return;
   }
-  const char *s = !v.set ? "元が未設定" : v.net ? "中継しています" : v.joined ? "確認しています" : v.badPass ? "パスワード違い？" : "さがしています";
-  txt(s, 6, 4, v.net ? G : Y);
+  const char *s = v.bt ? v.bt == 2 ? "USB で中継中" : "USB を確認中" : !v.set ? "元が未設定" : v.net ? "中継しています" : v.joined ? "確認しています" : v.badPass ? "パスワード違い？" : "さがしています";
+  txt(s, 6, 4, (v.bt ? v.bt == 2 : v.net) ? G : Y);
   if (v.bat >= 0) {
     snprintf(b, sizeof(b), "電池%d%%", v.bat);
     c.setTextDatum(lgfx::top_right);
@@ -61,7 +61,8 @@ template <class C> static void paint(C &c, const View &v) {
   if (v.joined) snprintf(b, sizeof(b), "回線%d %ddBm  ch%d  機器%d台", v.cur, v.rssi, v.ch, v.clients);
   else snprintf(b, sizeof(b), "機器%d台", v.clients);
   txt(b, 6, 94, W);
-  txt("A：つなぎ方  B：画面を消す", 6, 115, D);
+  snprintf(b, sizeof(b), "USB：%s", v.dongle ? v.dongle : "");
+  txt(b, 6, 115, v.dongleOk ? G : D);
 }
 
 // The CoreS3's, 320 x 240.

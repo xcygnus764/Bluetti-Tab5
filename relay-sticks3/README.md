@@ -29,3 +29,11 @@ The same program as an independent repeater, nothing to do with the Tab5 once wr
 - Tap: next page. Held: screen off.
 
 Build: `idf.py -B build-c3 -DCORES3=1 -DSDKCONFIG=sdkconfig.c3 "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.cores3" build`.
+
+## Trial: the stick as a USB network adapter on the iPhone
+
+`main/usbnet.cpp`: on the iPhone's USB-C socket the stick is a CDC-ECM adapter and asks for an
+address. If the iPhone shares its hotspot into adapters, the stick gets one and passes the net
+on while no Wi-Fi network has internet; the stick's page and log tell how far it came.
+Needs espressif/tinyusb as `components/tinyusb` with `scripts/tinyusb-ecm.patch`.
+With this the plug is no serial port any more: to write the stick, hold its side button.

@@ -56,6 +56,10 @@
 #define EXT_MIN 2000  // measured through a divider: 5 V read as 2.8
 #define OTA_DIR "cores3-relay"
 #define ITSELF "CoreS3"
+#define VIA "BT テザリング"
+#define VIA_LOG "Bluetooth"
+#define alt_netif dongle_netif  // the other way out when no Wi-Fi has internet
+#define alt_up dongle_up
 #define DG_HELP "<p><small>iPhone の登録は本体の画面で：画面を右へ進めて「BT テザリング」。Wi-Fi のネットの元が使えない間だけ、自動で BT テザリングに切り替わります。</small></p>"
 #else
 #define PROG "stick-relay"
@@ -63,7 +67,12 @@
 #define EXT_MIN 4000
 #define OTA_DIR "stick"
 #define ITSELF "スティック"
-#define DG_HELP ""
+#include "usbnet.h"
+#define VIA "USB ケーブル"
+#define VIA_LOG "the USB cable"
+#define alt_netif usbnet_netif
+#define alt_up usbnet_up
+#define DG_HELP "<p><small>試験中：iPhone の USB-C にスティックを挿し、「インターネット共有」をオンにすると、LAN アダプターとして iPhone のネットを受け取れるか試します。Wi-Fi のネットの元が使えない間だけ使います。</small></p>"
 #endif
 static const char *HOST = "192.168.5.1";  // not 192.168.4.x: that is the Tab5's own shared net
 #define NOW() (esp_timer_get_time() / 1000)
@@ -96,7 +105,7 @@ static const char *power_words() {  // for the page
   snprintf(b, sizeof(b), "%s（電池 %d %%、%d.%02d V）", s_chg == 1 ? "充電中" : x > 2000 ? "外部電源、充電は休み" : "電池だけ", (int)s_bat, v / 1000, v / 10 % 100);
   return b;
 }
-static void dongle_words(char *o, size_t n) {
+static void alt_words(char *o, size_t n) {
   dongle_info_t d;
   dongle_info(&d);
   if (d.state == DG_READY) {
@@ -108,6 +117,16 @@ static void dongle_words(char *o, size_t n) {
     static const char *const W[] = {"準備中", "USB ケーブルを抜いてください", "外から給電中", "USB が動きません", "さがしています", "ありません", "", "確認中", "", "応答なし"};
     snprintf(o, n, "%s", W[d.state]);
   }
+}
+#else
+static const char *power_words() { return ""; }
+static void alt_words(char *o, size_t n) {
+  usbnet_info_t u;
+  usbnet_info(&u);
+  static const char *const W[] = {"相手なし", "相手が見つけた", "LAN として認識", "相手はもらう側", ""};
+  if (u.state == UN_ADDRESS) snprintf(o, n, "%s", s_viaBt ? s_btNet ? "iPhone のネットで通信中" : "アドレスあり、確認中" : "使えます（待機中）");
+  else if (u.state == UN_OFF) snprintf(o, n, "%s", W[0]);
+  else snprintf(o, n, "%s 受%u 送%u", W[u.state], (unsigned)u.in, (unsigned)u.out);
 }
 #endif
 
@@ -411,21 +430,19 @@ static void net_task(void *) {
       }
       at = NOW() + (s_net && !miss ? 10000 : 1500);
     }
-#ifdef CONFIG_RELAY_CORES3
-    esp_netif_t *bt = s_viaBt ? dongle_netif() : nullptr;  // asked only while it is used: otherwise it rests
+    esp_netif_t *bt = s_viaBt ? alt_netif() : nullptr;  // asked only while it is used: otherwise it rests
     if (!bt) { btMiss = 0; btAt = 0; s_btNet = false; }
     else if (NOW() >= btAt) {
       const int ms = question(bt);
       if (ms >= 0) {
         btMiss = 0;
-        if (!s_btNet && s_viaBt) { s_btNet = true; ev("internet over Bluetooth: there (%d ms)", ms); }
+        if (!s_btNet && s_viaBt) { s_btNet = true; ev("internet over " VIA_LOG ": there (%d ms)", ms); }
       } else if (++btMiss >= 3 && s_btNet) {
         s_btNet = false;
-        ev("internet over Bluetooth: no answer");
+        ev("internet over " VIA_LOG ": no answer");
       }
       btAt = NOW() + (s_btNet && !btMiss ? 10000 : 2000);
     }
-#endif
   }
 }
 
@@ -461,7 +478,7 @@ button,input{font-size:1rem;padding:12px;border-radius:10px;border:1px solid #3a
 <h2>プログラムの更新</h2><button class=go id=nb onclick=net()>ネットから更新</button> <span id=nu></span><p><small>ファイルから更新（パソコン向け）</small></p><input type=file id=f><button onclick=up()>更新する</button> <span id=u></span>
 <script>
 const $=i=>document.getElementById(i),nap=t=>new Promise(r=>setTimeout(r,t)),mb=x=>x?(x/1000).toFixed(1)+' Mbps':'測れませんでした';
-async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.bt?(j.bt==2?'BT テザリングでインターネットに出られます':'BT テザリングにつながりました。インターネットを確かめています'):j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver;if(j.dg)$('dg').textContent='BT テザリング：'+j.dg+'　電源：'+j.pw}catch(e){}}
+async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.bt?(j.bt==2?')H" VIA R"H( でインターネットに出られます':')H" VIA R"H( につながりました。インターネットを確かめています'):j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver;if(j.dg)$('dg').textContent=')H" VIA R"H(：'+j.dg+(j.pw?'　電源：'+j.pw:'')}catch(e){}}
 let nsT='';async function ns(op,i){try{const o=op?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,i})}:{};const t=await(await fetch('/nets',o)).text();if(t==nsT)return;nsT=t;const j=JSON.parse(t),d=$('ns');d.textContent=j.l.length?'':'まだありません';
 j.l.forEach((s,i)=>{const p=document.createElement('p');p.append((i+1)+'. '+s+(i==j.cur?'　← いまこれ':'')+'　');const b=(t,f)=>{const x=document.createElement('button');x.textContent=t;x.onclick=f;p.append(x,' ')};if(i!=j.cur)b('これにする',()=>ns('go',i));if(i)b('上へ',()=>ns('up',i));b('消す',()=>{if(confirm(s+' を消しますか？'))ns('del',i)});d.append(p)})}catch(e){}}
 async function scan(){$('l').textContent='さがしています…';try{await fetch('/scan?go=1')}catch(e){}for(let i=0;i<12;i++){await nap(1500);try{const j=await(await fetch('/scan')).json();if(j.busy)continue;$('l').textContent=j.l.length?'':'見つかりませんでした';
@@ -499,11 +516,9 @@ static esp_err_t h_st(httpd_req_t *r) {
   wifi_ap_record_t a = {};
   if (s_joined) esp_wifi_sta_get_ap_info(&a);
   char dg[260] = "";
-#ifdef CONFIG_RELAY_CORES3
   char w[64];
-  dongle_words(w, sizeof(w));
+  alt_words(w, sizeof(w));
   snprintf(dg, sizeof(dg), ",\"bt\":%d,\"dg\":\"%s\",\"pw\":\"%s\"", s_viaBt ? s_btNet ? 2 : 1 : 0, w, power_words());
-#endif
   char b[480];
   snprintf(b, sizeof(b), "{\"joined\":%d,\"net\":%d,\"set\":%d,\"ch\":%d,\"rssi\":%d,\"n\":%d,\"ver\":\"%s\"%s}", s_joined, s_net, s_nn > 0 ? 1 : 0, a.primary, a.rssi, (int)s_clients, FW_VER, dg);
   return json(r, b);
@@ -807,11 +822,7 @@ static int s_page = 0;  // 0 state, 1 join (QR), 2 address (QR)
 static float s_mbD = 0, s_mbU = 0, s_mbMax = 0;
 #include "screen.h"
 static uint32_t up_bt() {
-#ifdef CONFIG_RELAY_CORES3
-  return dongle_up();
-#else
-  return 0;
-#endif
+  return alt_up();
 }
 static void draw() {
   View v = {};
@@ -827,17 +838,18 @@ static void draw() {
   if (s_joined && esp_wifi_sta_get_ap_info(&a) == ESP_OK) { v.ch = a.primary; v.rssi = a.rssi; }
   v.ap = s_ap; v.pass = s_apPass; v.host = HOST;
   v.badPass = !s_joined && (s_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_AUTH_FAIL || s_reason == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY);
-#ifdef CONFIG_RELAY_CORES3
   char w[64];
-  dongle_words(w, sizeof(w));
+  alt_words(w, sizeof(w));
+  v.dongle = w;
+  v.bt = s_viaBt ? s_btNet ? 2 : 1 : 0;
+#ifdef CONFIG_RELAY_CORES3
   dongle_info_t dg;
   dongle_info(&dg);
-  v.dongle = w;
   v.dongleOk = dg.net;
-  v.bt = s_viaBt ? s_btNet ? 2 : 1 : 0;
   v.charging = s_chg == 1;
   if (s_page == 3) paint_bt(s_cv, dg, w); else paint_big(s_cv, v);
 #else
+  v.dongleOk = usbnet_netif() != nullptr;
   paint(s_cv, v);
 #endif
   s_cv.pushSprite(0, 0);
@@ -880,6 +892,8 @@ extern "C" void app_main(void) {
   xTaskCreatePinnedToCore(net_task, "net", 4096, nullptr, 3, nullptr, 1);
 #ifdef CONFIG_RELAY_CORES3
   dongle_begin([](const char *t) { ev("%s", t); });
+#else
+  usbnet_begin([](const char *t) { ev("%s", t); });
 #endif
 #ifndef CONFIG_RELAY_CORES3  // there the dongle's line on the first page counts
   if (!s_nn) s_page = 1;
@@ -950,11 +964,10 @@ extern "C" void app_main(void) {
       if (s_old) s_old->clear();
       s_oldAt = t;
     };
-#ifdef CONFIG_RELAY_CORES3
-    // ---- Wi-Fi, or the phone's Bluetooth when the Wi-Fi has no internet ----
+    // ---- Wi-Fi, or the other way (Bluetooth, USB cable) when the Wi-Fi has no internet ----
     {
       static int64_t badAt = 0;
-      esp_netif_t *bt = dongle_netif();
+      esp_netif_t *bt = alt_netif();
       const bool wifi = s_joined && s_net;
       if (wifi || !bt) badAt = 0; else if (!badAt) badAt = t;
       const bool want = badAt && (s_viaBt || t - badAt > 4000);  // not for the moment a change of Wi-Fi takes
@@ -967,13 +980,14 @@ extern "C" void app_main(void) {
         esp_netif_set_dns_info(n, ESP_NETIF_DNS_MAIN, &d);  // for the update from the net
         s_viaBt = want;
         fresh();
-        ev("the net now comes over %s", want ? "Bluetooth" : "Wi-Fi");
+        ev("the net now comes over %s", want ? VIA_LOG : "Wi-Fi");
         redraw = true;
       }
+#ifdef CONFIG_RELAY_CORES3
       dongle_rest(!s_viaBt && wifi);
+#endif
       s_lk.calm = s_viaBt && s_clients > 0;
     }
-#endif
 
     // ---- which network ----
     auto act = [&](Links::Act a) {

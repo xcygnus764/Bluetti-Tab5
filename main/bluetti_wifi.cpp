@@ -65,6 +65,17 @@ static int s_hs = -1;  // the saved network that is an iPhone hotspot (learned f
 static esp_netif_t *s_apNetif = nullptr;
 static volatile bool s_apOn = false;
 static volatile int s_apSta = 0;
+static uint8_t s_slotCh[2] = {0, 0};  // the channel each saved network was last joined on
+// Looking for a network while something hangs on this radio (joined, or devices on
+// our shared net): on its known channel only, over in a tenth of a second. A look at
+// all channels takes a second and more; the shared net's devices dropped out at it
+// (nonchan 2026-12-24, every 30 s). All channels every 10th time: a router moves.
+static uint8_t look_channel(int k) {
+  static uint8_t n[2] = {0, 0};
+  if (k < 0 || k > 1 || !s_slotCh[k]) return 0;
+  if (!bluetti_wifi_real() && !(s_shareUp && s_apSta > 0)) return 0;
+  return ++n[k] % 10 == 0 ? 0 : s_slotCh[k];
+}
 // While the hotspot helper works, the network that is not the hotspot is the
 // preferred one whatever WI-FI CHOICE says, and only the helper moves between
 // the two. Otherwise both did: with the hotspot set as "first" the Tab5 went
@@ -258,6 +269,15 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
       wifi_ap_record_t ap;
       int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
       s_staCh = rssi ? ap.primary : 0;
+      if (s_staCh && s_slotCh[s_cur] != s_staCh) {
+        s_slotCh[s_cur] = (uint8_t)s_staCh;
+        nvs_handle_t h;
+        if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+          nvs_set_i32(h, s_cur ? "ch1" : "ch0", s_staCh);
+          nvs_commit(h);
+          nvs_close(h);
+        }
+      }
       wev("wifi: joined %s ip %s rssi %d ch %d", wname(s_ssid), s_ip, rssi, (int)s_staCh);
       s_evFails = 0;
     }
@@ -283,6 +303,7 @@ static void load_all(void) {
   int32_t m = 0;
   if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 5) s_mode = m == 4 ? 5 : m;  // 4 (hotspot mode) is gone: 5 does the same, and more with a dongle
   if (nvs_get_i32(h, "hs", &m) == ESP_OK && (m == 0 || m == 1) && s_cs[m][0]) s_hs = m;
+  for (int k = 0; k < 2; k++) if (nvs_get_i32(h, k ? "ch1" : "ch0", &m) == ESP_OK && m >= 1 && m <= 13) s_slotCh[k] = (uint8_t)m;
   nvs_close(h);
 }
 
@@ -297,7 +318,7 @@ static void forget_hs(int k) {  // that slot holds another network now
   }
 }
 static void save_slot(int k, const char *ssid, const char *pass) {
-  if (strcmp(s_cs[k], ssid) != 0) forget_hs(k);
+  if (strcmp(s_cs[k], ssid) != 0) { forget_hs(k); s_slotCh[k] = 0; }
   snprintf(s_cs[k], sizeof(s_cs[k]), "%s", ssid);
   snprintf(s_cp[k], sizeof(s_cp[k]), "%s", pass);
   nvs_handle_t h;
@@ -437,6 +458,7 @@ void bluetti_wifi_tick(void) {
   wifi_scan_config_t sc;
   memset(&sc, 0, sizeof(sc));
   sc.ssid = (uint8_t *)s_cs[pref_slot()];
+  sc.channel = look_channel(pref_slot());
   sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   sc.scan_time.active.min = 30;
   sc.scan_time.active.max = 60;
@@ -595,6 +617,7 @@ void bluetti_wifi_look(int slot) {
   wifi_scan_config_t sc;
   memset(&sc, 0, sizeof(sc));
   sc.ssid = (uint8_t *)s_lookSsid;
+  sc.channel = look_channel(slot);
   sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   // nothing hangs on the Wi-Fi (the net goes over Bluetooth): listen longer, short
   // looks miss a phone among all the Bluetooth traffic around
@@ -770,10 +793,24 @@ static void share_task(void *) {
       c.ap.max_connection = 4;
       c.ap.beacon_interval = 100;
       s_apSta = 0;
-      e = esp_wifi_set_mode(WIFI_MODE_APSTA);
-      if (e == ESP_OK) e = esp_wifi_set_config(WIFI_IF_AP, &c);
-      for (int i = 0; i < 30 && e == ESP_OK && !esp_netif_is_netif_up(s_apNetif); i++) vTaskDelay(pdMS_TO_TICKS(100));
-      if (e == ESP_OK) e = esp_netif_napt_enable(s_apNetif);
+      // Switched on again soon after off it failed once (ESP_FAIL, nonchan 2026-12-24):
+      // the radio may be in the middle of a scan or a join. Up to 5 tries.
+      for (int t = 0; t < 5; t++) {
+        for (int i = 0; i < 30 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
+        const char *at = "mode";
+        e = esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (e == ESP_OK) { at = "settings"; e = esp_wifi_set_config(WIFI_IF_AP, &c); }
+        if (e == ESP_OK) {
+          at = "start";
+          for (int i = 0; i < 30 && !esp_netif_is_netif_up(s_apNetif); i++) vTaskDelay(pdMS_TO_TICKS(100));
+          if (!esp_netif_is_netif_up(s_apNetif)) e = ESP_ERR_TIMEOUT;
+        }
+        if (e == ESP_OK) { at = "passing on"; e = esp_netif_napt_enable(s_apNetif); }
+        if (e == ESP_OK || !s_share) break;
+        wev("wifi: sharing: try %d stopped at %s (%s)", t + 1, at, esp_err_to_name(e));
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+      }
     }
     if (e != ESP_OK) {
       esp_wifi_set_mode(WIFI_MODE_STA);

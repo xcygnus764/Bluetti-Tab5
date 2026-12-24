@@ -2,6 +2,7 @@
 
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
+#include "bluetti_web.h"
 #include "bluetti_wifi.h"
 #include "bt_le.h"
 #include "bt_pan.h"
@@ -434,7 +435,7 @@ static bool setup_radio() {
 static esp_netif_t *s_nif = nullptr;
 static QueueHandle_t s_txq = nullptr;  // frames from lwIP, each its own block in PSRAM
 struct TxF { uint8_t *d; int n; };
-static bool s_nifUp = false, s_mdnsOn = false;
+static bool s_nifUp = false, s_mdnsOn = false, s_mdnsBad = false;
 static struct { esp_netif_driver_base_t base; } s_drv;
 static uint32_t s_txN = 0, s_rxN = 0;
 
@@ -488,6 +489,8 @@ static bool nif_up() {
     esp_netif_inherent_config_t ic = ESP_NETIF_INHERENT_DEFAULT_ETH();
     ic.if_key = "BT_PAN";
     ic.if_desc = "btpan";
+    ic.get_ip_event = 100;  // numbers nobody listens to: as "Ethernet got an address" mDNS set up a port that is not there
+    ic.lost_ip_event = 101;  // (0 would be "the Wi-Fi got an address")
     ic.route_prio = 40;  // below the Wi-Fi (100): used when that is not there
     esp_netif_config_t c = {};
     c.base = &ic;
@@ -718,6 +721,12 @@ static void run_link() {
           if (e == ESP_OK || (e == ESP_ERR_INVALID_STATE && mdns_netif_action(s_nif, MDNS_EVENT_ENABLE_IP4) == ESP_OK)) {
             mdns_netif_action(s_nif, (mdns_event_actions_t)(MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4));
             s_mdnsOn = true;
+            esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");  // say the name on the Wi-Fi again too
+            if (sta && bluetti_wifi_real()) mdns_netif_action(sta, MDNS_EVENT_ANNOUNCE_IP4);
+            evlog("dongle: %s.local is told over Bluetooth too", bluetti_web_host());
+          } else if (!s_mdnsBad && bluetti_web_host()[0]) {
+            s_mdnsBad = true;
+            evlog("dongle: the .local name is not told over Bluetooth (%s)", esp_err_to_name(e));
           }
         }
       }

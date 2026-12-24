@@ -1405,6 +1405,9 @@ void bluetti_web_begin(void) {
     mdns_instance_name_set("BLUETTI Tab5");
     mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
     s_mdns = true;
+    char m[64];
+    snprintf(m, sizeof(m), "web: the name is %s.local", s_host);
+    ui_event(-1, m, "");
   }
   ESP_LOGI(TAG, "web up: http://%s.local/  (%s)", s_host, bluetti_wifi_ip());
 }

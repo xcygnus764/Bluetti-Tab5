@@ -161,3 +161,6 @@ CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 
 # rarely used static buffers (EXT_RAM_BSS_ATTR) live in PSRAM: internal RAM stays for Wi-Fi, TLS and OTA
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# bluetti.local also over the USB Bluetooth dongle; there is no Ethernet port
+CONFIG_MDNS_MAX_INTERFACES=4
+CONFIG_MDNS_PREDEF_NETIF_ETH=n

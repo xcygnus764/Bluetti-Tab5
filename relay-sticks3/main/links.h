@@ -37,9 +37,11 @@ struct Links {
     if (st == IDLE && now >= at) {
       while (q < n && resting(q, now) && (calm || (round < 1 && !all_rest(now)))) q++;  // nothing else there: the resting ones too
       if (q >= n) { end_round(now); return {NONE, 0, 0}; }
-      const int every = clients > 0 ? 8 : 3;
+      const int every = clients > 0 ? 20 : 3;
       st = LOOKING;
-      if (calm) return {SCAN, q, ch[q] && round % 2 == 0 ? (int)ch[q] : 1 + (turn++ / n) % 13};
+      // one that was never seen (a 5 GHz network, say): with devices on us not all channels each
+      // time either, that took the radio away half of the time (nonchan 2026-12-25: 1.0 Mbps)
+      if (calm || (clients > 0 && !full && !ch[q] && round % every != every - 1)) return {SCAN, q, ch[q] && round % 2 == 0 ? (int)ch[q] : 1 + (turn++ / n) % 13};
       return {SCAN, q, full || !ch[q] || round % every == every - 1 ? 0 : ch[q]};
     }
     if (st == UP) {

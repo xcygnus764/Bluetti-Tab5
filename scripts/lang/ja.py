@@ -737,7 +737,7 @@ JA.update({
 JA.update({
 "HOME WI-FI": "自宅の Wi-Fi", "PHONE WI-FI": "スマホの Wi-Fi",
 "WI-FI & HOTSPOT": "Wi-Fi・テザリング", "BT HOTSPOT": "BT テザリング",
-"home, phone, Bluetooth, sharing: set up each one": "自宅、スマホ、BT テザリング、中継の設定",
+"home, phone, BT hotspot, which one to use, sharing": "自宅、スマホ、BT テザリング、切り替え、中継",
 "Wi-Fi, BT hotspot, sharing the net, Siri": "Wi-Fi、BT テザリング、ネットの中継、Siri",
 "the router at home: choose it and enter its password": "家のルーターを選んで、パスワードを入れる",
 "the phone's hotspot: choose it and enter its password": "スマホのテザリングを選んで、パスワードを入れる",

@@ -4710,7 +4710,7 @@ static void showSettings() {
   if (page != SP_TOP) {
     lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
     lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE || g_setPage == SP_WIFI ? SP_NET : SP_TOP); }, nullptr);
+    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE ? SP_WIFI : g_setPage == SP_WIFI ? SP_NET : SP_TOP); }, nullptr);
   }
   static int s_sig;
   s_sig = setSig();
@@ -4788,8 +4788,7 @@ static void showSettings() {
       lv_obj_t *r = setRow(list, y, title, what, col, true, cb, LV_EVENT_CLICKED, (void *)(intptr_t)data);
       lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     };
-    row("WI-FI & HOTSPOT", "home, phone, Bluetooth, sharing: set up each one", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, onSetPage, SP_WIFI);
-    row("WI-FI CHOICE", "home or phone: which one to use", WIFI_MODES[bluetti_wifi_mode() % 6], C_LIGHT, onSetPage, SP_WIFIMODE);
+    row("WI-FI & HOTSPOT", "home, phone, BT hotspot, which one to use, sharing", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, onSetPage, SP_WIFI);
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
@@ -4818,6 +4817,8 @@ static void showSettings() {
                          !ok ? C_GRAYTX : dg.pan == 4 ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
     lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 ? "linked" : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
+    p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
+    lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     const bool on = bluetti_share_running();
     p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
     lv_obj_align(lbl(p, on ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);

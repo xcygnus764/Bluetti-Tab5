@@ -1554,8 +1554,12 @@ static void statusBar(lv_obj_t *scr) {
   // Wi-Fi indicator (shows the IP when connected)
   if (bluetti_wifi_state() == BW_CONNECTED) {
     char wf[32];
-    snprintf(wf, sizeof(wf), bluetti_net_is_bt() ? "BT %s" : bluetti_bt_net_up() ? "W+B %s" : "WiFi %s", bluetti_wifi_ip());
-    lbl(status, wf, C_GREEN, &lv_font_montserrat_28, 440, 12);  // clear of the date + weekday + temperature
+    const bool relay = bluetti_share_running();  // +R: the net is passed on to other devices
+    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_is_bt() ? "BT" : bluetti_bt_net_up() ? "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
+    lv_point_t sz;
+    lv_text_get_size(&sz, wf, &lv_font_montserrat_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const bool wide = sz.x > 288;  // would touch the battery text at 740
+    lbl(status, wf, C_GREEN, wide ? &lv_font_montserrat_20 : &lv_font_montserrat_28, 440, wide ? 17 : 12);  // clear of the date + weekday + temperature
   }
   // Tab5's own battery level + charge/discharge state.
   // Create the label here; battRefresh() fills text/color and keeps it live
@@ -2855,6 +2859,7 @@ static uint32_t overviewSig() {
   add(bluetti_wifi_state() == BW_CONNECTED);
   add(bluetti_net_is_bt());
   add(bluetti_bt_net_up());
+  add(bluetti_share_running());
   add(cur);
   add(roomForUnit());
   add((int)bluetti_dpc_sig());

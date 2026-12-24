@@ -63,6 +63,7 @@ void bluetti_wifi_auto_pref(int slot);     // the helper alone moves between the
 void bluetti_wifi_hold(bool on);           // the helper drives: the usual retries rest
 void bluetti_wifi_rest(void);              // join nothing until the next look or join
 void bluetti_wifi_look(int slot);          // is that saved network in range? (while held, or while connected)
+bool bluetti_wifi_seen(int slot, int sec);  // any search heard that saved network in the last sec seconds
 int bluetti_wifi_look_result(void);        // -1 still looking, 0 no, 1 yes
 bool bluetti_wifi_joining(void);           // the helper's join is under way
 int bluetti_wifi_look_rssi(void);          // its signal, when it was there

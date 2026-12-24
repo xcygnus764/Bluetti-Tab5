@@ -435,7 +435,9 @@ static void task(void *) {
     in.phoneNow = in.bt && !btWas;
     if (bt && !btWas) btAt = ms;
     btWas = bt;
-    in.relook = !smart ? 60000 : !bt ? 10000 : in.noHs || bluetti_share_on() ? 30000 : ms - btAt < 60000 ? 3000 : 15000;
+    in.relook = !smart ? 60000 : !bt ? 10000 : in.noHs ? 30000 : ms - btAt < 90000 ? 3000 : bluetti_share_clients() > 0 ? 10000 : 15000;
+    // (with sharing on it was 30 s: every look then went over all channels and the devices
+    // dropped out. Now it is one channel, see look_channel(); nonchan 2026-12-24, 45 s to join)
     // Joining the phone's Wi-Fi next to its Bluetooth link often ends in "handshake
     // timed out" (2026-12-24: 88 times; it went well right after that link was gone).
     static int joinFails = 0;
@@ -443,6 +445,17 @@ static void task(void *) {
     static int64_t trickAt = -10000000, trickJoin = 0;
     if (online) joinFails = 0;
     if (joinFails >= 2 && in.bt && !in.noHs) { in.relook = 60000; in.homeEvery = 1; }  // it only disturbs the Bluetooth link
+    static int64_t seenJoin = -100000;
+    if (smart && hs >= 0 && !in.noHs && !online && bluetti_wifi_seen(hs, 6) && ms - seenJoin > 20000) {
+      // another search (the Wi-Fi screen's) has just heard the phone
+      if (s_pause) {  // that screen: join without a look of our own, its list stays
+        if (!bluetti_wifi_scanning() && !(in.haveHome && bluetti_wifi_seen(1 - hs, 6))) {
+          seenJoin = ms;
+          evlog("tether: the search on the Wi-Fi screen heard the phone - joining");
+          bluetti_wifi_join(hs);
+        }
+      } else if (s_logic.st == TS_CALL) { seenJoin = ms; in.relook = 0; in.homeEvery = 1000000; }
+    }
     static bool btTold = true;
     if (in.phoneNow && !in.noHs) btTold = false;
     if (!btTold && ms - btAt > 60000) {

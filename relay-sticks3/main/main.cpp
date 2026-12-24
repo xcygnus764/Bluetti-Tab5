@@ -112,6 +112,7 @@ static void alt_words(char *o, size_t n) {
     const char *w = d.pairing ? "登録中" : !d.paired ? "iPhone が未登録" : d.keyLost ? "登録し直してください" : d.net ? (s_viaBt ? "BT テザリングで通信中" : "BT テザリング待機中") : d.pan ? "iPhone につないでいます" : "iPhone を待っています";
     snprintf(o, n, "%s", w);
   }
+  else if (d.state == DG_PHONE) snprintf(o, n, "%s", d.phone);
   else if (d.state == DG_OTHER) snprintf(o, n, "別の機器 %04X:%04X", d.vid, d.pid);
   else {
     static const char *const W[] = {"準備中", "USB ケーブルを抜いてください", "外から給電中", "USB が動きません", "さがしています", "ありません", "", "確認中", "", "応答なし"};

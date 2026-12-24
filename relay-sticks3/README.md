@@ -37,3 +37,9 @@ address. If the iPhone shares its hotspot into adapters, the stick gets one and 
 on while no Wi-Fi network has internet; the stick's page and log tell how far it came.
 Needs espressif/tinyusb as `components/tinyusb` with `scripts/tinyusb-ecm.patch`.
 With this the plug is no serial port any more: to write the stick, hold its side button.
+
+## Trial: the iPhone's USB tethering on the CoreS3
+
+An iPhone instead of the dongle (USB-C adapter + A-to-C cable, power on the DC socket).
+Step 1, `main/iphone_link.h`: "Trust this computer" (usbmux and pairing: `ph_mux.h`,
+certificates: `ph_cert.h`), then a question to its network interface. No traffic yet.

@@ -16,6 +16,7 @@ enum dongle_state_t {
   DG_ASKING,
   DG_READY,
   DG_FAILED,
+  DG_PHONE,     // an iPhone (USB tethering, trial): see phone
 };
 struct dongle_info_t {
   dongle_state_t state;
@@ -27,6 +28,7 @@ struct dongle_info_t {
   uint16_t aclLen, aclNum, leLen, leNum;
   int rom;
   char err[48];
+  char phone[64];        // DG_PHONE: how far it is
   // the iPhone's Bluetooth tethering
   int pan;               // PanSt: 0 not linked, 1 calling, 2 securing, 3 opening, 4 up
   int panErr;

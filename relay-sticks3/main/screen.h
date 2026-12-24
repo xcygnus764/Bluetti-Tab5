@@ -164,12 +164,12 @@ template <class C> static void paint_bt(C &c, const dongle_info_t &d, const char
   }
   c.setFont(&fonts::efontJA_16);
   const bool ready = d.state == DG_READY;
-  snprintf(b, sizeof(b), "ドングル：%.40s", ready ? "OK" : words);
+  snprintf(b, sizeof(b), "%s：%.60s", d.state == DG_PHONE ? "iPhone" : "ドングル", ready ? "OK" : words);
   txt(b, 8, 44, ready ? G : Y);
   if (ready) txt(words, 8, 68, d.net ? G : W);
   if (ready) txt(d.paired ? "Wi-Fi が使えない間、自動で使います" : "iPhone のインターネット共有をオンに", 8, 96, D);
   c.setFont(&fonts::efontJA_24);
-  btn(!ready ? "ドングルをさがす" : d.paired ? "登録をやり直す" : "iPhone を登録する", 8, 130, 304, 60, ready && d.paired ? D : G);
+  btn(d.state == DG_PHONE ? "もう一度" : !ready ? "ドングルをさがす" : d.paired ? "登録をやり直す" : "iPhone を登録する", 8, 130, 304, 60, ready && d.paired ? D : G);
   c.setFont(&fonts::efontJA_16);
   txt("ほかの所をタッチ：次へ", 8, 216, D);
 }

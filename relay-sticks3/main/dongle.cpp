@@ -17,6 +17,8 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
+#include "esp_random.h"
+#include "freertos/idf_additions.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
@@ -236,6 +238,8 @@ static void send_cmd(uint16_t op, const uint8_t *p, int n) {
   s_pqt = (s_pqt + 1) % 24;
   ctl_send();
 }
+static uint8_t s_netIf = 0xFF;      // the iPhone's network interface, while taken
+static bool s_phNoDc = false;
 static void close_dev() {
   if (!s_dev) return;
   s_run = false;
@@ -245,10 +249,13 @@ static void close_dev() {
     for (uint8_t x : ep) if (x) { usb_host_endpoint_halt(s_dev, x); usb_host_endpoint_flush(s_dev, x); }
   }
   for (int k = 0; k < 100 && (s_evBusy || s_ctlBusy || s_inBusy || s_outBusy); k++) pump(20);
+  if (s_netIf != 0xFF) { usb_host_interface_release(s_cl, s_dev, s_netIf); s_netIf = 0xFF; }
   usb_host_interface_release(s_cl, s_dev, s_ifn);  // not claimed: an error, nothing else
   usb_host_device_close(s_cl, s_dev);
   s_dev = nullptr;
 }
+
+#include "iphone_link.h"
 
 static bool open_dev(uint8_t addr) {
   s_gone = false;
@@ -281,6 +288,18 @@ static bool open_dev(uint8_t addr) {
       if (ep && (ep->bmAttributes & 3) == 2) (ep->bEndpointAddress & 0x80 ? s_inEp : s_outEp) = ep->bEndpointAddress;
     }
   const uint16_t vid = dd->idVendor, pid = dd->idProduct;
+  if (is_iphone(vid, pid)) {
+    put([&](dongle_info_t &i) { i.state = DG_PHONE; i.vid = vid; i.pid = pid; i.net = i.pairing = i.ask = false; });
+    if (s_busOut) {  // the small battery is not there to charge a phone
+      evlog("iPhone: found, but it needs power on the DC socket");
+      words("DC 端子の電源が必要です");
+      s_phNoDc = true;
+      return true;
+    }
+    s_evEp = 0;
+    run_phone(cd, pid);
+    return true;
+  }
   const uint8_t dcl = dd->bDeviceClass, icl = cd->bNumInterfaces;
   if (!in || !s_evEp || !s_inEp || !s_outEp || s_evMps < 1 || s_evMps > 64) {
     put([&](dongle_info_t &i) { i.state = DG_OTHER; i.vid = vid; i.pid = pid; });
@@ -649,6 +668,7 @@ static void lib_task(void *) {
 static bool begin_host() {
   usb_host_config_t hc = {};
   hc.intr_flags = ESP_INTR_FLAG_LEVEL1;
+  hc.enum_filter_cb = pick_config;
   esp_err_t e = usb_host_install(&hc);
   if (e == ESP_OK) {
     xTaskCreatePinnedToCore(lib_task, "usb_lib", 4096, nullptr, 5, nullptr, 1);
@@ -697,7 +717,7 @@ static void task(void *) {
   for (;;) {
     if (host) pump(100); else vTaskDelay(pdMS_TO_TICKS(100));
     const int64_t ms = esp_timer_get_time() / 1000;
-    if (!s_dev && !s_out5 && ms > until + 60000 && (s_i.state == DG_NONE || s_i.state == DG_FED)) {  // it may have been put in later
+    if (!s_dev && !s_out5 && ms > until + 60000 && (s_i.state == DG_NONE || s_i.state == DG_FED || s_i.state == DG_PHONE)) {  // it may have been put in later
       until = ms;
       looks++;
       s_retry = true;
@@ -728,12 +748,14 @@ static void task(void *) {
           else if (!s_gone) failed("the dongle was not set up", 0);
         }
         if (s_i.state == DG_READY && !s_gone && s_busOut) power(false);  // the look for outside power
+        if (s_phNoDc) power(false);
         while (!s_gone) pump(100);
         close_dev();
         power(false);  // measure anew where the 5 V come from: DC may have come or gone
-        s_retry = true;
         evlog("dongle: unplugged");
-        state(DG_LOOKING);
+        if (s_phNoDc) {}  // the words stay; a look every minute, or by the button
+        else { s_retry = true; state(DG_LOOKING); }
+        s_phNoDc = false;
       }
       until = esp_timer_get_time() / 1000 + 8000;
     } else if (!s_dev && s_out5 && ms > until) {

@@ -572,7 +572,7 @@ const char *bluetti_bt_net_ip(void) { return s_btIp; }
 bool bluetti_bt_net_up(void) { return s_btNet; }
 bool bluetti_net_is_bt(void) { return s_btNet && s_state != BW_CONNECTED; }
 bw_state_t bluetti_wifi_state(void) { return s_btNet ? BW_CONNECTED : s_state; }
-const char *bluetti_wifi_ssid(void) { return bluetti_net_is_bt() ? "Bluetooth" : s_ssid; }
+const char *bluetti_wifi_ssid(void) { return bluetti_net_is_bt() ? bluetti_dongle_usb() ? "iPhone USB" : "Bluetooth" : s_ssid; }
 const char *bluetti_wifi_ip(void) { return bluetti_net_is_bt() ? s_btIp : s_ip; }
 
 void bluetti_wifi_scan_start(void) {
@@ -955,7 +955,7 @@ void bluetti_share_note(bool fast) {
   if (!fast) wev("wifi: sharing: nobody joined, normal power save");
   else if (bluetti_wifi_real() && esp_wifi_sta_get_ap_info(&a) == ESP_OK)
     wev("wifi: sharing: %d joined, full speed (net over Wi-Fi, channel %d, %d dBm%s)", (int)s_apSta, a.primary, a.rssi, bluetti_bt_net_up() ? ", BT too" : "");
-  else wev("wifi: sharing: %d joined, full speed (net over %s)", (int)s_apSta, bluetti_bt_net_up() ? "BT" : "nothing");
+  else wev("wifi: sharing: %d joined, full speed (net over %s)", (int)s_apSta, bluetti_bt_net_up() ? bluetti_dongle_usb() ? "USB" : "BT" : "nothing");
 }
 const char *bluetti_share_ssid(void) { return s_shSsid; }
 const char *bluetti_share_pass(void) { return s_shPass; }

@@ -791,3 +791,20 @@ BIG.append("CORES3 RELAY")
 JA.update({"Not found? Hold its reset button about 3 s until the green light comes on, WRITE again.": "見つからないときは、緑のランプが点くまでリセットボタンを約3秒押し、もう一度書き込みます。"})
 
 JA.update({"OFF ON THE HOME WI-FI: ON": "自宅 Wi-Fi では自動で切る：オン", "OFF ON THE HOME WI-FI: OFF": "自宅 Wi-Fi では自動で切る：オフ"})
+
+JA.update({"USB HOTSPOT": "USB テザリング", "the iPhone's net over the cable on USB-A": "USB-A のケーブルで iPhone のネットを使う",
+"iPhone over USB:  http://%s/": "iPhone から（USB）：http://%s/",
+"goes out over: the phone, USB cable": "出口：スマホ（USB ケーブル）",
+"Talking to the iPhone...": "iPhone と話しています…", "Getting ready (the first time up to a minute)...": "準備しています（初回は1分ほど）…",
+"Unlock the iPhone": "iPhone のロックを解除してください", "Press Trust on the iPhone, then its passcode": "iPhone で「信頼」を押して、パスコードを入れてください",
+"Trusted": "信頼 OK", "Switch Personal Hotspot on (Allow Others to Join)": "iPhone の「インターネット共有」をオンにしてください",
+"Waiting for an address...": "アドレスを待っています…", "Linked: the iPhone's net is there": "つながりました。iPhone のネットが使えます",
+"The iPhone said no. Press TRY AGAIN": "iPhone に断られました。「もう一度」を押してください", "The iPhone does not answer. Plug it in again": "iPhone の返事がありません。挿し直してください",
+"The iPhone does not let us in. Plug it in again": "iPhone につなげません。挿し直してください", "Could not get ready. Press TRY AGAIN": "準備に失敗しました。「もう一度」を押してください",
+"This iPhone behaves differently": "想定と違う iPhone です", "TRY AGAIN": "もう一度",
+"1. A-to-C data cable from the Tab5's USB-A to the iPhone. The Bluetooth dongle has to be out.": "1. Tab5 の USB-A と iPhone を、データ用の A-to-C ケーブルでつなぎます。Bluetooth ドングルは抜いておきます。",
+"2. On the iPhone: unlock it, Personal Hotspot on, press Trust the first time.": "2. iPhone のロックを解除し、「インターネット共有」をオンにします。初回だけ「信頼」を押します。",
+"3. Without the home Wi-Fi the net goes over the cable. SHARE THE NET passes it on to other devices.": "3. 家の Wi-Fi がないときは、ケーブルのネットを使います。「ネットの中継」で、ほかの機器にも分けられます。",
+"The iPhone is charged from the Tab5: give the Tab5 power.": "iPhone は Tab5 から充電されます。Tab5 に電源をつないで使ってください。"})
+BIG.append("USB HOTSPOT")
+JA.update({"An iPhone is on USB-A, not the dongle": "USB-A には iPhone がつながっています（ドングルではありません）"})

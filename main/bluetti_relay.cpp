@@ -308,6 +308,7 @@ static void relay_task(void *) {
   }
 }
 
+bool bluetti_iphone_config(const usb_device_desc_t *d, uint8_t *v);  // bluetti_iphone.h
 void bluetti_relay_start(relay_frame_cb on_frame, relay_state_cb on_state) {
   if (s_tx_lock) return;
   s_on_frame = on_frame;
@@ -315,6 +316,7 @@ void bluetti_relay_start(relay_frame_cb on_frame, relay_state_cb on_state) {
   // Non-fatal: without USB host the Tab5 simply works with its own links.
   usb_host_config_t hc = {};
   hc.intr_flags = ESP_INTR_FLAG_LEVEL1;
+  hc.enum_filter_cb = bluetti_iphone_config;  // an iPhone has its network in another configuration than the first
   esp_err_t e = usb_host_install(&hc);
   if (e != ESP_OK) {
     ESP_LOGE(T, "usb_host_install failed: %s", esp_err_to_name(e));

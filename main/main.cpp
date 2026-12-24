@@ -1559,7 +1559,7 @@ static void statusBar(lv_obj_t *scr) {
   if (bluetti_wifi_state() == BW_CONNECTED) {
     char wf[32];
     const bool relay = bluetti_share_running();  // +R: the net is passed on to other devices
-    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_is_bt() ? "BT" : bluetti_bt_net_up() ? "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
+    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_is_bt() ? bluetti_dongle_usb() ? "USB" : "BT" : bluetti_bt_net_up() ? bluetti_dongle_usb() ? "W+U" : "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
     lv_point_t sz;
     lv_text_get_size(&sz, wf, &lv_font_montserrat_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     const bool wide = sz.x > 288;  // would touch the battery text at 740
@@ -4064,7 +4064,7 @@ static void showSiri() {
     snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : "bluetti");
     lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
     if (bluetti_bt_net_up() && !bluetti_net_is_bt()) {  // the iPhone reaches it that way too
-      snprintf(host, sizeof(host), "iPhone over Bluetooth:  http://%s/", bluetti_bt_net_ip());
+      snprintf(host, sizeof(host), bluetti_dongle_usb() ? "iPhone over USB:  http://%s/" : "iPhone over Bluetooth:  http://%s/", bluetti_bt_net_ip());
       lbl(scr, host, C_LIGHT, &lv_font_montserrat_20, 250, 254);
     }
   } else {
@@ -4809,6 +4809,7 @@ static void showSettings() {
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
     if (dg.state == DG_READY) row("USE OF THE DONGLE", "for the net, for BLUETTI units, or both", DONGLE_USE[dongleUse()], C_LIGHT, onSetPage, SP_DONGLE);
+    else if (dg.state == DG_PHONE) row("USB HOTSPOT", "the iPhone's net over the cable on USB-A", dg.phone == PH_UP ? "linked" : "...", dg.phone == PH_UP ? C_GREEN : C_LIGHT, [](lv_event_t *) { showDongle(); });
     else {
       lv_obj_t *r = setRow(list, y, "USE OF THE DONGLE", "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
       lv_obj_align(lbl(r, dg.state == DG_ASKING ? "checking..." : "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
@@ -4837,10 +4838,11 @@ static void showSettings() {
     bluetti_dongle_start();  // looks what is plugged into USB-A
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
-    const bool ok = dg.state == DG_READY;  // no dongle: shown, but it cannot be opened
-    lv_obj_t *p = setRow(list, y, "BT HOTSPOT", ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
-                         !ok ? C_GRAYTX : dg.pan == 4 ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
-    lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 ? "linked" : bluetti_dongle_is_on() ? "ON" : "OFF",
+    const bool cable = dg.state == DG_PHONE;
+    const bool ok = dg.state == DG_READY || cable;  // no dongle: shown, but it cannot be opened
+    lv_obj_t *p = setRow(list, y, cable ? "USB HOTSPOT" : "BT HOTSPOT", cable ? "the iPhone's net over the cable on USB-A" : ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
+                         !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
+    lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
     lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
@@ -4882,16 +4884,16 @@ static void showSettings() {
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
     for (int k : ORDER) {
-      if (k == 5 && k != cur && dg.state != DG_READY) {  // needs the dongle: shown, but not to choose
+      if (k == 5 && k != cur && dg.state != DG_READY && dg.state != DG_PHONE) {  // needs the dongle: shown, but not to choose
         lv_obj_t *r = setRow(list, y, WIFI_MODES[k], "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
         lv_obj_align(lbl(r, "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
         continue;
       }
-      lv_obj_t *r = setRow(list, y, WIFI_MODES[k], k == 5 && dg.state != DG_READY ? "plug the Bluetooth dongle into USB-A to use this" : WHAT[k], k == cur ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
+      lv_obj_t *r = setRow(list, y, WIFI_MODES[k], k == 5 && dg.state != DG_READY && dg.state != DG_PHONE ? "plug the Bluetooth dongle into USB-A to use this" : WHAT[k], k == cur ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
         bluetti_wifi_set_mode((int)(intptr_t)lv_event_get_user_data(e));
         showSettings();
       }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
-      if (k == cur && k == 5 && dg.state != DG_READY) lv_obj_align(lbl(r, "in use, no dongle", C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+      if (k == cur && k == 5 && dg.state != DG_READY && dg.state != DG_PHONE) lv_obj_align(lbl(r, "in use, no dongle", C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
       else if (k == cur) lv_obj_align(lbl(r, "in use", C_GREEN, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
   } else if (page == SP_UNITS) {
@@ -7216,7 +7218,7 @@ static void showShare() {
     snprintf(b, sizeof(b), "%d of 4 devices joined", bluetti_share_clients());
     lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 250, 440);
     const char *way = bluetti_wifi_real() ? strncmp(bluetti_wifi_ip(), "172.20.10.", 10) ? "goes out over: home Wi-Fi" : "goes out over: the phone's Wi-Fi"
-                      : bluetti_net_is_bt() ? "goes out over: the phone, Bluetooth" : "no net at the moment";
+                      : bluetti_net_is_bt() ? bluetti_dongle_usb() ? "goes out over: the phone, USB cable" : "goes out over: the phone, Bluetooth" : "no net at the moment";
     lbl(scr, way, bluetti_wifi_state() == BW_CONNECTED ? C_SKY : C_AMBER, &lv_font_montserrat_28, 250, 484);
     snprintf(b, sizeof(b), "WIFI:T:WPA;S:%s;P:%s;;", bluetti_share_ssid(), bluetti_share_pass());
     lv_obj_t *qr = makeQr(scr, b, 8);
@@ -7299,6 +7301,7 @@ static void showUsbBle() {
     case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
     case DG_ASKING: m = "Dongle found - asking it..."; break;
     case DG_FAILED: m = "The dongle does not answer properly"; break;
+    case DG_PHONE: m = "An iPhone is on USB-A, not the dongle"; break;
     case DG_READY:
       if (!d.le) m = "This dongle cannot do BLE";
       else if (!d.leOn) { m = "This dongle can do BLE"; col = C_GREEN; }
@@ -7359,6 +7362,34 @@ static void showUsbBle() {
     if (((n.sig != g_dongleSig && age > 900) || (n.leUp && age > 4000)) && !uiBusy()) showUsbBle();
   };
 }
+static void showPhoneCable(lv_obj_t *scr, const dongle_info_t &d) {  // an iPhone on USB-A itself
+  lbl(scr, "USB HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  static const char *const W[] = {"", "Talking to the iPhone...", "Getting ready (the first time up to a minute)...", "Unlock the iPhone", "Press Trust on the iPhone, then its passcode",
+                                  "Trusted", "Switch Personal Hotspot on (Allow Others to Join)", "Waiting for an address...", "Linked: the iPhone's net is there", "The iPhone said no. Press TRY AGAIN",
+                                  "The iPhone does not answer. Plug it in again", "The iPhone does not let us in. Plug it in again", "Could not get ready. Press TRY AGAIN", "This iPhone behaves differently"};
+  const bool up = d.phone == PH_UP;
+  lbl(scr, W[d.phone], up ? C_GREEN : d.phone >= PH_DENIED || d.phone == PH_TRUST || d.phone == PH_UNLOCK || d.phone == PH_SHARE ? C_AMBER : C_SKY, &lv_font_montserrat_28, 250, 126);
+  if (d.phone >= PH_DENIED)
+    clk(tetherBtn(scr, 250, 190, 300, "TRY AGAIN", C_CYAN, true), [](lv_event_t *) { bluetti_dongle_phone_again(); }, LV_EVENT_CLICKED, nullptr);
+  int y = 280;
+  for (const char *t : {"1. A-to-C data cable from the Tab5's USB-A to the iPhone. The Bluetooth dongle has to be out.", "2. On the iPhone: unlock it, Personal Hotspot on, press Trust the first time.",
+                        "3. Without the home Wi-Fi the net goes over the cable. SHARE THE NET passes it on to other devices.", "The iPhone is charged from the Tab5: give the Tab5 power."}) {
+    lv_obj_t *l = lbl(scr, t, C_LIGHT, &lv_font_montserrat_20, 250, y);
+    lv_obj_set_width(l, 1000);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_update_layout(l);
+    y += lv_obj_get_height(l) + 14;
+  }
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+  g_dongleSig = d.sig;
+  g_screenTick = []() {
+    dongle_info_t n;
+    bluetti_dongle_info(&n);
+    if (n.sig != g_dongleSig && !uiBusy()) showDongle();
+  };
+}
 static void showDongle() {
   g_pendingShow = showDongle;
   g_screen = 2;
@@ -7366,9 +7397,10 @@ static void showDongle() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "BT HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
   dongle_info_t d;
   bluetti_dongle_info(&d);
+  if (d.state == DG_PHONE) { showPhoneCable(scr, d); return; }
+  lbl(scr, "BT HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
   g_dongleSig = d.sig;
   const bool ok = d.state == DG_READY;
   const char *m = "";
@@ -7381,6 +7413,7 @@ static void showDongle() {
     case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
     case DG_ASKING: m = "Dongle found - asking it..."; break;
     case DG_FAILED: m = "The dongle does not answer properly"; break;
+    case DG_PHONE: m = "An iPhone is on USB-A, not the dongle"; break;
     case DG_READY:
       if (d.ask) m = "Does the iPhone show the same number?";
       else if (d.pairing && d.pan) m = "Calling the iPhone...";

@@ -18,6 +18,7 @@
 #include "esp_netif.h"
 #include "esp_netif_ip_addr.h"
 #include "esp_pm.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -298,6 +299,11 @@ static bool open_dev(uint8_t addr) {
       if (ep && (ep->bmAttributes & 3) == 2) (ep->bEndpointAddress & 0x80 ? s_inEp : s_outEp) = ep->bEndpointAddress;
     }
   const uint16_t vid = dd->idVendor, pid = dd->idProduct;
+  if (vid == 0x05AC && (pid & 0xFF00) == 0x1200) {  // an iPhone: bluetti_iphone.h
+    put([&](dongle_info_t &i) { i.state = DG_PHONE; i.phone = PH_TALK; i.vid = vid; i.pid = pid; i.pan = 0; i.pairing = i.ask = i.leUp = false; });
+    s_evEp = s_inEp = s_outEp = 0;
+    return true;
+  }
   const uint8_t dcl = dd->bDeviceClass, icl = cd->bNumInterfaces;
   if (!in || !s_evEp || !s_inEp || !s_outEp || s_evMps < 1 || s_evMps > 64) {
     put([&](dongle_info_t &i) { i.state = DG_OTHER; i.vid = vid; i.pid = pid; });
@@ -819,6 +825,7 @@ static void run_link() {
   le_pump(0, false);
 }
 
+#include "bluetti_iphone.h"
 static void task(void *) {
   esp_pm_lock_handle_t pm = nullptr;  // steady bus clock while the dongle is in use
   esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "dongle", &pm);
@@ -832,10 +839,12 @@ static void task(void *) {
     if (s_newAddr && !s_dev) {
       const uint8_t a = s_newAddr;
       s_newAddr = 0;
+      s_seenAt = 0;
       vTaskDelay(pdMS_TO_TICKS(100));
       if (open_dev(a)) {
         if (pm) esp_pm_lock_acquire(pm);
         if (s_i.state == DG_ASKING) ask();
+        if (s_i.state == DG_PHONE) run_phone();
         if (s_i.state == DG_READY && !s_gone) {
           do {
             if (!setup_radio()) { if (!s_gone) failed("the dongle was not set up", 0); break; }
@@ -853,6 +862,13 @@ static void task(void *) {
         evlog("dongle: unplugged");
         state(DG_WAIT);
       }
+    } else if (!s_dev && s_seenAt && esp_timer_get_time() / 1000 - s_seenAt > 5000 && s_phTry < 4) {
+      s_seenAt = 0;  // an iPhone told its name and got stuck: the port anew, another configuration
+      s_phTry = s_phTry + 1;
+      evlog("iPhone: got stuck, try %d", s_phTry + 1);
+      usb_host_lib_set_root_port_power(false);
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      usb_host_lib_set_root_port_power(true);
     } else if (s_i.state == DG_OTHER) {  // that other device may be gone by now
       if (usb_host_device_addr_list_fill(8, list, &n) == ESP_OK && n == 0) state(DG_WAIT);
     }
@@ -921,7 +937,7 @@ void bluetti_dongle_start(void) {
   }
   s_started = true;
   xTaskCreateWithCaps(le_task, "dongle_ble", 8192, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  xTaskCreateWithCaps(task, "dongle", 8192, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  xTaskCreateWithCaps(task, "dongle", 16384, nullptr, 2, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 void bluetti_dongle_boot(void) {
   load_on();
@@ -967,7 +983,9 @@ void bluetti_dongle_set_home_off(bool on) {
   nvs_commit(h);
   nvs_close(h);
 }
-bool bluetti_dongle_way(void) { return s_claimed && s_run && s_on && s_i.paired; }
+bool bluetti_dongle_usb(void) { return s_i.state == DG_PHONE; }
+void bluetti_dongle_phone_again(void) { s_phAgain = true; }
+bool bluetti_dongle_way(void) { return bluetti_dongle_usb() ? s_pnUp : s_claimed && s_run && s_on && s_i.paired; }
 void bluetti_dongle_scan_rest(bool on) { s_leRest = on; }
 void bluetti_dongle_pause(int sec) { s_pauseUntil = sec ? esp_timer_get_time() / 1000 + sec * 1000 : 0; }
 void bluetti_dongle_calm(int mode, int sec) {

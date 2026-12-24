@@ -180,3 +180,7 @@ CONFIG_LWIP_TCP_SACK_OUT=y
 # After the first `idf.py reconfigure` (it downloads the components) run
 #   python scripts/patch_hosted.py managed_components/espressif__esp_hosted
 # The build does not link without it (hosted_rx_waits).
+
+# An iPhone on USB-A (USB tethering): its descriptors are long, its network is in its last configuration
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=2048
+CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y

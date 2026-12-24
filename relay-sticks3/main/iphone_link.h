@@ -3,6 +3,7 @@
 // interface: one Ethernet frame per transfer, 2 bytes in front of those from the iPhone.
 #include "ph_cert.h"
 #include "ph_mux.h"
+#include "ph_tls.h"
 
 static bool is_iphone(uint16_t vid, uint16_t pid) { return vid == 0x05AC && (pid & 0xFF00) == 0x1200; }
 static volatile int s_phTry = 0;        // configurations that did not work
@@ -58,11 +59,12 @@ static void ph_load() {
   if (nvs_open("iphone", NVS_READONLY, &h) != ESP_OK) return;
   nvs_s(h, "rk", s_pc->rootKey);
   nvs_s(h, "hk", s_pc->hostKey);
+  nvs_s(h, "hc", s_pc->host);  // the host certificate it trusts
   nvs_s(h, "hid", *s_phHid);
   nvs_s(h, "buid", *s_phBuid);
   uint8_t ok = 0;
   nvs_get_u8(h, "ok", &ok);
-  s_phOk = ok == 1 && s_phHid->size() == 36;
+  s_phOk = ok == 1 && s_phHid->size() == 36 && !s_pc->host.empty();
   nvs_close(h);
 }
 static void ph_save() {
@@ -70,6 +72,7 @@ static void ph_save() {
   if (nvs_open("iphone", NVS_READWRITE, &h) != ESP_OK) return;
   esp_err_t e = nvs_set_blob(h, "rk", s_pc->rootKey.data(), s_pc->rootKey.size());
   if (e == ESP_OK) e = nvs_set_blob(h, "hk", s_pc->hostKey.data(), s_pc->hostKey.size());
+  if (e == ESP_OK && !s_pc->host.empty()) e = nvs_set_blob(h, "hc", s_pc->host.data(), s_pc->host.size());
   if (e == ESP_OK) e = nvs_set_blob(h, "hid", s_phHid->data(), s_phHid->size());
   if (e == ESP_OK) e = nvs_set_blob(h, "buid", s_phBuid->data(), s_phBuid->size());
   if (e == ESP_OK) e = nvs_set_u8(h, "ok", s_phOk ? 1 : 0);
@@ -295,14 +298,16 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
   s_inBusy = usb_host_transfer_submit(s_in) == ESP_OK;
   words("話しかけています");
 
-  enum { HI, SESSION, PUBKEY, CERTS, BUID, PAIR, TRUSTED, STOP } step = HI;
+  enum { HI, SESSION, PUBKEY, CERTS, BUID, PAIR, TRUSTED, STOP, TLS } step = HI;
+  static PhTls tls;
+  bool fresh = false;  // paired just now
+  evlog("iPhone: %s", s_phOk ? "it trusted us before" : "not known yet");
   bool asked = false, netOn = false;
   bool netRuns = false, hadIp = false;
   int carrier = -2, opens = 0, tells = 0;
   int64_t tellAt = 0;
   int64_t at = 0, sent = 0, begun = esp_timer_get_time() / 1000;
   std::string lastErr;
-  bool trimmed = false;
   s_retry = false;
   while (!s_gone) {
     pump(10);
@@ -321,11 +326,8 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
     if (ms < at) continue;
     if (step == TRUSTED) {
       at = ms + (carrier == 4 && hadIp ? 5000 : 2000);
-      if (!trimmed && !m.outN) {  // some 30 KB of the chip's own memory, the Wi-Fi needs it
-        trimmed = true;
-        m.close();
-      } else if (trimmed && !m.outN) m.trim();
-      for (std::string *x : {&s_pc->root, &s_pc->host, &s_pc->dev, s_phPub}) if (!x->empty()) std::string().swap(*x);
+      if (!m.outN) m.trim();  // some 30 KB; the connection itself stays open
+      for (std::string *x : {&s_pc->root, &s_pc->dev, s_phPub}) if (!x->empty()) std::string().swap(*x);
       if (s_netIf == 0xFF) { words("信頼 OK。ネットの口がありません"); continue; }
       if (!netOn) {
         netOn = true;
@@ -354,10 +356,18 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
         if (ip) evlog("iPhone: address given, USB tethering up");
       }
       if (c == 4 && netRuns) words(!ip ? "アドレスを待っています" : s_rest ? "USB テザリング待機中" : "USB テザリングで通信中");
-      if (c == 4 && !ip && ms > tellAt && tells < 4) { tells++; tellAt = ms + 15000; evlog("iPhone: no address yet (%u in, %u out)", (unsigned)s_pnRx, (unsigned)s_pnTx); }
+      if (c == 4 && !ip && ms > tellAt && tells < 4) { tells++; tellAt = ms + 15000; evlog("iPhone: no address yet (%u in, %u out)", (unsigned)s_pnRx, (unsigned)s_pnTx); if (tells >= 2) { pn_link(false); ph_ctl(0x01, 11, (uint16_t)netAlt, s_netIf, 0); pn_link(true); } }
       continue;
     }
     if (step == STOP) continue;
+    if (step == TLS) {
+      const int k = tls.step();
+      if (!k && ms - sent < 10000) continue;
+      if (k == 1) evlog("iPhone: encrypted session up");
+      else evlog("iPhone: encrypted session failed (-0x%x)", -tls.err);
+      step = TRUSTED;
+      continue;
+    }
     if (step == CERTS) {
       if (s_phJob == 1) { at = ms + 200; continue; }
       if (s_phJob == 3) { evlog("iPhone: no certificates (-0x%x)", -s_pc->err); words("準備に失敗しました"); step = STOP; continue; }
@@ -398,9 +408,11 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
       step = s_phOk ? SESSION : PUBKEY;
     } else if (step == SESSION) {
       if (err.empty()) {
-        evlog("iPhone: trusted already, encrypted session wanted: %s", PhMux::val(m.msg, "EnableSessionSSL").c_str());
-        step = TRUSTED;
+        evlog("iPhone: session begun, encrypted session wanted: %s", PhMux::val(m.msg, "EnableSessionSSL").c_str());
+        if (PhMux::val(m.msg, "EnableSessionSSL") == "true" && tls.start(&m, s_pc->host, s_pc->hostKey)) { step = TLS; sent = ms; }
+        else step = TRUSTED;
       } else if (err == "PasswordProtected") { words("iPhone のロックを解除して"); at = ms + 2000; }
+      else if (fresh) step = TRUSTED;  // trusted a moment ago: go on without
       else { s_phOk = false; step = PUBKEY; }
     } else if (step == PUBKEY) {
       const std::string k = PhMux::unb64(PhMux::val(m.msg, "Value"));
@@ -419,12 +431,14 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
         ph_save();
         evlog("iPhone: TRUSTED (escrow %d characters)", (int)PhMux::val(m.msg, "EscrowBag").size());
         words("信頼 OK");
-        step = TRUSTED;
+        fresh = true;
+        step = SESSION;
       } else if (err == "PairingDialogResponsePending") { words("iPhone で「信頼」を押して"); at = ms + 1500; }
       else if (err == "PasswordProtected") { words("iPhone のロックを解除して"); at = ms + 2000; }
       else if (err == "UserDeniedPairing") { words("「信頼しない」でした"); step = STOP; }
       else { words("断られました"); step = STOP; }
     }
   }
+  tls.stop();
   if (netRuns || s_pnOn) pn_stop(ni, no);
 }

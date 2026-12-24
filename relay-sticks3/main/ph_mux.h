@@ -16,6 +16,7 @@ class PhMux {
   int ver = 0;
   std::string msg;                                       // the last whole answer
   bool got = false;                                      // there is one
+  bool raw = false;                                      // plain bytes from now on (TLS)
   void (*log)(const char *what, int v) = nullptr;
   static const int OUTS = 48;
   std::string out[OUTS];                                    // packets for the USB, oldest first
@@ -30,7 +31,7 @@ class PhMux {
   }
   void open(uint16_t to) {
     port = (uint16_t)(port >= 60000 ? 1 : port + 1);
-    dst = to; seq = ack = 0; in.clear(); got = false;
+    dst = to; seq = ack = 0; in.clear(); got = raw = false;
     tcp(2, "");
     st = OPENING;
   }
@@ -47,9 +48,24 @@ class PhMux {
     }
     return true;
   }
+  void rawSend(const uint8_t *d, size_t n) {
+    for (size_t o = 0; o < n; o += 8192) {
+      const std::string part((const char *)d + o, n - o > 8192 ? 8192 : n - o);
+      tcp(0x10, part);
+      seq += (uint32_t)part.size();
+    }
+  }
+  int rawRead(uint8_t *d, size_t n) {
+    if (n > in.size()) n = in.size();
+    memcpy(d, in.data(), n);
+    in.erase(0, n);
+    return (int)n;
+  }
   void trim() {  // give the memory back: the messages are over
     for (int k = outN; k < OUTS; k++) std::string().swap(out[k]);
-    std::string().swap(rx); std::string().swap(in); std::string().swap(msg);
+    if (rx.empty()) std::string().swap(rx);
+    if (in.empty()) std::string().swap(in);
+    std::string().swap(msg);
   }
   void close() { if (st == OPEN || st == OPENING) { tcp(4, ""); st = CLOSED; } }
   // bytes from the USB, in any portions
@@ -173,7 +189,7 @@ class PhMux {
     ack += (uint32_t)body.size();
     owe = true;
     in += body;
-    if (in.size() >= 4) {
+    if (!raw && in.size() >= 4) {
       const uint32_t l = g32(in, 0);
       if (l > 200000) { note("odd answer", (int)l); close(); return; }
       if (in.size() >= 4 + (size_t)l) { msg = in.substr(4, l); in.erase(0, 4 + l); got = true; }

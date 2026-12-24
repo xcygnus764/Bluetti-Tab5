@@ -777,7 +777,7 @@ static void task(void *) {
 }
 void dongle_begin(void (*say)(const char *)) {
   s_say = say;
-  xTaskCreatePinnedToCore(task, "dongle", 8192, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(task, "dongle", 12288, nullptr, 2, nullptr, 1);
 }
 void dongle_look(void) { s_retry = true; }
 void dongle_info(dongle_info_t *o) {

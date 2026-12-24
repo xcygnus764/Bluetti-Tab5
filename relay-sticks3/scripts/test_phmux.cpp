@@ -2,6 +2,7 @@
 #include "../main/ph_mux.h"
 #ifdef CERTS
 #include "../main/ph_cert.h"
+#include "../main/ph_tls.h"
 #endif
 #include <cstdlib>
 static int bad = 0;
@@ -28,11 +29,12 @@ struct Phone {
       if (fl & 4) { open = false; continue; }
       CK(g(p, 20, 4) == ack);
       if (b.empty()) { CK(g(p, 24, 4) == seq || g(p, 24, 4) < seq); continue; }
-      ack += b.size(); in += b;
+      ack += b.size(); in += b; lsp = sp; ldp = dp; if (raw) continue;
       if (in.size() >= 4 && in.size() >= 4 + g(in, 0, 4)) { last = in.substr(4, g(in, 0, 4)); in.clear(); asks++; answer(sp, dp); }
     }
   }
   std::string reply;
+  bool raw = false; uint16_t lsp = 0, ldp = 0;
   void answer(uint16_t sp, uint16_t dp) { const std::string m2 = w(reply.size(), 4) + reply; for (size_t o = 0; o < m2.size(); o += 3000) tcp(0x10, dp, sp, m2.substr(o, 3000)); }
 };
 int main() {
@@ -49,6 +51,24 @@ int main() {
 #ifdef CERTS
   { PhCert c; FILE *f = fopen("/tmp/ph/dev.pub", "rb"); std::string k(4000, 0); k.resize(fread(&k[0], 1, 4000, f)); fclose(f); CK(c.keys()); CK(c.certs(k)); printf("err %d\n", c.err);
     for (auto &x : {std::make_pair("root", &c.root), std::make_pair("host", &c.host), std::make_pair("dev", &c.dev)}) { f = fopen((std::string("/tmp/ph/") + x.first + ".pem").c_str(), "wb"); fwrite(x.second->data(), 1, x.second->size(), f); fclose(f); } }
+#endif
+#ifdef CERTS
+  { // the encrypted session: a TLS server as the phone, wanting our certificate
+    PhCert c; FILE *f = fopen("/tmp/ph/dev.pub", "rb"); std::string k(4000, 0); k.resize(fread(&k[0], 1, 4000, f)); fclose(f); CK(c.keys()); CK(c.certs(k));
+    const std::string h1 = c.host; CK(c.certs(k)); CK(c.host == h1);
+    PhMux m; static Phone p(m); m.begin(); p.run(); m.open(62078); p.run(); p.reply = PhMux::head() + "</dict></plist>"; m.send(PhMux::req("StartSession")); p.run(); CK(m.got); m.got = false; p.raw = true;
+    mbedtls_ssl_context s; mbedtls_ssl_config g2; mbedtls_x509_crt own, ca; mbedtls_pk_context pk; mbedtls_entropy_context e; mbedtls_ctr_drbg_context r;
+    mbedtls_ssl_init(&s); mbedtls_ssl_config_init(&g2); mbedtls_x509_crt_init(&own); mbedtls_x509_crt_init(&ca); mbedtls_pk_init(&pk); mbedtls_entropy_init(&e); mbedtls_ctr_drbg_init(&r);
+    mbedtls_ctr_drbg_seed(&r, mbedtls_entropy_func, &e, nullptr, 0);
+    CK(!mbedtls_x509_crt_parse(&own, (const uint8_t *)c.root.c_str(), c.root.size() + 1)); CK(!mbedtls_pk_parse_key(&pk, (const uint8_t *)c.rootKey.data(), c.rootKey.size(), nullptr, 0, mbedtls_ctr_drbg_random, &r));
+    mbedtls_ssl_config_defaults(&g2, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT); mbedtls_ssl_conf_rng(&g2, mbedtls_ctr_drbg_random, &r);
+    mbedtls_ssl_conf_own_cert(&g2, &own, &pk); mbedtls_ssl_conf_ca_chain(&g2, &own, nullptr); mbedtls_ssl_conf_authmode(&g2, MBEDTLS_SSL_VERIFY_OPTIONAL); CK(!mbedtls_ssl_setup(&s, &g2));
+    mbedtls_ssl_set_bio(&s, &p, [](void *x, const uint8_t *d, size_t n) -> int { Phone *q = (Phone *)x; q->tcp(0x10, q->ldp, q->lsp, std::string((const char *)d, n)); return (int)n; },
+      [](void *x, uint8_t *d, size_t n) -> int { Phone *q = (Phone *)x; if (q->in.empty()) return MBEDTLS_ERR_SSL_WANT_READ; if (n > q->in.size()) n = q->in.size(); memcpy(d, q->in.data(), n); q->in.erase(0, n); return (int)n; }, nullptr);
+    PhTls t; CK(t.start(&m, c.host, c.hostKey)); int a = 0, b = 1;
+    for (int i = 0; i < 200 && (a == 0 || b); i++) { if (!a) a = t.step(); p.run(); if (b) b = mbedtls_ssl_handshake(&s); if (b && b != MBEDTLS_ERR_SSL_WANT_READ) break; }
+    printf("tls client %d (-0x%x) server -0x%x, peer cert %s\n", a, -t.err, -b, mbedtls_ssl_get_peer_cert(&s) ? "yes" : "no"); CK(a == 1 && b == 0 && mbedtls_ssl_get_peer_cert(&s));
+  }
 #endif
   puts(bad ? "FAILED" : "phmux all OK");
 }

@@ -253,6 +253,7 @@ static void sta_ready() {
   if (n && n->linkoutput != sta_out) { s_staOut = n->linkoutput; n->linkoutput = sta_out; }
 }
 static volatile bool s_look = false;
+static volatile uint32_t s_looks = 0;
 static void look(int k, int ch) {
   static char name[33];
   portENTER_CRITICAL(&s_netMux);
@@ -265,6 +266,7 @@ static void look(int k, int ch) {
   sc.scan_time.active.max = 100;
   s_evScan = -1;
   s_look = s_scanning = true;
+  s_looks = s_looks + 1;
   if (esp_wifi_scan_start(&sc, false) != ESP_OK) { s_look = s_scanning = false; s_evScan = 0; }
 }
 static void join(int k, int ch) {
@@ -439,10 +441,10 @@ static void net_task(void *) {
       const int ms = question(bt);
       if (ms >= 0) {
         btMiss = 0;
-        if (!s_btNet && s_viaBt) { s_btNet = true; ev("internet over " VIA_LOG ": there (%d ms)", ms); }
+        if (!s_btNet && s_viaBt) { s_btNet = true; ev("internet over %s: there (%d ms)", alt_usb() ? "the USB cable" : VIA_LOG, ms); }
       } else if (++btMiss >= 3 && s_btNet) {
         s_btNet = false;
-        ev("internet over " VIA_LOG ": no answer");
+        ev("internet over %s: no answer", alt_usb() ? "the USB cable" : VIA_LOG);
       }
       btAt = NOW() + (s_btNet && !btMiss ? 10000 : 2000);
     }
@@ -513,8 +515,9 @@ static esp_err_t h_st(httpd_req_t *r) {
   httpd_req_get_url_query_str(r, q, sizeof(q));
   if (httpd_query_key_value(q, "b", v, sizeof(v)) == ESP_OK) {
     const int b = atoi(v), c = httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
-    ev("speed: stick to device %d.%d, internet to device %d.%d Mbps (waits %u, drops %u, RAM low %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10,
-       (unsigned)s_waits, (unsigned)s_drops, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    ev("speed: us to device %d.%d, internet to device %d.%d Mbps (waits %u, drops %u, RAM %u, low %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10,
+       (unsigned)s_waits, (unsigned)s_drops, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    ev("way out: %s, looks for Wi-Fi so far %u", s_viaBt ? alt_usb() ? "USB cable" : VIA_LOG : "Wi-Fi", (unsigned)s_looks);
   }
   wifi_ap_record_t a = {};
   if (s_joined) esp_wifi_sta_get_ap_info(&a);
@@ -1046,7 +1049,15 @@ extern "C" void app_main(void) {
       s_wantScan = false;
       if (esp_wifi_scan_start(&sc, false) != ESP_OK) s_scanning = false;
     }
-    if (!s_scanning && !s_wantScan) act(s_lk.step(t, s_net, s_clients, s_mbD + s_mbU < 0.3f));
+    // While the net comes the other way and is used, a look for the Wi-Fi only once a minute:
+    // each takes the radio away from the devices.
+    static int64_t lookAt = 0;
+    const bool leaveIt = s_lk.calm && s_lk.st == Links::IDLE && t - lookAt < (s_mbD + s_mbU > 0.2f ? 60000 : 8000);
+    if (!s_scanning && !s_wantScan && !leaveIt) {
+      const Links::Act a = s_lk.step(t, s_net, s_clients, s_mbD + s_mbU < 0.3f);
+      if (a.d == Links::SCAN) lookAt = t;
+      act(a);
+    }
     if (s_rebootAt && t >= s_rebootAt) {
 #ifdef CONFIG_RELAY_CORES3
       dongle_bye();

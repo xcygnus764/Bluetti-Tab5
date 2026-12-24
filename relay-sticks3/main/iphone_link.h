@@ -302,6 +302,7 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
   int64_t tellAt = 0;
   int64_t at = 0, sent = 0, begun = esp_timer_get_time() / 1000;
   std::string lastErr;
+  bool trimmed = false;
   s_retry = false;
   while (!s_gone) {
     pump(10);
@@ -320,6 +321,11 @@ static void run_phone(const usb_config_desc_t *cd, uint16_t pid) {
     if (ms < at) continue;
     if (step == TRUSTED) {
       at = ms + (carrier == 4 && hadIp ? 5000 : 2000);
+      if (!trimmed && !m.outN) {  // some 30 KB of the chip's own memory, the Wi-Fi needs it
+        trimmed = true;
+        m.close();
+      } else if (trimmed && !m.outN) m.trim();
+      for (std::string *x : {&s_pc->root, &s_pc->host, &s_pc->dev, s_phPub}) if (!x->empty()) std::string().swap(*x);
       if (s_netIf == 0xFF) { words("信頼 OK。ネットの口がありません"); continue; }
       if (!netOn) {
         netOn = true;

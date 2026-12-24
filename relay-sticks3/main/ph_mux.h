@@ -47,6 +47,10 @@ class PhMux {
     }
     return true;
   }
+  void trim() {  // give the memory back: the messages are over
+    for (int k = outN; k < OUTS; k++) std::string().swap(out[k]);
+    std::string().swap(rx); std::string().swap(in); std::string().swap(msg);
+  }
   void close() { if (st == OPEN || st == OPENING) { tcp(4, ""); st = CLOSED; } }
   // bytes from the USB, in any portions
   void feed(const uint8_t *d, int n) {

@@ -9,7 +9,7 @@ static PanCore c;
 static std::deque<std::pair<uint16_t, V>> cmds;
 static std::deque<V> acls;
 static uint8_t PH[6] = {1, 2, 3, 4, 5, 6}, KEY[16] = {7};
-static int saved = 0, bad = 0;
+static int saved = 0, bad = 0, sniffs = 0, wakes = 0;
 static V big; static int64_t T = 0; static int shy = 0, dh = 0, echo = 0, replies = 0;
 static uint16_t chk(const uint8_t *d, int n) { uint32_t s = 0; for (int k = 0; k < n; k += 2) s += d[k] << 8 | d[k + 1]; while (s >> 16) s = (s & 0xFFFF) + (s >> 16); return ~s; }
 #define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
@@ -27,7 +27,8 @@ static void complete(uint8_t st) { V p = {st, 0x0B, 0}; V m = mac({1, 0}); p.ins
 static void world() {
   for (int k = 0; k < 400 && (!cmds.empty() || !acls.empty()); k++) {
     if (!cmds.empty()) { auto [op, p] = cmds.front(); cmds.pop_front();
-      bool status = op == 0x0405 || op == 0x0401 || op == 0x0419 || op == 0x0409 || op == 0x040A || op == 0x0411 || op == 0x0413 || op == 0x0406;
+      bool status = op == 0x0405 || op == 0x0401 || op == 0x0419 || op == 0x0409 || op == 0x040A || op == 0x0411 || op == 0x0413 || op == 0x0406 || op == 0x0803 || op == 0x0804;
+      sniffs += op == 0x0803; wakes += op == 0x0804;
       if (status) ev(0x0F, {0, 1, (uint8_t)op, (uint8_t)(op >> 8)}); else ev(0x0E, {1, (uint8_t)op, (uint8_t)(op >> 8), 0});
       if (op == 0x0C1A) scanned = p[0] & 1;
       if (op == 0x0405) complete(near_ ? 0 : 4);
@@ -87,6 +88,10 @@ int main() {
     V in = {2, 0x86, 0xDD}; in.resize(1503, 0x5A); l2(panCid, in, 339); CK(got.size() == 1514 && got[12] == 0x86 && got[1513] == 0x5A && got[6] == 6);
     V f(1514); for (int k = 0; k < 1514; k++) f[k] = k * 7; f[12] = 0x86; f[13] = 0xDD; big.clear(); CK(c.sendFrame(f.data(), 1514)); world(); CK(big.size() == 1523 && big[8 - 4 + 0] == (uint8_t)0 && V(big.begin() + 9, big.end()) == f);
     int ok = 0; for (int k = 0; k < 20; k++) ok += c.sendFrame(f.data(), 1514); CK(ok >= 4 && ok < 20); world(); }
+  { // rest beside a busy Wi-Fi: asked for, refused (asked again after 5 s), taken, woken up
+    c.setWant(true); run(40); CK(c.st == PAN_UP); sniffs = wakes = 0; c.setSniff(true); run(2); CK(sniffs == 1); ev(0x14, {0x1A, 0x0B, 0, 0, 0, 0}); CK(c.sniffErr == 0x1A && !c.sniffIv);
+    run(6); CK(sniffs == 2); ev(0x14, {0, 0x0B, 0, 2, 0x20, 3}); CK(c.sniffIv == 800 && !c.sniffErr); run(12); CK(sniffs == 2 && c.st == PAN_UP);
+    c.setSniff(false); run(2); CK(wakes == 1); ev(0x14, {0, 0x0B, 0, 0, 0, 0}); CK(!c.sniffIv); run(12); CK(wakes == 1 && sniffs == 2); }
   c.setWant(true); linked = false; ev(5, {0, 0x0B, 0, 8}); near_ = false; run(120); CK(c.st != PAN_UP && c.lastErr == 4);  // out of range
   near_ = true; run(40); CK(c.st == PAN_UP);                                                // back in the car
   c.setWant(false); world(); run(60); CK(c.st == PAN_IDLE && !linked);                      // home: let go and stay away

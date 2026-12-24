@@ -66,6 +66,10 @@ int main() {
     // lost with packets on the way: the room comes back
     ncp = 0; c.frame(relay::H_WRITE, 1, m.data(), 20); acls.clear(); const int cr = c.credits; CK(cr < 3); ncp = 1; st.erase(h0 + 1); ev(5, {0, (uint8_t)(h0 + 1), 0, 8}); CK(c.credits == 3 && cnt(relay::R_DISCONNECTED, 1) == 1 && c.links() == 7);
     con(1, 0x21); run(1); CK(c.links() == 8);
+    { auto cu = [&]() { int n = 0; for (auto &x : cmds) if (x.first == 0x2013) n++; return n; };  // calm: every link once slower, once back
+      cmds.clear(); c.setCalm(true); T += 5000; for (int j = 0; j < 40; j++) { T += 100; c.tick(T); } CK(cu() == 8); CK(c.scanning);
+      c.setCalm(true); for (int j = 0; j < 20; j++) { T += 100; c.tick(T); } CK(cu() == 8);
+      c.setCalm(false); for (int j = 0; j < 40; j++) { T += 100; c.tick(T); } CK(cu() == 16); cmds.clear(); }
     for (int k = 0; k < 8; k++) c.frame(relay::H_DISCONNECT, k, nullptr, 0); world(); run(1); CK(c.links() == 0 && st.empty() && c.credits == 3); c.frame(relay::H_DISCONNECT, 3, nullptr, 0); CK(cnt(relay::R_DISCONNECTED, 3) == 2);
     reach = 0; out.clear(); con(2, 0x30); run(5); CK(out.empty() && !c.scanning); run(6); CK(cnt(relay::R_CONNECT_FAIL, 2) == 1 && c.scanning);  // out of reach
     con(2, 0x30); c.frame(relay::H_DISCONNECT, 2, nullptr, 0); world(); run(1); CK(cnt(relay::R_CONNECT_FAIL, 2) == 2);

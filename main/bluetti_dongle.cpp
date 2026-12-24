@@ -39,6 +39,9 @@ static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
 static volatile bool s_bye = false, s_leRest = false;
+static volatile int s_calm = 0;           // speed test: 1 the phone's link rests, 2 it is cut, 3 the stations slower too
+static volatile int64_t s_calmUntil = 0;
+static volatile int s_sniffIv = 0, s_sniffErr = 0;
 static volatile int64_t s_quietUntil = 0;  // speed test: neither the phone's link nor listening
 static volatile int64_t s_pauseUntil = 0;
 static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
@@ -654,6 +657,7 @@ static void le_pump(int64_t ms, bool on) {
   }
   if (!s_run) return;
   e.setOn(on && !s_bye && !s_leRest && ms >= s_quietUntil);
+  e.setCalm(ms < s_calmUntil && s_calm == 3);
   e.tick(ms);
   if (up && e.limit != max) { max = e.limit; bluetti_relay_alt_max(max); }
 }
@@ -721,7 +725,11 @@ static void run_link() {
       save_all();
       evlog("dongle: iPhone forgotten");
     }
+    const int calm = ms < s_calmUntil ? (int)s_calm : 0;
+    c.setSniff(calm == 1 && bluetti_wifi_real());
     c.tick(ms);
+    s_sniffIv = c.st == PAN_UP ? c.sniffIv : -1;
+    s_sniffErr = c.sniffErr;
     c.kick();
     le_pump(ms, s_leOn && !s_netOnly && s_i.le);
     le_watch(ms, s_leOn && !s_netOnly && s_i.le && !s_bye);
@@ -757,7 +765,7 @@ static void run_link() {
     const int wm = bluetti_wifi_mode();  // "phone only" / "phone first" / "hybrid": the iPhone also at home
     const bool home = wm != 1 && wm != 3 && wm != 5 && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (s_bye) { c.setWant(false); continue; }
-    if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil);
+    if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil && !(calm >= 2 && bluetti_wifi_real()));
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
@@ -944,6 +952,17 @@ void bluetti_dongle_set_on(bool on) {
 bool bluetti_dongle_way(void) { return s_claimed && s_run && s_on && s_i.paired; }
 void bluetti_dongle_scan_rest(bool on) { s_leRest = on; }
 void bluetti_dongle_pause(int sec) { s_pauseUntil = sec ? esp_timer_get_time() / 1000 + sec * 1000 : 0; }
+void bluetti_dongle_calm(int mode, int sec) {
+  s_calm = mode;
+  s_calmUntil = mode ? esp_timer_get_time() / 1000 + sec * 1000 : 0;
+}
+void bluetti_dongle_calm_text(char *o, int n) {
+  if (!s_run) snprintf(o, n, "ドングルなし");
+  else if (s_sniffIv < 0) snprintf(o, n, "BT 切断中");
+  else if (s_sniffIv) snprintf(o, n, "BT 待機 %d ms ごと", s_sniffIv * 5 / 8);
+  else if (s_sniffErr) snprintf(o, n, "BT 接続中（待機は断られた %d）", s_sniffErr);
+  else snprintf(o, n, "BT 接続中");
+}
 void bluetti_dongle_quiet(int sec) { s_quietUntil = sec > 0 ? esp_timer_get_time() / 1000 + sec * 1000 : 0; }
 bool bluetti_dongle_present(void) { return s_claimed; }
 void bluetti_dongle_le_set_on(bool on) {

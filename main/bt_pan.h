@@ -40,6 +40,10 @@ class PanCore {
   int lastUpSec = -1;         // how long the last link was up (-1 = never)
   uint8_t ip[4] = {0, 0, 0, 0}, gw[4] = {0, 0, 0, 0};  // given by the iPhone (DHCP)
   uint32_t pings = 0, pongs = 0;
+  // Resting link (sniff): both sides meet only every sniffIv x 0.625 ms, 0 = awake.
+  // Asked for while the net goes over the Wi-Fi; the iPhone may refuse.
+  int sniffIv = 0, sniffErr = 0;
+  void setSniff(bool on) { if (on != wantSniff) { wantSniff = on; sniffAt = 0; sniffErr = 0; } }
   // What went over the link, in short, for the log and the screen: "0.4>s2" is
   // 0.4 s after the call, sent, signalling code 2. s signalling, q service
   // question, b BNEP control, d DHCP, a ARP, i ping, e other Ethernet, c closed.
@@ -158,6 +162,7 @@ class PanCore {
       if (handle != 0xFFFF && want && st == PAN_IDLE) secureOrOpen();
     }
     if (st != PAN_IDLE && st != PAN_UP && now - t0 > (picked && st == PAN_SECURING ? 60000 : 20000)) fail(0x3000);  // comparing numbers takes a while
+    sniffStep();
     if (st == PAN_UP) {
       if (dSt != 3 && now >= dAt) dhcpSend();  // ask for an address like any guest does
       else if (dSt == 3 && now >= dRenew) dhcpStart();
@@ -181,6 +186,7 @@ class PanCore {
           if (p[0] && op == 0x0405) { st = PAN_IDLE; picked = false; later(p[0]); }
           if (p[0] && op == 0x0401) { inq = false; nextInq = now + 2000; }
           if (p[0] && op == 0x0419) naming = -1;
+          if (p[0] && op == 0x0803) { sniffErr = p[0]; if (log) log("rest not taken", p[0]); }
         }
         break;
       case 0x13:  // packets sent on
@@ -222,11 +228,19 @@ class PanCore {
         handle = le16(p + 1) & 0x0FFF;
         memcpy(mac, p + 3, 6);
         enc = justPaired = false;
+        sniffIv = 0; sniffAt = 0;
         credits = aclNum;  // one link only: all buffers are free again
         note("link", 0);
         if (st == PAN_CALLING && !want && !picked) { st = PAN_IDLE; hangup(); }  // no longer wanted
         else if (st == PAN_CALLING) secureOrOpen();
         else if (want && have && !memcmp(mac, peer, 6)) openAt = now + 2500;
+        break;
+      case 0x14:  // resting or awake now
+        if (len >= 6 && (le16(p + 1) & 0x0FFF) == handle) {
+          if (p[0]) sniffErr = p[0];
+          else { sniffIv = p[3] == 2 ? le16(p + 4) : 0; sniffErr = 0; }
+          if (log) log(p[0] ? "rest refused" : sniffIv ? "resting, slots" : "awake", p[0] ? p[0] : sniffIv);
+        }
         break;
       case 0x05:
         if (len >= 4 && (le16(p + 1) & 0x0FFF) == handle) down(p[3]);
@@ -307,6 +321,15 @@ class PanCore {
   Ch ch[4];
   bool want = false, enc = false, justPaired = false;
   uint16_t handle = 0xFFFF;
+  bool wantSniff = false;
+  int64_t sniffAt = 0;
+  void sniffStep() {
+    if (st != PAN_UP || handle == 0xFFFF || wantSniff == (sniffIv > 0) || now < sniffAt || now - upSince < 3000) return;
+    sniffAt = now + 5000;
+    const uint8_t h0 = (uint8_t)handle, h1 = (uint8_t)(handle >> 8);
+    if (wantSniff) { const uint8_t q[10] = {h0, h1, 0x20, 0x03, 0x90, 0x01, 4, 0, 1, 0}; cmd(0x0803, q, 10); }  // every 250 to 500 ms
+    else { const uint8_t q[2] = {h0, h1}; cmd(0x0804, q, 2); }
+  }
   uint8_t mac[6], askMac[6];
   int64_t now = 0, t0 = 0, nextTry = 0, cmdAt = 0, openAt = 0, arpAt = 0;
   bool inq = false, picked = false;

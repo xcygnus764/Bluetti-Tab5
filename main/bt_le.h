@@ -42,6 +42,14 @@ class LeCore {
     on = v;
     if (!v && scanning) scan(false);
   }
+  // Fewer transmissions beside a busy Wi-Fi: a slower rhythm with the stations, and
+  // listening without asking the stations for their names.
+  void setCalm(bool v) {
+    if (slow == v) return;
+    slow = passive = v;
+    slowAt = 0;
+    if (scanning) { scan(false); nextScan = now + 100; }
+  }
   int links() const { int n = 0; for (auto &l : k) n += l.st == UP; return n; }
   bool busy() const { for (auto &l : k) if (l.st) return true; return false; }
 
@@ -90,6 +98,17 @@ class LeCore {
       if (l.st >= MTU && l.st < UP && now - l.t > 6000) { note("no answer", c, l.st); drop(c); }
       if (l.st == LEAVING && now - l.t > 5000) gone(c, 0xFD);
     }
+    if (now >= slowAt)
+      for (auto &l : k)
+        if (l.st == UP && l.slow != slow) {  // one at a time
+          l.slow = slow;
+          slowAt = now + 300;
+          uint8_t p[14] = {(uint8_t)l.handle, (uint8_t)(l.handle >> 8)};
+          p[2] = slow ? 80 : 24; p[4] = slow ? 160 : 40;  // x 1.25 ms
+          p[8] = slow ? 0x58 : 0x90; p[9] = slow ? 0x02 : 0x01;  // lost after 6 / 4 s
+          sendCmd(0x2013, p, 14);
+          break;
+        }
     if (scanning && now - quietAt > 10000) {  // not one advert: stop and start listening again
       deaf++;
       scan(false);
@@ -161,12 +180,14 @@ class LeCore {
   struct L {
     uint8_t st;
     bool told;  // the Tab5 heard R_CONNECTED
+    bool slow;  // meets the station every 100-200 ms instead of 30-50
     uint16_t handle, mtu, s, e, nt, wr, nt3, cc, cc3, from, rn, fly;  // fly: packets in the dongle, not sent yet
     uint8_t mac[6];
     int64_t t;
     uint8_t rb[300];
   } k[MAXL];
-  bool on = false;
+  bool on = false, slow = false, passive = false;
+  int64_t slowAt = 0;
   int conCh = -1;
   int64_t now = 0, cancelAt = 0, nextScan = 0, quietAt = 0;
   struct Out { uint16_t h, n; uint8_t d[256]; } q[32];
@@ -178,7 +199,7 @@ class LeCore {
   L *byHandle(uint16_t h) { for (auto &l : k) if (l.st > CALLING && l.handle == h) return &l; return nullptr; }
   void scan(bool v) {
     if (v) {
-      static const uint8_t P[7] = {1, 0xE0, 0x01, 0x30, 0x00, 0, 0};  // ask for names; 30 of 300 ms
+      const uint8_t P[7] = {(uint8_t)(passive ? 0 : 1), 0xE0, 0x01, 0x30, 0x00, 0, 0};  // ask for names; 30 of 300 ms
       sendCmd(0x200B, P, 7);
     }
     const uint8_t e[2] = {v, 0};
@@ -263,7 +284,10 @@ class LeCore {
   }
   void sig(L &l, const uint8_t *d, int n) {
     if (n < 4) return;
-    if (d[0] == 0x12 && n >= 12) {  // it asks for another rhythm: yes
+    if (d[0] == 0x12 && n >= 12 && slow) {  // it asks for another rhythm: not now
+      const uint8_t r[6] = {0x13, d[1], 2, 0, 1, 0};
+      l2(l, 5, r, 6);
+    } else if (d[0] == 0x12 && n >= 12) {  // it asks for another rhythm: yes
       const uint8_t r[6] = {0x13, d[1], 2, 0, 0, 0};
       l2(l, 5, r, 6);
       uint8_t p[14] = {(uint8_t)l.handle, (uint8_t)(l.handle >> 8)};

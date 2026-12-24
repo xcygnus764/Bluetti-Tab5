@@ -65,6 +65,8 @@ void bluetti_dongle_set_on(bool on);
 bool bluetti_dongle_way(void);      // the iPhone is linked by the dongle, or is being called: the net goes that way
 void bluetti_dongle_scan_rest(bool on);  // no listening for stations for a moment
 void bluetti_dongle_pause(int sec);     // let the iPhone's Bluetooth link go for so long (0 = take it back now)
+void bluetti_dongle_calm(int mode, int sec);  // speed test: 0 usual, 1 the phone's link rests, 2 cut, 3 cut and slower BLE
+void bluetti_dongle_calm_text(char *o, int n);
 void bluetti_dongle_quiet(int sec);     // for the speed test: no phone link, no listening for so long
 bool bluetti_dongle_le_is_on(void);  // BLUETTI over it: switched on
 bool bluetti_dongle_present(void);  // it is plugged in and in use

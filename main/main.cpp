@@ -985,6 +985,9 @@ static void showLight();
 static void showPrius();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
+static int shareSig();
+static int g_setPage = 0;  // SETTINGS: which list is open (SP_...)
+static void setHome();
 static void showBetaWord();
 static void pwButton(lv_obj_t *scr, int x, int y, int w, const char *t, uint32_t col, lv_event_cb_t cb);
 static char g_betaBuf[24] = "";
@@ -1130,7 +1133,7 @@ static void onNav(lv_event_t *e) {
   int i = (int)(intptr_t)lv_event_get_user_data(e);
   if (i == 3) showDevice();
   else if (i == 2) showLight();
-  else if (i == 1) { if (g_settingsActive) showUpdate(); else showSettings(); }  // SETUP again -> FIRMWARE
+  else if (i == 1) { if (g_settingsActive) showUpdate(); else setHome(); }  // SETUP again -> FIRMWARE
   else { g_statsOffset = 0; g_statsPeriod = 0; g_statsDetail = 0; showStats(); }  // STATS button = back to default view
 }
 static void onBack(lv_event_t *) { showDashboard(); }
@@ -4610,7 +4613,7 @@ static lv_obj_t *setRow(lv_obj_t *list, int &y, const char *title, const char *s
                         lv_event_cb_t cb, lv_event_code_t code = LV_EVENT_CLICKED, void *data = nullptr) {
   lv_obj_t *p = panel(list, 0, y, 990, 92, 0x0C141B, C_GRAY);
   lbl(p, title, col, &lv_font_montserrat_28, 24, 12);
-  if (sub && sub[0]) lbl(p, sub, C_DIM, &lv_font_montserrat_20, 24, 54);
+  if (sub && sub[0]) lbl(p, sub, HC3(0x9DB6C3, 0, 0xC4DBE6), &lv_font_montserrat_20, 24, 54);
   if (more) {
     lv_obj_t *m = lbl(p, ">", C_SKY, &lv_font_montserrat_28, 0, 0);
     lv_obj_align(m, LV_ALIGN_RIGHT_MID, -24, 0);
@@ -4664,32 +4667,57 @@ static void onLangToggle(lv_event_t *) {
   showSettings();
 }
 
+// SETTINGS is a short list of topics; each opens the list of its own rows. All of
+// it is one screen with a page number, so a row that calls showSettings() after a
+// change, or a sub-screen's BACK, lands on the list it was opened from.
+enum { SP_TOP, SP_SCREEN, SP_NET, SP_UNITS, SP_STORE, SP_POWER, SP_WIFIMODE, SP_N };
+static const char *const SP_NAME[SP_N] = {"SETTINGS", "SCREEN & SOUND", "NETWORK", "BLUETTI", "CLOCK & STORAGE", "POWER & SUPPORT", "WI-FI CHOICE"};
+static int g_setPageY[SP_N] = {0};
+static void setGo(int page) {
+  g_setPageY[g_setPage] = g_setScrollY;
+  g_setPage = page;
+  g_setScrollY = page == SP_TOP || page == SP_NET ? g_setPageY[page] : 0;
+  showSettings();
+}
+static void setHome() { setGo(SP_TOP); }
+static void onSetPage(lv_event_t *e) { setGo((int)(intptr_t)lv_event_get_user_data(e)); }
+static const char *const WIFI_MODES[6] = {"home only", "phone only", "home first", "phone first", "hotspot mode", "multihoming"};
+static int setSig() {  // what the rows of the open page show and can change by itself
+  dongle_info_t d;
+  bluetti_dongle_info(&d);
+  int t = 0, a = -1;
+  const bool temp = bluetti_weather_temp(&t, &a);
+  return shareSig() | (bluetti_wifi_state() == BW_CONNECTED ? 1 << 12 : 0) | (d.pan == 4 ? 1 << 13 : 0) | (d.leUp ? 1 << 14 : 0) | (d.leLinks & 15) << 15 |
+         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0);
+}
 static void showSettings() {
   g_pendingShow = showSettings;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
-  g_settingsActive = true;  // a second SETUP press now opens FIRMWARE
+  const int page = g_setPage;
+  g_settingsActive = page == SP_TOP;  // a second SETUP press now opens FIRMWARE
   statusBar(scr);
   sidebar(scr, true);
-  lv_obj_t *stitle = lbl(scr, "SETTINGS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lv_obj_t *stitle = lbl(scr, SP_NAME[page], C_CYAN, &lv_font_montserrat_48, 250, 56);
   clk(stitle, onSettingsTap3, LV_EVENT_SHORT_CLICKED, nullptr);  // 3 taps -> support chat QR
   if (g_setMsg[0]) {
     lv_obj_t *m = lbl(scr, g_setMsg, C_LIGHT, &lv_font_montserrat_20, 0, 0);
-    lv_obj_align(m, LV_ALIGN_TOP_RIGHT, -30, 74);
+    lv_obj_align(m, LV_ALIGN_TOP_RIGHT, page == SP_TOP ? -30 : -290, 74);
   }
 
-  {  // redraw when the outside temperature arrives (the row said "waiting" until then)
-    static bool got0;
-    int t0 = 0, a0 = -1;
-    got0 = bluetti_weather_temp(&t0, &a0);
-    g_screenTick = []() {
-      static uint32_t last = 0;
-      if (lv_tick_get() - last < 2000) return;
-      last = lv_tick_get();
-      int t1 = 0, a1 = -1;
-      if (bluetti_weather_temp(&t1, &a1) != got0) showSettings();
-    };
+  if (page != SP_TOP) {
+    lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+    lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE ? SP_NET : SP_TOP); }, nullptr);
   }
+  static int s_sig;
+  s_sig = setSig();
+  g_screenTick = []() {  // a link came or went, the temperature arrived, ...
+    static uint32_t last = 0;
+    if (lv_tick_get() - last < 2000) return;
+    last = lv_tick_get();
+    if (g_setPage != SP_SCREEN && setSig() != s_sig && !uiBusy()) showSettings();
+  };
   lv_obj_t *list = lv_obj_create(scr);
   g_setList = list;
   lv_obj_set_pos(list, 250, 128);
@@ -4705,136 +4733,157 @@ static void showSettings() {
   int y = 0;
   char sub[64];
 
-  setSection(list, y, "SCREEN & SOUND");
-  g_briSlider = setSlider(list, y, g_alsEnable && g_alsBriTh > 0 ? "SCREEN BRIGHTNESS IN A BRIGHT PLACE" : "SCREEN BRIGHTNESS", BRI_MIN, g_brightness, C_CYAN, &g_briVal, onBriSlider, onBriReleased);
-  g_volSlider = setSlider(list, y, "BEEP VOLUME", 0, g_volume, C_GREEN, &g_volVal, onVolSlider, onVolReleased);
-  if (g_sleepMin) snprintf(sub, sizeof(sub), "%d min  -  tap to change", g_sleepMin);
-  else snprintf(sub, sizeof(sub), "never  -  tap to change");
-  setRow(list, y, "SCREEN SLEEP", sub, C_LIGHT, false, onSleepNext);
-  setRow(list, y, "TOUCH SENSITIVITY",
-         g_touchHold == 1 ? "lower  -  tap: lowest" : g_touchHold == 2 ? "lowest  -  tap: normal" : "normal  -  tap: lower", C_LIGHT,
-         false, [](lv_event_t *) {
-    g_touchHold = (g_touchHold + 1) % 3;  // normal -> lower -> lowest
-    ui_settings_save();
-    showSettings();
-  });
-  if (!ALS_FEATURE) {  // with the light sensor, the dark level lives on the LIGHT SWITCH screen
-    if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
-    else snprintf(sub, sizeof(sub), "off");
-    setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
-  }
-  setRow(list, y, "SCREEN COLOURS",
-         g_hiConUser == 1 ? "bright text  -  tap: light" : g_hiConUser == 2 ? "light  -  tap: standard" : "standard  -  tap: bright text", C_LIGHT,
-         false, [](lv_event_t *) {
-    g_hiCon = g_hiConUser = g_hiConUser == 0 ? 1 : g_hiConUser == 1 ? 2 : 0;  // standard -> bright text -> light
-    ui_settings_save();
-    showSettings();
-  });
-  if (ALS_FEATURE) {
-    char als[64];
-    if (g_alsCrashed) snprintf(als, sizeof(als), "camera stopped this boot (froze)");
-    else if (g_alsErr) snprintf(als, sizeof(als), "camera not available");
-    else snprintf(als, sizeof(als), "colour %d / normal from %d  -  now %d", g_alsTh, g_alsBriTh, (int)g_alsLuma);
-    setRow(list, y, "LIGHT SWITCH", als, C_LIGHT, true, [](lv_event_t *) { showAlsTh(); });
-  }
-  setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
-         C_LIGHT, false, onLangToggle);
-
-  setSection(list, y, "CONNECTIONS");
-  bool wconn = bluetti_wifi_state() == BW_CONNECTED;
-  setRow(list, y, "WI-FI", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, true,
-         [](lv_event_t *) {  // the list fills by itself: no need to press SCAN first
-           if (!bluetti_wifi_scanning()) bluetti_wifi_scan_start();
-           g_wifiShownCount = -1;
-           showWifi();
-         });
-  {
-    static const char *const MODES[6] = {"home only", "phone only", "home first", "phone first", "hotspot mode", "multihoming"};
-    char wm[96];
-    const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
-    snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() % 6], m0[0] ? m0 : "-", m1[0] ? m1 : "-");
-    setRow(list, y, "WI-FI CHOICE", wm, C_LIGHT, false, [](lv_event_t *) {
-      bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 6);  // ... -> hotspot mode -> hybrid (Wi-Fi + Bluetooth) -> home only
+  const bool wconn = bluetti_wifi_state() == BW_CONNECTED;
+  if (page == SP_TOP) {
+    auto topic = [&](int p, const char *what, const char *now, uint32_t col) {
+      lv_obj_t *r = setRow(list, y, SP_NAME[p], what, col, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)p);
+      if (now[0]) lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    };
+    topic(SP_NET, "Wi-Fi, iPhone hotspot, sharing the net, Siri", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_AMBER);
+    topic(SP_SCREEN, "brightness, volume, colours, when it goes dark", "", C_LIGHT);
+    topic(SP_UNITS, "password, link over USB, CoreS3 sub unit", "", C_LIGHT);
+    topic(SP_STORE, "clock, outside temperature, SD card, backup", "", C_LIGHT);
+    topic(SP_POWER, "charging the Tab5, power save, nickname, logs", "", C_LIGHT);
+    if (g_fwNew) snprintf(sub, sizeof(sub), "new version available");
+    else snprintf(sub, sizeof(sub), "now %s", bluetti_ota_version());
+    setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
+    setRow(list, y, "LANGUAGE / \xE8\xA8\x80\xE8\xAA\x9E", g_lang ? "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E  -  tap: English" : "English  -  tap: \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
+           C_LIGHT, false, onLangToggle);
+  } else if (page == SP_SCREEN) {
+    g_briSlider = setSlider(list, y, g_alsEnable && g_alsBriTh > 0 ? "SCREEN BRIGHTNESS IN A BRIGHT PLACE" : "SCREEN BRIGHTNESS", BRI_MIN, g_brightness, C_CYAN, &g_briVal, onBriSlider, onBriReleased);
+    g_volSlider = setSlider(list, y, "BEEP VOLUME", 0, g_volume, C_GREEN, &g_volVal, onVolSlider, onVolReleased);
+    if (g_sleepMin) snprintf(sub, sizeof(sub), "%d min  -  tap to change", g_sleepMin);
+    else snprintf(sub, sizeof(sub), "never  -  tap to change");
+    setRow(list, y, "SCREEN SLEEP", sub, C_LIGHT, false, onSleepNext);
+    setRow(list, y, "TOUCH SENSITIVITY",
+           g_touchHold == 1 ? "lower  -  tap: lowest" : g_touchHold == 2 ? "lowest  -  tap: normal" : "normal  -  tap: lower", C_LIGHT,
+           false, [](lv_event_t *) {
+      g_touchHold = (g_touchHold + 1) % 3;  // normal -> lower -> lowest
+      ui_settings_save();
       showSettings();
     });
-  }
-  {
-    char sh[64];
-    if (bluetti_share_running()) snprintf(sh, sizeof(sh), "on  -  %d devices", bluetti_share_clients());
-    else snprintf(sh, sizeof(sh), "off  -  the Tab5's net for other devices");
-    setRow(list, y, "SHARE THE NET", sh, bluetti_share_running() ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
-  }
-  setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
-  {
+    if (!ALS_FEATURE) {  // with the light sensor, the dark level lives on the LIGHT SWITCH screen
+      if (g_dimEnable) snprintf(sub, sizeof(sub), "on  %d:00 - %d:00", g_dimStart, g_dimEnd);
+      else snprintf(sub, sizeof(sub), "off");
+      setRow(list, y, "AUTO DIM  (NIGHT)", sub, C_LIGHT, true, [](lv_event_t *) { showDim(); });
+    }
+    setRow(list, y, "SCREEN COLOURS",
+           g_hiConUser == 1 ? "bright text  -  tap: light" : g_hiConUser == 2 ? "light  -  tap: standard" : "standard  -  tap: bright text", C_LIGHT,
+           false, [](lv_event_t *) {
+      g_hiCon = g_hiConUser = g_hiConUser == 0 ? 1 : g_hiConUser == 1 ? 2 : 0;  // standard -> bright text -> light
+      ui_settings_save();
+      showSettings();
+    });
+    if (ALS_FEATURE) {
+      char als[64];
+      if (g_alsCrashed) snprintf(als, sizeof(als), "camera stopped this boot (froze)");
+      else if (g_alsErr) snprintf(als, sizeof(als), "camera not available");
+      else snprintf(als, sizeof(als), "colour %d / normal from %d  -  now %d", g_alsTh, g_alsBriTh, (int)g_alsLuma);
+      setRow(list, y, "LIGHT SWITCH", als, C_LIGHT, true, [](lv_event_t *) { showAlsTh(); });
+    }
+  } else if (page == SP_NET) {
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
-    const bool up = dg.pan == 4;
-    setRow(list, y, "IPHONE HOTSPOT", up ? "linked over Bluetooth" : bluetti_dongle_is_on() ? "on  -  links by itself when there is no Wi-Fi" : "off  -  needs a USB Bluetooth dongle (trial)",
-           up || bluetti_dongle_is_on() ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showDongle(); });
+    auto row = [&](const char *title, const char *what, const char *now, uint32_t col, lv_event_cb_t cb, int data = 0) {
+      lv_obj_t *r = setRow(list, y, title, what, col, true, cb, LV_EVENT_CLICKED, (void *)(intptr_t)data);
+      lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    };
+    setSection(list, y, "Connect to the internet");
+    row("WI-FI", "choose a Wi-Fi network and enter its password", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT,
+        [](lv_event_t *) {  // the list fills by itself: no need to press SCAN first
+          if (!bluetti_wifi_scanning()) bluetti_wifi_scan_start();
+          g_wifiShownCount = -1;
+          showWifi();
+        });
+    row("WI-FI CHOICE", "home or phone: which one to use", WIFI_MODES[bluetti_wifi_mode() % 6], C_LIGHT, onSetPage, SP_WIFIMODE);
+    row("IPHONE HOTSPOT", "the iPhone's net over Bluetooth  (needs a USB dongle)", dg.pan == 4 ? "linked" : bluetti_dongle_is_on() ? "ON" : "OFF",
+        dg.pan == 4 ? C_GREEN : C_LIGHT, [](lv_event_t *) { showDongle(); });
+    setSection(list, y, "Use from other devices");
+    row("SHARE THE NET", "other devices use the internet through the Tab5", bluetti_share_running() ? "ON" : "OFF",
+        bluetti_share_running() ? C_GREEN : C_LIGHT, [](lv_event_t *) { showShare(); });
+    row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
+  } else if (page == SP_WIFIMODE) {
+    static const char *const WHAT[6] = {"always the home Wi-Fi", "always the phone's hotspot",
+                                        "home Wi-Fi when it is there, else the phone", "the phone when it is there, else home Wi-Fi",
+                                        "looks for the phone's hotspot all the time  (for the car)",
+                                        "Wi-Fi and the iPhone's Bluetooth together  (needs a USB dongle)"};
+    static const uint8_t ORDER[6] = {2, 5, 3, 0, 1, 4};
+    char now[96];
+    const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
+    snprintf(now, sizeof(now), "home: %s   phone: %s", m0[0] ? m0 : "-", m1[0] ? m1 : "-");
+    lbl(list, now, C_DIM, &lv_font_montserrat_20, 8, 6);
+    y = 42;
+    const int cur = bluetti_wifi_mode() % 6;
+    for (int k : ORDER) {
+      lv_obj_t *r = setRow(list, y, WIFI_MODES[k], WHAT[k], k == cur ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
+        bluetti_wifi_set_mode((int)(intptr_t)lv_event_get_user_data(e));
+        showSettings();
+      }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+      if (k == cur) lv_obj_align(lbl(r, "in use", C_GREEN, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    }
+  } else if (page == SP_UNITS) {
+    setRow(list, y, "UNIT PASSWORD",
+           bluetti_ble_common_is_set() ? "One password for all units  -  set" : "One password for all units  -  not set",
+           bluetti_ble_common_is_set() ? C_GREEN : C_LIGHT, true,
+           [](lv_event_t *) { g_cpwMsg[0] = 0; showCommonPw(); });
+
+    dongle_info_t dg;
+    bluetti_dongle_info(&dg);
     char us[64];
     if (dg.leUp) snprintf(us, sizeof(us), "on  -  %d units", dg.leLinks);
     else snprintf(us, sizeof(us), "%s", dg.leOn ? "on" : "off  -  needs a USB Bluetooth dongle (trial)");
     setRow(list, y, "BLUETTI OVER USB", us, dg.leUp ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showUsbBle(); });
-  }
-  {
-    char nk[24];
-    bluetti_logsend_nick(nk, sizeof(nk));
-    setRow(list, y, "NICKNAME", nk[0] ? nk : "not set  -  needed to send logs", nk[0] ? C_LIGHT : C_AMBER, true,
-           [](lv_event_t *) { g_nickBuf[0] = 0; g_nickMsg[0] = 0; showNick(false); });
-  }
-  {
-    int wt = 0, wa = -1;
-    bool has = bluetti_weather_home(nullptr, nullptr, nullptr, 0);
-    if (has && bluetti_weather_temp(&wt, &wa)) snprintf(sub, sizeof(sub), "now %.1f C", wt / 10.0);
-    else if (has && bluetti_weather_away()) snprintf(sub, sizeof(sub), "Set - read on the home Wi-Fi only");
-    else snprintf(sub, sizeof(sub), "%s", has ? "Set - waiting for the first reading" : "Not set");
-    setRow(list, y, "OUTSIDE TEMP", sub, has ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showZip(); });
-  }
-  setRow(list, y, "UNIT PASSWORD",
-         bluetti_ble_common_is_set() ? "One password for all units  -  set" : "One password for all units  -  not set",
-         bluetti_ble_common_is_set() ? C_GREEN : C_LIGHT, true,
-         [](lv_event_t *) { g_cpwMsg[0] = 0; showCommonPw(); });
-
-  setSection(list, y, "CLOCK & STORAGE");
-  {
-    struct tm nt;
-    if (nowTm(&nt)) strftime(sub, sizeof(sub), "%Y-%m-%d %H:%M", &nt);
-    else snprintf(sub, sizeof(sub), "not set");
-    setRow(list, y, "CLOCK", sub, C_LIGHT, true, onClockOpen);
-  }
-  if (g_sdOk) {
-    uint32_t mb = 0, fmb = 0;
-    espp::M5StackTab5::get().get_sd_card_info(&mb, &fmb);
-    snprintf(sub, sizeof(sub), "%u MB free", (unsigned)fmb);
+    {
+      char rs[64];
+      const bool s3 = bluetti_relay_up() && !bluetti_relay_is_dongle();
+      if (s3) snprintf(rs, sizeof(rs), "running  -  %d / %d units", bluetti_ble_relay_links(), bluetti_relay_max_links());
+      else snprintf(rs, sizeof(rs), "not connected  -  write its program here");
+      setRow(list, y, "CORES3 SUB UNIT", rs, s3 ? C_GREEN : C_LIGHT, true, onSubFwOpen);
+    }
+  } else if (page == SP_STORE) {
+    {
+      struct tm nt;
+      if (nowTm(&nt)) strftime(sub, sizeof(sub), "%Y-%m-%d %H:%M", &nt);
+      else snprintf(sub, sizeof(sub), "not set");
+      setRow(list, y, "CLOCK", sub, C_LIGHT, true, onClockOpen);
+    }
+    {
+      int wt = 0, wa = -1;
+      bool has = bluetti_weather_home(nullptr, nullptr, nullptr, 0);
+      if (has && bluetti_weather_temp(&wt, &wa)) snprintf(sub, sizeof(sub), "now %.1f C", wt / 10.0);
+      else if (has && bluetti_weather_away()) snprintf(sub, sizeof(sub), "Set - read on the home Wi-Fi only");
+      else snprintf(sub, sizeof(sub), "%s", has ? "Set - waiting for the first reading" : "Not set");
+      setRow(list, y, "OUTSIDE TEMP", sub, has ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showZip(); });
+    }
+    if (g_sdOk) {
+      uint32_t mb = 0, fmb = 0;
+      espp::M5StackTab5::get().get_sd_card_info(&mb, &fmb);
+      snprintf(sub, sizeof(sub), "%u MB free", (unsigned)fmb);
+    } else {
+      snprintf(sub, sizeof(sub), "not detected");
+    }
+    setRow(list, y, "SD CARD", sub, g_sdOk ? C_GREEN : C_DIM, g_sdOk, g_sdOk ? (lv_event_cb_t)[](lv_event_t *) { showSdFiles(); } : nullptr);
+    setRow(list, y, "BACKUP NOW", "settings and units -> SD card", g_sdOk ? C_LIGHT : C_DIM, false, onBackupNow);
+    setRow(list, y, "RESTORE", "hold: back from the SD card, then restart", g_sdOk ? C_AMBER : C_DIM, false,
+           onRestoreNow, LV_EVENT_LONG_PRESSED);
   } else {
-    snprintf(sub, sizeof(sub), "not detected");
+    setRow(list, y, "TAB5 CHARGING", g_qcEnable ? "on  -  hold to turn off" : "off  -  hold to turn on",
+           g_qcEnable ? C_GREEN : C_LIGHT, false, onQuickCharge, LV_EVENT_LONG_PRESSED);
+    setRow(list, y, "POWER SAVE",
+           bluetti_power_enabled() ? "on  -  full speed while in use  -  tap: off" : "off  -  always full speed  -  tap: on",
+           bluetti_power_enabled() ? C_GREEN : C_LIGHT, false, [](lv_event_t *) {
+             bluetti_power_set_enabled(!bluetti_power_enabled());
+             showSettings();
+           });
+    {
+      char nk[24];
+      bluetti_logsend_nick(nk, sizeof(nk));
+      setRow(list, y, "NICKNAME", nk[0] ? nk : "not set  -  needed to send logs", nk[0] ? C_LIGHT : C_AMBER, true,
+             [](lv_event_t *) { g_nickBuf[0] = 0; g_nickMsg[0] = 0; showNick(false); });
+    }
+    setRow(list, y, "DIAGNOSTICS", "register survey, frame log  (for development)", C_LIGHT, true,
+           [](lv_event_t *) { showDiag(); });
   }
-  setRow(list, y, "SD CARD", sub, g_sdOk ? C_GREEN : C_DIM, g_sdOk, g_sdOk ? (lv_event_cb_t)[](lv_event_t *) { showSdFiles(); } : nullptr);
-  setRow(list, y, "BACKUP NOW", "settings and units -> SD card", g_sdOk ? C_LIGHT : C_DIM, false, onBackupNow);
-  setRow(list, y, "RESTORE", "hold: back from the SD card, then restart", g_sdOk ? C_AMBER : C_DIM, false,
-         onRestoreNow, LV_EVENT_LONG_PRESSED);
-
-  setSection(list, y, "POWER & UPDATE");
-  setRow(list, y, "TAB5 CHARGING", g_qcEnable ? "on  -  hold to turn off" : "off  -  hold to turn on",
-         g_qcEnable ? C_GREEN : C_LIGHT, false, onQuickCharge, LV_EVENT_LONG_PRESSED);
-  setRow(list, y, "POWER SAVE",
-         bluetti_power_enabled() ? "on  -  full speed while in use  -  tap: off" : "off  -  always full speed  -  tap: on",
-         bluetti_power_enabled() ? C_GREEN : C_LIGHT, false, [](lv_event_t *) {
-           bluetti_power_set_enabled(!bluetti_power_enabled());
-           showSettings();
-         });
-  if (g_fwNew) snprintf(sub, sizeof(sub), "new version available");
-  else snprintf(sub, sizeof(sub), "now %s", bluetti_ota_version());
-  setRow(list, y, "FIRMWARE UPDATE", sub, g_fwNew ? C_AMBER : C_LIGHT, true, [](lv_event_t *) { showUpdate(); });
-  {
-    char rs[64];
-    const bool s3 = bluetti_relay_up() && !bluetti_relay_is_dongle();
-    if (s3) snprintf(rs, sizeof(rs), "running  -  %d / %d units", bluetti_ble_relay_links(), bluetti_relay_max_links());
-    else snprintf(rs, sizeof(rs), "not connected  -  write its program here");
-    setRow(list, y, "CORES3 SUB UNIT", rs, s3 ? C_GREEN : C_LIGHT, true, onSubFwOpen);
-  }
-  setRow(list, y, "DIAGNOSTICS", "register survey, frame log  (for development)", C_LIGHT, true,
-         [](lv_event_t *) { showDiag(); });
 
   lv_obj_update_layout(list);
   if (g_setScrollY > 0) lv_obj_scroll_to_y(list, g_setScrollY, LV_ANIM_OFF);

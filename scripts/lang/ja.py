@@ -713,3 +713,24 @@ JA.update({
  "Bluetooth carries about 0.5 Mbps: enough for small devices, not for video. Joined devices can open the Tab5's page.": "Bluetooth は約 0.5 Mbps です。小さな機器には十分ですが、動画には向きません。つないだ機器からは Tab5 の画面も開けます。",
 })
 JA.update({"Faster after a restart of the Tab5": "Tab5 を再起動すると、もっと速くなります"})
+JA.update({
+"NETWORK": "ネットワーク", "POWER & SUPPORT": "電源・サポート",
+"Wi-Fi, iPhone hotspot, sharing the net, Siri": "Wi-Fi、iPhone テザリング、ネットの中継、Siri",
+"brightness, volume, colours, when it goes dark": "明るさ、音量、画面の色、消えるまでの時間",
+"password, link over USB, CoreS3 sub unit": "号機のパスワード、USB での接続、CoreS3 子機",
+"clock, outside temperature, SD card, backup": "時計、外気温、SD カード、バックアップ",
+"charging the Tab5, power save, nickname, logs": "Tab5 の充電、省電力、ニックネーム、ログ",
+"Connect to the internet": "インターネットにつなぐ", "Use from other devices": "ほかの機器から使う",
+"choose a Wi-Fi network and enter its password": "つなぐ Wi-Fi を選んで、パスワードを入れる",
+"home or phone: which one to use": "自宅とスマホ、どちらの Wi-Fi を使うか",
+"the iPhone's net over Bluetooth  (needs a USB dongle)": "iPhone の回線を Bluetooth で使う（USB ドングルが必要）",
+"other devices use the internet through the Tab5": "ほかの機器が Tab5 を通してネットを使う",
+"operate it by voice or from the phone's browser": "声や、スマホのブラウザで操作する",
+"linked": "接続中", "in use": "使用中",
+"home: %s   phone: %s": "自宅: %s   スマホ: %s",
+"always the home Wi-Fi": "いつも自宅の Wi-Fi を使う", "always the phone's hotspot": "いつもスマホのテザリングを使う",
+"home Wi-Fi when it is there, else the phone": "自宅の Wi-Fi を優先。なければスマホ（迷ったらこれ）",
+"the phone when it is there, else home Wi-Fi": "スマホを優先。なければ自宅の Wi-Fi",
+"looks for the phone's hotspot all the time  (for the car)": "スマホのテザリングを探し続ける（車で使う人向け）",
+"Wi-Fi and the iPhone's Bluetooth together  (needs a USB dongle)": "Wi-Fi と iPhone の Bluetooth を同時に使う（USB ドングルが必要）",
+})

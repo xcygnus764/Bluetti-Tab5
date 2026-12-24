@@ -6,6 +6,7 @@
 
 #include "bluetti_ble.h"
 #include "bluetti_wifi.h"
+#include "bluetti_dongle.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -356,7 +357,16 @@ static void task(void *) {
     // WI-FI CHOICE "hotspot mode": the same moving between home and hotspot, with
     // or without calling the iPhone. The phone network is the hotspot by definition.
     const bool mode4 = bluetti_wifi_mode() == 4;
-    if (s_on || mode4) keep_alive(ms);
+    // The USB dongle links the iPhone over Bluetooth: the net goes that way (its
+    // Wi-Fi hotspot sleeps and only wakes with the screen, so it is not waited for).
+    // Wi-Fi is for home only: looked for every 30 s. The phone's Wi-Fi is taken only
+    // when Bluetooth has not come up for 45 s, never with the choice "home only".
+    const int wmode = bluetti_wifi_mode();
+    const bool btWay = bluetti_dongle_way();
+    static int64_t noBt = 0;
+    if (!btWay || bluetti_net_is_bt()) noBt = ms;
+    const bool smart = mode4 || btWay;
+    if (s_on || smart) keep_alive(ms);
     const bool pairing = ms < s_pairUntil;
     const bool wifiWay = s_method == 1;
     uint16_t c = s_conn;
@@ -365,7 +375,7 @@ static void task(void *) {
       ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
       continue;
     }
-    const int hs = mode4 ? (bluetti_wifi_saved(1)[0] ? 1 : -1) : bluetti_wifi_hotspot_slot();
+    const int hs = btWay ? 1 : mode4 ? (bluetti_wifi_saved(1)[0] ? 1 : -1) : bluetti_wifi_hotspot_slot();
     const bool online = bluetti_wifi_real();
     // Wi-Fi signal: a phone on our small network is the answer. It is remembered
     // after the network is taken down again (the phone needs its Wi-Fi back to
@@ -391,9 +401,10 @@ static void task(void *) {
     TetherIn in;
     in.ms = ms;
     const bool calls = s_on && known && (wifiWay || s_started);  // may call the iPhone
-    in.on = (calls || mode4) && hs >= 0 && !pairing;
-    in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0;
-    in.quick = mode4;
+    in.on = (calls || smart) && hs >= 0 && !pairing;
+    in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && wmode == 1);
+    in.quick = smart;
+    in.noHs = btWay && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]);
     // near home? Heard while on the hotspot (every 30 s) or while looking for it.
     static int64_t homeSeen = -1000000;
     static bool lastHs = false;
@@ -407,13 +418,13 @@ static void task(void *) {
     static int64_t btAt = 0;
     static bool btWas = false;
     const bool bt = bluetti_net_is_bt();
-    in.bt = bt && mode4;
+    in.bt = bt && smart;
     in.phoneNow = in.bt && !btWas;
     if (bt && !btWas) btAt = ms;
     btWas = bt;
-    in.relook = !mode4 ? 60000 : !bt ? 10000 : ms - btAt < 60000 ? 3000 : 15000;
+    in.relook = !smart ? 60000 : !bt ? 10000 : in.noHs ? 30000 : ms - btAt < 60000 ? 3000 : 15000;
     static bool btTold = true;
-    if (in.phoneNow) btTold = false;
+    if (in.phoneNow && !in.noHs) btTold = false;
     if (!btTold && ms - btAt > 60000) {
       btTold = true;
       if (bt) evlog("tether: 60 s after the Bluetooth link the phone's Wi-Fi is not on the air");
@@ -426,7 +437,7 @@ static void task(void *) {
     in.linked = linked;
     in.scan = bluetti_wifi_look_result();
     // a home network that is only just heard cannot be joined: not worth 25 s of trying
-    if (mode4 && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
+    if (smart && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
     TetherOut o = s_logic.step(in);
     if (!calls) o.adv = false;
     switch (o.act) {
@@ -638,7 +649,7 @@ void bluetti_tether_forget(void) {
 }
 void bluetti_tether_pause(bool on) {  // called about once a second
   s_pause = on;
-  if (bluetti_wifi_mode() == 4) start_task();
+  if (bluetti_wifi_mode() == 4 || bluetti_dongle_way()) start_task();
 }
 bool bluetti_tether_on_hotspot(void) { return s_onHs; }
 void bluetti_tether_go_home(void) { s_goHome = true; }

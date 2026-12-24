@@ -350,7 +350,7 @@ static void prefetch_task_body(void) {
 }
 static void prefetch_start(void) {
   if (s_pre == 1 || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) return;
-  if (!bluetti_wifi_real()) return;  // not over the Bluetooth hotspot: slow, and it is the phone's data
+  if (bluetti_wifi_state() != BW_CONNECTED) return;  // also over the Bluetooth hotspot (about a minute)
   // The check runs every 15 min: a version that failed 3 times rests for 3 h, so a
   // bad connection does not eat 5 MB again and again.
   static int tries = 0;

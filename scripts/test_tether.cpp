@@ -5,12 +5,12 @@
 struct World {
   bool home=false, homeWeak=false, hs=false, phone=false, shortcut=true, homeNear2=false;
   TetherLogic l; bool online=false, linked=false; int scan=0; int64_t scanAt=0, joinAt=-1; int join=0; int64_t hsAt=-1, advSince=-1;
-  int links=0, signals=0; int64_t t=0; bool paused=false; bool noHome=false; bool quick=false,near1=false,bt=false,btW=false; int64_t advMs=0;
+  int links=0, signals=0; int64_t t=0; bool paused=false; bool noHome=false; bool quick=false,near1=false,bt=false,btW=false,way=false; int64_t advMs=0; int noBtS=0,hsTry=0;
   void sec(int n){ for(int k=0;k<n;k++){ t+=1000;
     if(hsAt>=0&&t>=hsAt){hs=true;hsAt=-1;}
     if(online&&((join==1&&!home)||(join==2&&!hs)))online=false;
     int s = (t<scanAt)?-1:scan;
-    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick,bt&&!btW,bt,bt?2000:quick?10000:60000}; btW=bt;
+    TetherIn i={t,true,paused,!noHome,online,linked,s,near1,false,quick,bt&&!btW,bt,bt?2000:quick?10000:60000}; if(way){i.noHs=bt||noBtS<45; noBtS=bt?0:noBtS+1; i.relook=bt?30000:10000;} btW=bt; if(l.st==TS_TRY_HS)hsTry++;
     TetherOut o=l.step(i);
     if(o.act==TA_LOOK_HOME){scan=home;scanAt=t+2000;join=0;}
     if(o.act==TA_LOOK_HS){scan=hs;scanAt=t+2000;join=0;}
@@ -45,4 +45,8 @@ int main(){
   { World w; w.quick=true; w.hs=true; w.sec(20); CK(w.online); w.near1=true; w.hs=false; w.sec(30); CK(!w.online); w.bt=true; w.hs=true; w.sec(6); CK(w.online&&w.join==2); }  // Bluetooth link up near home: the phone's Wi-Fi at once
   { World w; w.quick=true; w.sec(60); w.bt=true; w.sec(40); w.hs=true; w.sec(12); CK(w.online&&w.join==2); }  // its Wi-Fi comes a little later
   { World w; w.quick=true; w.bt=true; w.sec(60); w.home=true; w.sec(40); CK(w.online&&w.join==1); }  // home is still found
+  { World w; w.quick=w.way=true; w.hs=true; w.sec(5); w.bt=true; w.sec(3600); CK(!w.online&&w.hsTry==0); w.home=true; w.sec(36); CK(w.online&&w.join==1); }  // the net goes over Bluetooth: never the phone's Wi-Fi, home within 36 s
+  { World w; w.quick=w.way=true; w.home=true; w.join=1; w.sec(60); w.bt=true; w.sec(5); w.home=false; w.hs=true; w.sec(300); CK(!w.online&&w.hsTry==0); w.home=true; w.sec(36); CK(w.online&&w.join==1); }  // drives off and comes back
+  { World w; w.quick=w.way=true; w.hs=true; w.sec(40); CK(!w.online); w.sec(30); CK(w.online&&w.join==2); }  // Bluetooth does not come up: the phone's Wi-Fi after all
+  { World w; w.quick=w.way=true; w.noHome=true; w.hs=true; w.bt=true; w.sec(600); CK(!w.online&&w.hsTry==0); }
   printf(bad?"%d NG\n":"all OK\n",bad); return bad; }

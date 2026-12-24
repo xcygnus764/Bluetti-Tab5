@@ -896,6 +896,7 @@ void bluetti_dongle_set_on(bool on) {
   nvs_commit(h);
   nvs_close(h);
 }
+bool bluetti_dongle_way(void) { return s_claimed && s_run && s_on && s_i.paired; }
 bool bluetti_dongle_present(void) { return s_claimed; }
 void bluetti_dongle_le_set_on(bool on) {
   s_leOn = on;

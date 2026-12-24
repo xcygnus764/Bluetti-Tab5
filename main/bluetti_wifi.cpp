@@ -2,6 +2,7 @@
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "bluetti_wifi.h"
+#include "bluetti_dongle.h"
 #include "bluetti_ble.h"  // bluetti_ble_is_quiet
 
 #include <cstdio>
@@ -149,7 +150,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         if (s_holdJoin) schedule_reconnect(3000);
         return;
       }
-      if (s_mode == 4 && s_autoPref >= 0 && s_state == BW_CONNECTED) {  // lost: the helper looks what is there
+      if ((s_mode == 4 || bluetti_dongle_way()) && s_autoPref >= 0 && s_state == BW_CONNECTED) {  // lost: the helper looks what is there
         s_state = BW_IDLE;
         return;
       }

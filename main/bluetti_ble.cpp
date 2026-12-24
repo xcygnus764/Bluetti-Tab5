@@ -31,6 +31,7 @@
 #include "nimble/nimble_port.h"
 #include "adv_read.h"
 #include "bluetti_tether.h"
+#include "bluetti_wifi.h"
 #include "bluetti_dongle.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -2638,7 +2639,9 @@ static void scan_tune(void) {
   int64_t now = esp_timer_get_time();
   if (now - at < 2000000LL) return;
   at = now;
-  const int64_t GIVE_UP = 300000000LL;  // a unit gone for 5 min: probably switched off, stop listening hard
+  // a unit gone for 5 min: probably switched off, stop listening hard. While other
+  // devices use the net through us 30 s: a hard scan takes a third of the C6's air.
+  const int64_t GIVE_UP = bluetti_share_clients() > 0 ? 30000000LL : 300000000LL;
   bool full = s_scanFullUi;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     if (!bluetti_ble_slot_valid(i) || (L[i].in_use && L[i].relay)) { missSince[i] = 0; continue; }  // the CoreS3 finds its own

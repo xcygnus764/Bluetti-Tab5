@@ -29,11 +29,16 @@ static void cfgMin(int mhz) {
   if (esp_pm_configure(&pm) == ESP_OK) s_min = mhz;
   else if (mhz != 40) cfgMin(40);  // the chip refused that step: the lowest one
 }
-static void wifiPs(bool deep) {
+// Wi-Fi power save: 0 none (other devices use our net), 1 normal, 2 deep (screen off).
+static void wifiPs(int level) {
   static int now = -1;
-  if (!bluetti_wifi_real() || now == (int)deep) return;
-  if (s_jobs > 0) return;  // a download sets its own (none)
-  if (esp_wifi_set_ps(deep ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM) == ESP_OK) now = deep;
+  if (s_jobs > 0) { now = -1; return; }  // a download sets its own, and puts "normal" back at its end
+  if (!(level == 0 ? bluetti_share_running() : bluetti_wifi_real()) || now == level) return;
+  const wifi_ps_type_t ps = level == 0 ? WIFI_PS_NONE : level == 2 ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
+  if (esp_wifi_set_ps(ps) == ESP_OK) {
+    if (level == 0 || now == 0) bluetti_share_note(level == 0);
+    now = level;
+  }
 }
 
 extern "C" void bluetti_power_begin(void) {
@@ -71,7 +76,8 @@ extern "C" void bluetti_power_job(bool on) {
 }
 extern "C" void bluetti_power_tick(unsigned idle_ms, bool screen_off) {
   if (!s_ui) return;
-  bool use = !s_on || (!screen_off && idle_ms < ECO_AFTER_MS);
+  const bool relay = bluetti_share_clients() > 0;  // passing the net on: no saving, or it gets slow
+  bool use = !s_on || relay || (!screen_off && idle_ms < ECO_AFTER_MS);
   if (use && !s_uiHeld) {
     esp_pm_lock_acquire(s_ui);
     s_uiHeld = true;
@@ -84,7 +90,7 @@ extern "C" void bluetti_power_tick(unsigned idle_ms, bool screen_off) {
     cfgMin(screen_off ? 40 : 90);
     ESP_LOGI(T, "screen %s: CPU min %d MHz", screen_off ? "off" : "on", s_min);
   }
-  if (s_on) wifiPs(screen_off);
+  wifiPs(relay ? 0 : s_on && screen_off ? 2 : 1);
   s_mode = s_jobs > 0 || s_uiHeld ? "MAX" : screen_off ? "SLEEP" : "ECO";
 }
 extern "C" void bluetti_power_set_enabled(bool on) {
@@ -97,7 +103,6 @@ extern "C" void bluetti_power_set_enabled(bool on) {
   }
   s_off = false;
   cfgMin(on ? 90 : 360);
-  if (!on) wifiPs(false);
 }
 extern "C" bool bluetti_power_enabled(void) { return s_on; }
 extern "C" const char *bluetti_power_mode(void) { return s_on ? s_mode : "MAX"; }

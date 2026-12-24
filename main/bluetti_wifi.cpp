@@ -722,6 +722,13 @@ void bluetti_share_set(bool on) {
 bool bluetti_share_on(void) { return s_share; }
 bool bluetti_share_running(void) { return s_shareUp; }
 int bluetti_share_clients(void) { return s_shareUp ? (int)s_apSta : 0; }
+void bluetti_share_note(bool fast) {
+  wifi_ap_record_t a;
+  if (!fast) wev("wifi: sharing: nobody joined, normal power save");
+  else if (bluetti_wifi_real() && esp_wifi_sta_get_ap_info(&a) == ESP_OK)
+    wev("wifi: sharing: %d joined, full speed (net over Wi-Fi, channel %d, %d dBm%s)", (int)s_apSta, a.primary, a.rssi, bluetti_bt_net_up() ? ", BT too" : "");
+  else wev("wifi: sharing: %d joined, full speed (net over %s)", (int)s_apSta, bluetti_bt_net_up() ? "BT" : "nothing");
+}
 const char *bluetti_share_ssid(void) { return s_shSsid; }
 const char *bluetti_share_pass(void) { return s_shPass; }
 const char *bluetti_share_error(void) { return s_shErr; }

@@ -748,3 +748,7 @@ JA.update({
 "plug the Bluetooth dongle into USB-A to use this": "USB-A に Bluetooth ドングルを挿すと使えます",
 "no dongle": "ドングルなし", "checking...": "確認中...",
 })
+JA.update({
+"With the dongle plugged in, units go over it by themselves. To keep one on the Tab5: UNITS > SETTINGS of the unit > LINK: TAB5.": "ドングルを挿すと、機器は自動でドングル側につながります。Tab5 本体につないだままにする機器は、機器一覧 > その機器の設定 >「接続：Tab5」にしてください。",
+"in use, no dongle": "使用中（ドングルなし）",
+})

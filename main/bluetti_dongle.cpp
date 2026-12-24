@@ -41,7 +41,7 @@ static volatile bool s_bye = false, s_leRest = false;
 static volatile int64_t s_pauseUntil = 0;
 static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
 static LeCore *s_le = nullptr;        // the BLE side, the same way
-static volatile bool s_leOn = false;
+static volatile bool s_leOn = true;  // BLUETTI over the dongle: on unless switched off
 static bool s_run = false;            // the set-up is through: events go to s_pan
 
 static usb_host_client_handle_t s_cl;

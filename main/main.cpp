@@ -4846,11 +4846,12 @@ static void showSettings() {
         lv_obj_align(lbl(r, "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
         continue;
       }
-      lv_obj_t *r = setRow(list, y, WIFI_MODES[k], WHAT[k], k == cur ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
+      lv_obj_t *r = setRow(list, y, WIFI_MODES[k], k == 5 && dg.state != DG_READY ? "plug the Bluetooth dongle into USB-A to use this" : WHAT[k], k == cur ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
         bluetti_wifi_set_mode((int)(intptr_t)lv_event_get_user_data(e));
         showSettings();
       }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
-      if (k == cur) lv_obj_align(lbl(r, "in use", C_GREEN, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+      if (k == cur && k == 5 && dg.state != DG_READY) lv_obj_align(lbl(r, "in use, no dongle", C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+      else if (k == cur) lv_obj_align(lbl(r, "in use", C_GREEN, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
   } else if (page == SP_UNITS) {
     setRow(list, y, "UNIT PASSWORD",
@@ -7239,7 +7240,7 @@ static void showUsbBle() {
   }
   y = y + 12 > 560 ? y + 12 : 560;
   if (y < 640) {
-    lv_obj_t *l = lbl(scr, "To move a unit to the dongle: UNITS > SETTINGS of the unit > LINK: USB. New units go there by themselves when the Tab5's own links are full.", C_LIGHT, &lv_font_montserrat_20, 250, y);
+    lv_obj_t *l = lbl(scr, "With the dongle plugged in, units go over it by themselves. To keep one on the Tab5: UNITS > SETTINGS of the unit > LINK: TAB5.", C_LIGHT, &lv_font_montserrat_20, 250, y);
     lv_obj_set_width(l, 1000);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
   }
@@ -8841,7 +8842,7 @@ static void uiMain(void *) {
   // keeps running even if the radio path isn't ready.
   if (updBoot) bluetti_ble_quiet(true);  // the radio path comes up as usual, but no scan and no stations
   bluetti_ble_start();
-  if (!updBoot) bluetti_dongle_boot();  // USB Bluetooth dongle: only if it is switched on
+  if (!updBoot) bluetti_dongle_boot();  // USB Bluetooth dongle: looked for unless both uses are switched off
   if (!updBoot) bluetti_c6_mem_start();  // the radio chip's own RAM, for the FIRMWARE screen
   if (!updBoot) bluetti_dpc_begin();
 

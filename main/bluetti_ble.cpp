@@ -627,7 +627,10 @@ static void free_link(Link &lk) {
 #define DIRECT_MAX (bluetti_c6_links())
 static const int64_t ROUTE_WAIT_US = 10000000;    // AUTO: the preferred side gets this long first
 static uint8_t s_route[BLUETTI_MAX_UNITS];        // bt_route_t per slot
-static bool s_prefer_relay = false;
+static bool s_prefSet = false, s_prefUser = false;  // chosen on the UNITS screen
+static volatile bool s_dgGood = false;            // a USB Bluetooth dongle is there and hears devices
+// AUTO units: which side first. Not chosen by hand: the dongle when it works, else the Tab5.
+static bool prefer_relay(void) { return s_prefSet ? s_prefUser : s_dgGood; }
 static int64_t s_boot_us = 0;
 static int64_t s_heard[BLUETTI_MAX_UNITS][2];     // last advert per slot: [0] Tab5, [1] CoreS3
 static portMUX_TYPE s_claim_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -659,11 +662,12 @@ static bool route_allows(int i, bool relay, int64_t now) {
   if (s_route[i] == BT_ROUTE_TAB5) return !relay && route_room(i, false);
   if (s_route[i] == BT_ROUTE_CORES3) return relay && route_room(i, true);
   if (!route_room(i, relay)) return false;
-  if (relay == s_prefer_relay) return true;
+  const bool pref = prefer_relay();
+  if (relay == pref) return true;
   // AUTO on the second choice: only when the first has no room or stays silent
-  if (s_prefer_relay && !bluetti_relay_up()) return now - s_boot_us > ROUTE_WAIT_US;
-  if (!route_room(i, s_prefer_relay)) return true;
-  int64_t t = s_heard[i][s_prefer_relay];
+  if (pref && !bluetti_relay_up()) return now - s_boot_us > ROUTE_WAIT_US;
+  if (!route_room(i, pref)) return true;
+  int64_t t = s_heard[i][pref];
   if (s_free_at[i] > t) t = s_free_at[i];
   if (s_boot_us > t) t = s_boot_us;
   return now - t > ROUTE_WAIT_US;
@@ -688,7 +692,7 @@ static void load_routes(void) {
     snprintf(k, sizeof(k), "r%d", i);
     if (nvs_get_i32(h, k, &v) == ESP_OK && v >= 0 && v <= 2) s_route[i] = (uint8_t)v;
   }
-  if (nvs_get_i32(h, "pref", &v) == ESP_OK) s_prefer_relay = v == 1;
+  if (nvs_get_i32(h, "pref", &v) == ESP_OK) { s_prefSet = true; s_prefUser = v == 1; }
   nvs_close(h);
 }
 static void save_route(const char *k, int v) {
@@ -2633,6 +2637,33 @@ static void cycle_note(int sd, int64_t us) {
     ui_event(-1, m, "");
   }
 }
+// Every ~2 s: a working dongle comes first for the AUTO units. One that is linked
+// to the Tab5 itself is let go, one at a time, so that the dongle can take it; not
+// taken within 10 s, the Tab5 takes it back, and it is left there for half an hour.
+static void dongle_prefer(void) {
+  static int64_t at = 0, goodSince = 0, lastMove = 0, moved[BLUETTI_MAX_UNITS] = {0};
+  const int64_t now = esp_timer_get_time();
+  if (now - at < 2000000LL) return;
+  at = now;
+  dongle_info_t d;
+  bluetti_dongle_info(&d);
+  const bool good = bluetti_relay_up() && bluetti_relay_is_dongle() && d.leUp && !d.leErr && !d.leDeaf && d.leAdv > 0;
+  if (good != s_dgGood) {
+    s_dgGood = good;
+    goodSince = now;
+    if (!s_prefSet) conn_log("AUTO units: %s first", good ? "the dongle" : "the Tab5");
+  }
+  if (!good || !prefer_relay() || now - goodSince < 5000000LL || now - lastMove < 15000000LL || s_connecting || s_quiet || s_shutdown) return;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    if (!slots[i].valid || s_route[i] != BT_ROUTE_AUTO || !L[i].in_use || L[i].relay || L[i].conn == BLE_HS_CONN_HANDLE_NONE || !L[i].handshake_done) continue;
+    if (moved[i] && now - moved[i] < 1800000000LL) continue;
+    if (!route_room(i, true)) return;
+    moved[i] = lastMove = now;
+    conn_log("unit %d: from the Tab5 to the dongle", i + 1);
+    bluetti_ble_disconnect(i);
+    return;
+  }
+}
 // Every ~2 s: should the scan listen hard (something to find) or lightly?
 static void scan_tune(void) {
   static int64_t at = 0, missSince[BLUETTI_MAX_UNITS] = {0}, childMiss = 0;
@@ -2684,6 +2715,7 @@ static void poll_task(void *arg) {
     }
     taskEXIT_CRITICAL(&s_dump_mux);
     if (dq >= 0) do_dump(dq);  // run it before the normal polling
+    if (sd == 0) dongle_prefer();
     if (sd == 0) scan_tune();  // hard or light scan, as needed
     if (sd == 0) {  // SD-card logs: one task is enough
       tlog_service();
@@ -3008,9 +3040,10 @@ void bluetti_ble_slot_set_route(int slot, bt_route_t r) {
   save_route(k, r);
   if (L[slot].in_use && r != BT_ROUTE_AUTO && L[slot].relay != (r == BT_ROUTE_CORES3)) bluetti_ble_disconnect(slot);
 }
-bool bluetti_ble_prefer_relay(void) { return s_prefer_relay; }
+bool bluetti_ble_prefer_relay(void) { return prefer_relay(); }
 void bluetti_ble_set_prefer_relay(bool on) {
-  s_prefer_relay = on;
+  s_prefUser = on;
+  s_prefSet = true;
   save_route("pref", on ? 1 : 0);
 }
 int bluetti_ble_slot_via(int slot) {

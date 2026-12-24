@@ -2,6 +2,7 @@
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "ch_pick.h"
+#include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "lwip/netif.h"
 #include "bluetti_wifi.h"

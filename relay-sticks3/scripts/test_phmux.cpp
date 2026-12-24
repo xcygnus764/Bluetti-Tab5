@@ -62,10 +62,10 @@ int main() {
     mbedtls_ctr_drbg_seed(&r, mbedtls_entropy_func, &e, nullptr, 0);
     CK(!mbedtls_x509_crt_parse(&own, (const uint8_t *)c.root.c_str(), c.root.size() + 1)); CK(!mbedtls_pk_parse_key(&pk, (const uint8_t *)c.rootKey.data(), c.rootKey.size(), nullptr, 0, mbedtls_ctr_drbg_random, &r));
     mbedtls_ssl_config_defaults(&g2, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT); mbedtls_ssl_conf_rng(&g2, mbedtls_ctr_drbg_random, &r);
-    mbedtls_ssl_conf_own_cert(&g2, &own, &pk); mbedtls_ssl_conf_ca_chain(&g2, &own, nullptr); mbedtls_ssl_conf_authmode(&g2, MBEDTLS_SSL_VERIFY_OPTIONAL); CK(!mbedtls_ssl_setup(&s, &g2));
+    mbedtls_ssl_conf_own_cert(&g2, &own, &pk); mbedtls_ssl_conf_ca_chain(&g2, &own, nullptr); mbedtls_ssl_conf_authmode(&g2, MBEDTLS_SSL_VERIFY_OPTIONAL); mbedtls_ssl_conf_cert_req_ca_list(&g2, 0); CK(!mbedtls_ssl_setup(&s, &g2));
     mbedtls_ssl_set_bio(&s, &p, [](void *x, const uint8_t *d, size_t n) -> int { Phone *q = (Phone *)x; q->tcp(0x10, q->ldp, q->lsp, std::string((const char *)d, n)); return (int)n; },
       [](void *x, uint8_t *d, size_t n) -> int { Phone *q = (Phone *)x; if (q->in.empty()) return MBEDTLS_ERR_SSL_WANT_READ; if (n > q->in.size()) n = q->in.size(); memcpy(d, q->in.data(), n); q->in.erase(0, n); return (int)n; }, nullptr);
-    PhTls t; CK(t.start(&m, c.host, c.hostKey)); int a = 0, b = 1;
+    PhTls t; CK(t.start(&m, c.host, c.hostKey)); printf("start -0x%x\n", -t.err); int a = 0, b = 1;
     for (int i = 0; i < 200 && (a == 0 || b); i++) { if (!a) a = t.step(); p.run(); if (b) b = mbedtls_ssl_handshake(&s); if (b && b != MBEDTLS_ERR_SSL_WANT_READ) break; }
     printf("tls client %d (-0x%x) server -0x%x, peer cert %s\n", a, -t.err, -b, mbedtls_ssl_get_peer_cert(&s) ? "yes" : "no"); CK(a == 1 && b == 0 && mbedtls_ssl_get_peer_cert(&s));
   }

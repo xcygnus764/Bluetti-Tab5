@@ -24,6 +24,7 @@ int main(){
  { W w; w.l.reset(2,-1,0); w.l.ch[0]=11; w.l.ch[1]=6; w.air[1]=w.inet[1]=1; w.run(8000); CK(w.on==1); w.quiet=false; w.air[0]=w.inet[0]=1; w.run(300000); CK(w.on==1); w.run(500000); CK(w.on==0); } // busy: goes back later
  { W w; w.l.reset(3,-1,0); w.air[2]=w.inet[2]=1; w.run(15000); CK(w.on==2); w.l.reset(2,1,w.t); CK(w.l.cur==1); w.l.reset(0,-1,w.t); w.on=-1; w.run(5000); CK(w.on<0); }
  { W w; w.l.reset(2,-1,0); w.l.calm=true; w.chn[0]=9; w.l.ch[1]=6; w.run(400000); CK(w.fulls==0&&w.on<0); w.air[0]=w.inet[0]=1; w.run(200000); CK(w.on==0&&w.fulls==0); }  // calm: one channel per look, still found
+ for(int two=0;two<2;two++){ W w; w.l.reset(1+two,-1,0); w.l.calm=true; w.l.ch[0]=11; w.air[0]=w.inet[0]=w.wrong[0]=1; w.run(1800000); CK(w.switches>=3&&w.switches<8); w.wrong[0]=0; w.run(600000); CK(w.on==0); }  // calm, wrong password: seldom
  for(int r=0;r<400;r++){ srand(r); W w; w.l.reset(1+rand()%3,-1,0); for(int k=0;k<60;k++){ for(int i=0;i<3;i++){ if(rand()%4==0)w.air[i]=!w.air[i]; if(rand()%4==0)w.inet[i]=!w.inet[i]; } w.quiet=rand()%2; w.clients=rand()%3; w.run(rand()%90000); if(!w.scanEnd&&!w.joinEnd&&rand()%8==0) w.act(w.l.go(w.t,rand()%4)); }
    for(int i=0;i<3;i++){w.air[i]=w.inet[i]=0;} w.air[w.l.n-1]=w.inet[w.l.n-1]=1; w.quiet=true; w.run(240000); CK(w.on==w.l.n-1); }
  puts(bads?"FAILED":"links all OK"); }

@@ -7,7 +7,8 @@
 // The looks go to one known channel only (0.1 s): a look at all channels throws the
 // stick's own devices out. All channels only now and then while nothing is joined.
 // calm = the net comes another way meanwhile (Bluetooth): never all channels at once,
-// but one per look, in turn with the known one.
+// but one per look, in turn with the known one. And one that could not be joined really
+// rests (1, 2, 4, 8 min): every try in vain takes the radio through all channels.
 #pragma once
 #include <stdint.h>
 struct Links {
@@ -34,7 +35,7 @@ struct Links {
     if (n <= 0) return {NONE, 0, 0};
     if (st == JOINING && now > at) { down(now); return {GIVE_UP, 0, 0}; }
     if (st == IDLE && now >= at) {
-      while (q < n && round < 1 && resting(q, now) && !all_rest(now)) q++;  // nothing else there: the resting ones too
+      while (q < n && resting(q, now) && (calm || (round < 1 && !all_rest(now)))) q++;  // nothing else there: the resting ones too
       if (q >= n) { end_round(now); return {NONE, 0, 0}; }
       const int every = clients > 0 ? 8 : 3;
       st = LOOKING;
@@ -81,7 +82,7 @@ struct Links {
     st = UP; upAt = okAt = now; homeAt = now + 60000; escAt = 0; fails = 0; pr = 0; q = 0; round = 0; full = false;
   }
   void down(int64_t now) {
-    if (st == JOINING) { fails++; if (cur >= 0 && n > 1) { bad[cur] = now + (60000LL << jf[cur]); if (jf[cur] < 6) jf[cur]++; } at = now + (fails < 6 ? 1000 : 4000); }
+    if (st == JOINING) { fails++; if (cur >= 0 && (n > 1 || calm)) { bad[cur] = now + (60000LL << (calm && jf[cur] > 3 ? 3 : jf[cur])); if (jf[cur] < 6) jf[cur]++; } at = now + (fails < 6 ? 1000 : 4000); }
     else { at = now + 300; round = 0; }
     st = IDLE; cur = -1; q = 0; pr = 0;
   }

@@ -635,7 +635,7 @@ static void power(bool on) {
 static bool may_feed() {
   int u, b;
   volts(&u, &b);
-  if (u < 3000 || b > 4000) return true;
+  if (u < 3000 || b > 2000) return true;  // the bus is measured through a divider: 5 V read as 2.8
   evlog("dongle: something else feeds the USB-C socket (USB %d mV, bus %d mV)", u, b);
   return false;
 }
@@ -675,7 +675,7 @@ static void task(void *) {
   s_pan->sendCmd = send_cmd;
   s_pan->sendAcl = send_acl;
   s_pan->saveKey = [](const uint8_t *, const uint8_t *) { save_all(); };
-  s_pan->log = [](const char *w, int v) { evlog("dongle: %s (%d)", w, v); };
+  s_pan->log = [](const char *w, int v) { if (!strncmp(w, "resting", 7) || !strcmp(w, "awake")) return; evlog("dongle: %s (%d)", w, v); };
   load_all();
   vTaskDelay(pdMS_TO_TICKS(3000));
   // Written from the Tab5 (or a computer) the cable is still in: wait until it is out,

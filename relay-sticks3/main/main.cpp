@@ -53,12 +53,14 @@
 #include "dongle.h"
 #define PROG "cores3-relay"
 #define POWER_IN "/DC"
+#define EXT_MIN 2000  // measured through a divider: 5 V read as 2.8
 #define OTA_DIR "cores3-relay"
 #define ITSELF "CoreS3"
 #define DG_HELP "<p><small>iPhone の登録は本体の画面で：画面を右へ進めて「BT テザリング」。Wi-Fi のネットの元が使えない間だけ、自動で BT テザリングに切り替わります。</small></p>"
 #else
 #define PROG "stick-relay"
 #define POWER_IN ""
+#define EXT_MIN 4000
 #define OTA_DIR "stick"
 #define ITSELF "スティック"
 #define DG_HELP ""
@@ -91,7 +93,7 @@ static volatile bool s_viaBt = false, s_btNet = false;  // CoreS3: the net goes 
 static const char *power_words() {  // for the page
   static char b[96];
   const int v = s_mvBat, x = s_mvExt;
-  snprintf(b, sizeof(b), "%s（電池 %d %%、%d.%02d V、外部 %d.%d V）", s_chg == 1 ? "充電中" : x > 4000 ? "外部電源" : "電池", (int)s_bat, v / 1000, v / 10 % 100, x / 1000, x / 100 % 10);
+  snprintf(b, sizeof(b), "%s（電池 %d %%、%d.%02d V）", s_chg == 1 ? "充電中" : x > 2000 ? "外部電源、充電は休み" : "電池だけ", (int)s_bat, v / 1000, v / 10 % 100);
   return b;
 }
 static void dongle_words(char *o, size_t n) {
@@ -464,7 +466,7 @@ let nsT='';async function ns(op,i){try{const o=op?{method:'POST',headers:{'Conte
 j.l.forEach((s,i)=>{const p=document.createElement('p');p.append((i+1)+'. '+s+(i==j.cur?'　← いまこれ':'')+'　');const b=(t,f)=>{const x=document.createElement('button');x.textContent=t;x.onclick=f;p.append(x,' ')};if(i!=j.cur)b('これにする',()=>ns('go',i));if(i)b('上へ',()=>ns('up',i));b('消す',()=>{if(confirm(s+' を消しますか？'))ns('del',i)});d.append(p)})}catch(e){}}
 async function scan(){$('l').textContent='さがしています…';try{await fetch('/scan?go=1')}catch(e){}for(let i=0;i<12;i++){await nap(1500);try{const j=await(await fetch('/scan')).json();if(j.busy)continue;$('l').textContent=j.l.length?'':'見つかりませんでした';
 for(const a of j.l){const b=document.createElement('button');b.className='n';b.textContent=a.s+'　'+a.r+' dBm';b.onclick=()=>{$('s').value=a.s;document.querySelectorAll('.n').forEach(x=>x.classList.remove('on'));b.classList.add('on');$('p').focus()};$('l').appendChild(b)}return}catch(e){}}$('l').textContent='見つかりませんでした。もう一度お試しください'}
-async function save(){if(!$('s').value){$('m').textContent='ネットワークをえらんでください';return}if($('p').value&&$('p').value.length<8){$('m').textContent='パスワードは 8 文字以上です';return}$('m').textContent='保存しています…';try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({s:$('s').value,p:$('p').value})});if(r.ok)$('p').value='';$('m').textContent=r.ok?'追加しました。一度 Wi-Fi が切れることがあります':await r.text()=='full'?'3 つまでです。どれか消してください':'保存できませんでした';ns()}catch(e){$('m').textContent='つなぎなおしています'}}
+async function save(){if(!$('s').value){$('m').textContent='ネットワークをえらんでください';return}if($('p').value&&$('p').value.length<8){$('m').textContent='パスワードは 8 文字以上です';return}$('m').textContent='保存しています…';try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({s:$('s').value,p:$('p').value})});if(r.ok)$('p').value='';$('m').textContent=r.ok?'追加しました。一度 Wi-Fi が切れることがあります':{full:'3 つまでです。どれか消してください',locked:'パスワードを入れてください'}[await r.text()]||'保存できませんでした';ns()}catch(e){$('m').textContent='つなぎなおしています'}}
 async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;const s=performance.now();const stop=setTimeout(()=>ac.abort(),ms);
 const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+'?x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();for(;;){const v=await d.read();if(v.done)break;got+=v.value.length;const t=performance.now();if(!t0&&t-s>1500){t0=t;base=got}}}}catch(e){}};
 await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}
@@ -573,6 +575,8 @@ static esp_err_t h_save(httpd_req_t *r) {
   if (!strcmp(s, s_ap)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "own");
   int k = 0;
   while (k < s_nn && strcmp(s_nets[k].s, s)) k++;
+  if (!p[0] && k < s_nn) strcpy(p, s_nets[k].p);  // "add" pressed again with the password box empty: it stays as it was
+  if (!p[0]) for (int i = 0; i < s_apsN; i++) if (!strcmp((const char *)s_aps[i].ssid, s) && s_aps[i].authmode != WIFI_AUTH_OPEN) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "locked");
   if (k >= Links::MAXN) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "full");
   Net x = {};
   strcpy(x.s, s);
@@ -639,7 +643,7 @@ static esp_err_t h_data(httpd_req_t *r) {  // as fast as it goes, 9 s at most
 }
 static esp_err_t h_log(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
-  std::string o = std::string("Stick Relay ") + FW_VER;
+  std::string o = std::string(PROG " ") + FW_VER;
   char b[200];
   snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, closed %u, answer %d ms\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_waits, (unsigned)s_drops, (unsigned)s_resets, (int)s_rtt);
@@ -822,7 +826,7 @@ static void draw() {
   wifi_ap_record_t a;
   if (s_joined && esp_wifi_sta_get_ap_info(&a) == ESP_OK) { v.ch = a.primary; v.rssi = a.rssi; }
   v.ap = s_ap; v.pass = s_apPass; v.host = HOST;
-  v.badPass = !s_joined && (s_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_AUTH_FAIL);
+  v.badPass = !s_joined && (s_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_HANDSHAKE_TIMEOUT || s_reason == WIFI_REASON_AUTH_FAIL || s_reason == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY);
 #ifdef CONFIG_RELAY_CORES3
   char w[64];
   dongle_words(w, sizeof(w));
@@ -1057,7 +1061,7 @@ extern "C" void app_main(void) {
         if (M5.Power.getExtOutput()) { M5.Power.setExtOutput(false); ev("Grove 5 V was on - switched off"); }
 #endif
         static int last = -2;
-        const int src = (s_mvUsb > 4000 ? 1 : 0) + (s_mvExt > 4000 ? 2 : 0) + (s_chg == 1 ? 4 : 0);
+        const int src = (s_mvUsb > 4000 ? 1 : 0) + (s_mvExt > EXT_MIN ? 2 : 0) + (s_chg == 1 ? 4 : 0);
         if (src != last) { last = src; ev("power: USB %d mV, Grove%s %d mV, battery %d mV, %s", (int)s_mvUsb, POWER_IN, (int)s_mvExt, (int)s_mvBat, s_chg == 1 ? "charging" : "not charging"); }
       }
       if (!okd && t > 30000) { okd = true; esp_ota_mark_app_valid_cancel_rollback(); }

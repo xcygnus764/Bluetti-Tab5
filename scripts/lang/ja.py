@@ -702,3 +702,13 @@ JA.update({
 })
 JA.update({"multihoming": "マルチホーミング（Wi-Fi＋BT）"})
 JA.update({"iPhone over Bluetooth:  http://%s/": "iPhone から BT 経由：http://%s/"})
+JA.update({
+ "SHARE THE NET": "ネットの中継", "on  -  %d devices": "オン - %d 台接続中",
+ "off  -  the Tab5's net for other devices": "オフ - Tab5 のネットをほかの機器でも使う",
+ "Other devices join the Tab5's own Wi-Fi and use its net: home Wi-Fi, the phone or Bluetooth, whichever works.": "ほかの機器を Tab5 の Wi-Fi につなぐと、自宅 Wi-Fi・スマホ・Bluetooth のうち使える回線でネットに出られます。",
+ "SHARING: ON": "中継：オン", "SHARING: OFF": "中継：オフ", "Wi-Fi name": "Wi-Fi の名前", "Password": "パスワード",
+ "%d of 4 devices joined": "接続中：%d 台（4台まで）", "goes out over: home Wi-Fi": "使っている回線：自宅 Wi-Fi",
+ "goes out over: the phone's Wi-Fi": "使っている回線：スマホの Wi-Fi", "goes out over: the phone, Bluetooth": "使っている回線：スマホ（Bluetooth）",
+ "no net at the moment": "今はネットにつながっていません", "Join by camera": "カメラで読み取って接続", "Did not start: %s": "始められません：%s", "Starting...": "準備しています…",
+ "Bluetooth carries about 0.5 Mbps: enough for small devices, not for video. Joined devices can open the Tab5's page.": "Bluetooth は約 0.5 Mbps です。小さな機器には十分ですが、動画には向きません。つないだ機器からは Tab5 の画面も開けます。",
+})

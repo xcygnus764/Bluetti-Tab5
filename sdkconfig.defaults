@@ -164,3 +164,6 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # bluetti.local also over the USB Bluetooth dongle; there is no Ethernet port
 CONFIG_MDNS_MAX_INTERFACES=4
 CONFIG_MDNS_PREDEF_NETIF_ETH=n
+# sharing the net (the Tab5's own Wi-Fi for other devices)
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y

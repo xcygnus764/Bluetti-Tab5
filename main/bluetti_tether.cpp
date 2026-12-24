@@ -435,7 +435,7 @@ static void task(void *) {
     in.phoneNow = in.bt && !btWas;
     if (bt && !btWas) btAt = ms;
     btWas = bt;
-    in.relook = !smart ? 60000 : !bt ? 10000 : in.noHs ? 30000 : ms - btAt < 60000 ? 3000 : 15000;
+    in.relook = !smart ? 60000 : !bt ? 10000 : in.noHs || bluetti_share_on() ? 30000 : ms - btAt < 60000 ? 3000 : 15000;
     static bool btTold = true;
     if (in.phoneNow && !in.noHs) btTold = false;
     if (!btTold && ms - btAt > 60000) {

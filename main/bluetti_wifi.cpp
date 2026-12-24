@@ -2,6 +2,7 @@
 #include <stdarg.h>
 #include "bluetti_web.h"  // ui_event: the Wi-Fi history goes to EVENTS.TXT
 #include "bluetti_wifi.h"
+#include "esp_random.h"
 #include "bluetti_dongle.h"
 #include "bluetti_ble.h"  // bluetti_ble_is_quiet
 
@@ -37,6 +38,9 @@ static volatile bool s_switching = false;  // do_connect is changing networks: i
 // the preferred one as soon as it is in range.
 static char s_cs[2][33] = {"", ""}, s_cp[2][65] = {"", ""};
 static int s_mode = 0;
+static volatile bool s_share = false, s_shareUp = false, s_shareBusy = false;
+static void share_load();
+static void share_apply();
 static esp_netif_dns_info_t s_dns[2] = {};
 static esp_netif_t *s_staIf = nullptr;
 static int s_cur = 0;  // the slot being used / tried now
@@ -365,6 +369,10 @@ void bluetti_wifi_begin(void) {
   ESP_LOGI(TAG, "wifi stack up");
 
   load_all();
+  if (!bluetti_ble_is_quiet()) {  // not during an update start
+    share_load();
+    if (s_share) share_apply();
+  }
   // Hotspot mode never joins blindly: the helper (bluetti_tether.cpp) looks which
   // of the two networks is there and joins that one. Not during an update start:
   // the helper rests then, the usual tries go between the two.
@@ -577,6 +585,7 @@ void bluetti_wifi_join(int slot) {
 // (made on this Tab5, never logged).
 bool bluetti_wifi_signal(bool on, const char *ssid, const char *pass) {
   if (!s_avail) return false;
+  if (s_share || s_shareUp || s_shareBusy) return !on;  // the Tab5's own network is in use for sharing
   if (on == s_apOn) return true;
   if (!on) {
     s_apOn = false;
@@ -608,4 +617,100 @@ bool bluetti_wifi_signal(bool on, const char *ssid, const char *pass) {
   wev("wifi: signal network on");
   return true;
 }
+// ---- sharing the net ----
+static char s_shSsid[24] = "", s_shPass[16] = "", s_shErr[64] = "";
+static void share_load() {
+  nvs_handle_t h;
+  if (nvs_open("share", NVS_READWRITE, &h) != ESP_OK) return;
+  size_t n = sizeof(s_shSsid);
+  if (nvs_get_str(h, "ssid", s_shSsid, &n) != ESP_OK) s_shSsid[0] = 0;
+  n = sizeof(s_shPass);
+  if (nvs_get_str(h, "pass", s_shPass, &n) != ESP_OK) s_shPass[0] = 0;
+  if (!s_shSsid[0] || strlen(s_shPass) < 8) {
+    static const char A[] = "abcdefghjkmnpqrstuvwxyz23456789";  // no look-alikes
+    uint8_t r[14];
+    esp_fill_random(r, sizeof(r));
+    snprintf(s_shSsid, sizeof(s_shSsid), "DisplayPlus-%02X%02X", r[12], r[13]);
+    for (int i = 0; i < 12; i++) s_shPass[i] = A[r[i] % (sizeof(A) - 1)];
+    s_shPass[12] = 0;
+    nvs_set_str(h, "ssid", s_shSsid);
+    nvs_set_str(h, "pass", s_shPass);
+    nvs_commit(h);
+  }
+  int32_t v = 0;
+  if (nvs_get_i32(h, "on", &v) == ESP_OK) s_share = v == 1;
+  nvs_close(h);
+}
+static void share_task(void *) {
+  while (s_share != s_shareUp && s_avail) {
+    if (!s_share) {
+      if (s_apNetif) esp_netif_napt_disable(s_apNetif);
+      esp_wifi_set_mode(WIFI_MODE_STA);
+      s_shareUp = false;
+      s_apSta = 0;
+      wev("wifi: sharing the net: off");
+      continue;
+    }
+    s_shErr[0] = 0;
+    if (!s_apNetif) s_apNetif = esp_netif_create_default_wifi_ap();
+    esp_err_t e = s_apNetif ? ESP_OK : ESP_ERR_NO_MEM;
+    if (e == ESP_OK) {  // the devices ask a public name server: it is reached over any of our nets
+      esp_netif_dhcps_stop(s_apNetif);
+      uint8_t offer = 1;
+      esp_netif_dhcps_option(s_apNetif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+      esp_netif_dns_info_t d = {};
+      d.ip.type = ESP_IPADDR_TYPE_V4;
+      d.ip.u_addr.ip4.addr = ESP_IP4TOADDR(8, 8, 8, 8);
+      esp_netif_set_dns_info(s_apNetif, ESP_NETIF_DNS_MAIN, &d);
+      esp_netif_dhcps_start(s_apNetif);
+      wifi_config_t c;
+      memset(&c, 0, sizeof(c));
+      snprintf((char *)c.ap.ssid, sizeof(c.ap.ssid), "%s", s_shSsid);
+      c.ap.ssid_len = (uint8_t)strlen(s_shSsid);
+      snprintf((char *)c.ap.password, sizeof(c.ap.password), "%s", s_shPass);
+      c.ap.channel = 6;  // while the Wi-Fi is joined somewhere: that network's channel
+      c.ap.authmode = WIFI_AUTH_WPA2_PSK;
+      c.ap.max_connection = 4;
+      c.ap.beacon_interval = 100;
+      s_apSta = 0;
+      e = esp_wifi_set_mode(WIFI_MODE_APSTA);
+      if (e == ESP_OK) e = esp_wifi_set_config(WIFI_IF_AP, &c);
+      for (int i = 0; i < 30 && e == ESP_OK && !esp_netif_is_netif_up(s_apNetif); i++) vTaskDelay(pdMS_TO_TICKS(100));
+      if (e == ESP_OK) e = esp_netif_napt_enable(s_apNetif);
+    }
+    if (e != ESP_OK) {
+      esp_wifi_set_mode(WIFI_MODE_STA);
+      s_share = false;  // not kept in NVS: tried again after a restart
+      snprintf(s_shErr, sizeof(s_shErr), "%s", esp_err_to_name(e));
+      wev("wifi: sharing the net did not start (%s)", s_shErr);
+      break;
+    }
+    s_shareUp = true;
+    wev("wifi: sharing the net: on");
+  }
+  s_shareBusy = false;
+  vTaskDelete(nullptr);
+}
+static void share_apply() {
+  if (s_shareBusy || !s_avail) return;
+  s_shareBusy = true;
+  if (xTaskCreate(share_task, "share", 4096, nullptr, 2, nullptr) != pdPASS) s_shareBusy = false;
+}
+void bluetti_share_set(bool on) {
+  if (!s_shSsid[0]) share_load();
+  s_share = on;
+  nvs_handle_t h;
+  if (nvs_open("share", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_i32(h, "on", on ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  share_apply();
+}
+bool bluetti_share_on(void) { return s_share; }
+bool bluetti_share_running(void) { return s_shareUp; }
+int bluetti_share_clients(void) { return s_shareUp ? (int)s_apSta : 0; }
+const char *bluetti_share_ssid(void) { return s_shSsid; }
+const char *bluetti_share_pass(void) { return s_shPass; }
+const char *bluetti_share_error(void) { return s_shErr; }
 int bluetti_wifi_signal_stations(void) { return s_apOn ? (int)s_apSta : 0; }

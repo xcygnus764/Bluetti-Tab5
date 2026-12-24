@@ -66,6 +66,15 @@ bool bluetti_wifi_joining(void);           // the helper's join is under way
 int bluetti_wifi_look_rssi(void);          // its signal, when it was there
 void bluetti_wifi_join(int slot);          // join it and keep trying (takes the hold)
 bool bluetti_wifi_signal(bool on, const char *ssid, const char *pass);  // the Tab5's own small network, as a signal to the iPhone
+// Share the net: the Tab5's own Wi-Fi for other devices. What they send goes out
+// over whatever net the Tab5 has at that moment (home, phone, Bluetooth).
+void bluetti_share_set(bool on);           // kept over a restart
+bool bluetti_share_on(void);
+bool bluetti_share_running(void);
+int bluetti_share_clients(void);
+const char *bluetti_share_ssid(void);      // made on this Tab5, never logged
+const char *bluetti_share_pass(void);
+const char *bluetti_share_error(void);
 int bluetti_wifi_signal_stations(void);    // phones on it now
 
 #ifdef __cplusplus

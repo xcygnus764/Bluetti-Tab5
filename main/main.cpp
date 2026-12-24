@@ -4104,6 +4104,7 @@ static void onRestoreNow(lv_event_t *) {
   }
 }
 static void showDim();  // auto night-dim sub-screen (defined below)
+static void showShare();   // the Tab5's own Wi-Fi: its net for other devices
 static void showUsbBle();  // BLUETTI units over the same dongle
 static void showDongle();  // iPhone hotspot over a USB Bluetooth dongle (defined below)
 static void showAlsTh();  // light switch level (defined below)
@@ -4751,6 +4752,12 @@ static void showSettings() {
       bluetti_wifi_set_mode((bluetti_wifi_mode() + 1) % 6);  // ... -> hotspot mode -> hybrid (Wi-Fi + Bluetooth) -> home only
       showSettings();
     });
+  }
+  {
+    char sh[64];
+    if (bluetti_share_running()) snprintf(sh, sizeof(sh), "on  -  %d devices", bluetti_share_clients());
+    else snprintf(sh, sizeof(sh), "off  -  the Tab5's net for other devices");
+    setRow(list, y, "SHARE THE NET", sh, bluetti_share_running() ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
   }
   setRow(list, y, "SIRI / WEB", "shortcut + web", C_LIGHT, true, [](lv_event_t *) { showSiri(); });
   {
@@ -7034,6 +7041,53 @@ static void dongleErr(char *b, size_t n, int e) {
   else if (e == 0x3000) snprintf(b, n, "No answer in time");
   else if (e >= 0x1000) snprintf(b, n, "The iPhone closed or refused the hotspot link (%s). Is Allow Others to Join on?", h);
   else snprintf(b, n, "Last time it ended with code %d", e);
+}
+static int shareSig() {
+  return (bluetti_share_running() ? 1 : 0) | (bluetti_share_on() ? 2 : 0) | bluetti_share_clients() << 2 | (bluetti_wifi_real() ? 64 : 0) | (bluetti_bt_net_up() ? 128 : 0) |
+         (bluetti_share_error()[0] ? 256 : 0);
+}
+static void showShare() {
+  g_pendingShow = showShare;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "SHARE THE NET", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  static int s_sig;
+  s_sig = shareSig();
+  const bool on = bluetti_share_on(), up = bluetti_share_running();
+  lv_obj_t *t = lbl(scr, "Other devices join the Tab5's own Wi-Fi and use its net: home Wi-Fi, the phone or Bluetooth, whichever works.", C_LIGHT, &lv_font_montserrat_20, 250, 122);
+  lv_obj_set_width(t, 1000);
+  lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+  static bool s_next;
+  s_next = !on;
+  clk(tetherBtn(scr, 250, 186, 300, on ? "SHARING: ON" : "SHARING: OFF", up ? C_GREEN : on ? C_AMBER : C_GRAY, true), [](lv_event_t *) { bluetti_share_set(s_next); }, LV_EVENT_CLICKED, nullptr);
+  char b[96];
+  if (up) {
+    lbl(scr, "Wi-Fi name", C_DIM, &lv_font_montserrat_20, 250, 280);
+    lbl(scr, bluetti_share_ssid(), C_GREEN, &lv_font_montserrat_28, 250, 306);
+    lbl(scr, "Password", C_DIM, &lv_font_montserrat_20, 250, 356);
+    lbl(scr, bluetti_share_pass(), C_GREEN, &lv_font_montserrat_28, 250, 382);
+    snprintf(b, sizeof(b), "%d of 4 devices joined", bluetti_share_clients());
+    lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 250, 440);
+    const char *way = bluetti_wifi_real() ? strncmp(bluetti_wifi_ip(), "172.20.10.", 10) ? "goes out over: home Wi-Fi" : "goes out over: the phone's Wi-Fi"
+                      : bluetti_net_is_bt() ? "goes out over: the phone, Bluetooth" : "no net at the moment";
+    lbl(scr, way, bluetti_wifi_state() == BW_CONNECTED ? C_SKY : C_AMBER, &lv_font_montserrat_28, 250, 484);
+    snprintf(b, sizeof(b), "WIFI:T:WPA;S:%s;P:%s;;", bluetti_share_ssid(), bluetti_share_pass());
+    lv_obj_t *qr = makeQr(scr, b, 8);
+    if (qr) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 880, 280);
+    lbl(scr, "Join by camera", C_DIM, &lv_font_montserrat_20, 900, 252);
+  } else if (bluetti_share_error()[0]) {
+    snprintf(b, sizeof(b), "Did not start: %s", bluetti_share_error());
+    lbl(scr, b, C_AMBER, &lv_font_montserrat_28, 250, 290);
+  } else if (on) lbl(scr, "Starting...", C_SKY, &lv_font_montserrat_28, 250, 290);
+  t = lbl(scr, "Bluetooth carries about 0.5 Mbps: enough for small devices, not for video. Joined devices can open the Tab5's page.", C_DIM, &lv_font_montserrat_20, 250, 620);
+  lv_obj_set_width(t, 1000);
+  lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+  g_screenTick = []() { if (shareSig() != s_sig && !uiBusy()) showShare(); };
 }
 // More BLUETTI units over the USB Bluetooth dongle: it stands in for the CoreS3
 // sub unit. Which unit goes over it: the unit's own page (LINK: USB).

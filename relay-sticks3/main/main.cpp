@@ -18,6 +18,9 @@
 #include <string>
 
 #include "esp_app_desc.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "mbedtls/md5.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -345,7 +348,7 @@ button,input{font-size:1rem;padding:12px;border-radius:10px;border:1px solid #3a
 <label><input type=checkbox style="width:auto" onchange="$('p').type=this.checked?'text':'password'"> パスワードを見る</label><br><button class=go onclick=save()>つなぐ</button> <span id=m></span>
 <h2>2. 速度テスト</h2><button class=go id=go onclick=test()>はじめる</button><p>スティック → この機器：<b id=b>-</b></p><p>インターネット → この機器：<b id=c>-</b></p>
 <h2>記録</h2><button onclick=log()>見る</button><pre id=g></pre>
-<h2>プログラムの更新</h2><input type=file id=f accept=".bin"><button onclick=up()>更新する</button> <span id=u></span>
+<h2>プログラムの更新</h2><button class=go id=nb onclick=net()>ネットから更新</button> <span id=nu></span><p><small>ファイルから更新（パソコン向け）</small></p><input type=file id=f><button onclick=up()>更新する</button> <span id=u></span>
 <script>
 const $=i=>document.getElementById(i),nap=t=>new Promise(r=>setTimeout(r,t)),mb=x=>x?(x/1000).toFixed(1)+' Mbps':'測れませんでした';
 async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.joined?(j.net?'インターネットに出られます':'iPhone につながりました。インターネットを確かめています'):(j.set?'iPhone をさがしています':'iPhone がまだ決まっていません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver}catch(e){}}
@@ -357,6 +360,8 @@ const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+'?x=
 await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}
 async function test(){$('go').disabled=true;$('b').textContent='測定中…';$('c').textContent='-';const b=await dl('/data',1,8000);$('b').textContent=mb(b);await nap(1000);$('c').textContent='測定中…';const c=await dl('https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/beta/bluetti-tab5.bin',3,10000);$('c').textContent=mb(c);try{await fetch('/st?b='+Math.round(b)+'&c='+Math.round(c))}catch(e){}$('go').disabled=false}
 async function log(){try{$('g').textContent=await(await fetch('/log')).text()}catch(e){}}
+async function net(){$('nb').disabled=true;$('nu').textContent='確かめています…';try{await fetch('/net',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}
+for(let i=0;i<200;i++){await nap(1000);try{const j=await(await fetch('/net')).json();if(j.st==1){$('nu').textContent='ダウンロード中 '+j.pct+'%';continue}$('nu').textContent=j.st==2?'もう最新です':j.st==3?'できました。再起動します。1 分ほどで Wi-Fi が戻ります':'更新できませんでした：'+j.why;break}catch(e){}}$('nb').disabled=false}
 async function up(){const f=$('f').files[0];if(!f)return;$('u').textContent='送っています…';try{const r=await fetch('/update',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});$('u').textContent=r.ok?'できました。再起動します':'書き込めませんでした：'+await r.text()}catch(e){$('u').textContent='途中で切れました'}}
 st();setInterval(st,3000)</script>)H";
 static esp_err_t h_root(httpd_req_t *r) {
@@ -520,9 +525,95 @@ static esp_err_t h_update(httpd_req_t *r) {
   s_rebootAt = NOW() + 1500;
   return ESP_OK;
 }
+// From GitHub, over the hotspot: app.txt = "<version> <size> <md5>" of stick-relay.bin
+#define OTA_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/stick/"
+static volatile int s_upSt = 0, s_upPct = 0;  // 0 idle, 1 busy, 2 up to date, 3 written, 4 failed
+static char s_upWhy[64] = "";
+static esp_http_client_handle_t gh_open(const char *leaf) {
+  char u[160];
+  snprintf(u, sizeof(u), OTA_BASE "%s?cb=%u", leaf, (unsigned)NOW());
+  esp_http_client_config_t c = {};
+  c.url = u;
+  c.crt_bundle_attach = esp_crt_bundle_attach;
+  c.timeout_ms = 15000;
+  esp_http_client_handle_t h = esp_http_client_init(&c);
+  if (h && esp_http_client_open(h, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(h);
+    if (esp_http_client_get_status_code(h) == 200) return h;
+  }
+  if (h) esp_http_client_cleanup(h);
+  return nullptr;
+}
+static const char *net_update() {  // nullptr = written
+  char l[96] = "", ver[24] = "", md[33] = "";
+  int size = 0;
+  esp_http_client_handle_t h = gh_open("app.txt");
+  if (!h) return "GitHub につながりません";
+  int n = esp_http_client_read_response(h, l, sizeof(l) - 1);
+  esp_http_client_cleanup(h);
+  if (n < 0) n = 0;
+  l[n] = 0;
+  const esp_partition_t *p = esp_ota_get_next_update_partition(nullptr);
+  if (!p || sscanf(l, "%23s %d %32[0-9a-f]", ver, &size, md) != 3 || strlen(md) != 32 || size < 100000 || size > (int)p->size) return "版のファイルが読めません";
+  if (!strcmp(ver, FW_VER)) { s_upSt = 2; return nullptr; }
+  h = gh_open("stick-relay.bin");
+  if (!h) return "ダウンロードできません";
+  esp_ota_handle_t o = 0;
+  char *b = (char *)malloc(4096);
+  const char *why = !b || esp_ota_begin(p, OTA_WITH_SEQUENTIAL_WRITES, &o) != ESP_OK ? "書き込みを始められません" : nullptr;
+  const bool begun = !why;
+  mbedtls_md5_context m;
+  mbedtls_md5_init(&m);
+  mbedtls_md5_starts(&m);
+  int got = 0;
+  while (!why && got < size) {
+    const int k = esp_http_client_read(h, b, 4096);
+    if (k <= 0) { why = "途中で切れました"; break; }
+    mbedtls_md5_update(&m, (uint8_t *)b, k);
+    if (esp_ota_write(o, b, k) != ESP_OK) why = "書き込めません";
+    got += k;
+    s_upPct = (int)((int64_t)got * 100 / size);
+  }
+  uint8_t d[16];
+  char x[33];
+  mbedtls_md5_finish(&m, d);
+  mbedtls_md5_free(&m);
+  for (int i = 0; i < 16; i++) snprintf(x + 2 * i, 3, "%02x", d[i]);
+  free(b);
+  esp_http_client_cleanup(h);
+  if (!why && (got != size || strcmp(x, md))) why = "中身が合いません";
+  if (why) { if (begun) esp_ota_abort(o); return why; }
+  esp_app_desc_t a;
+  if (esp_ota_end(o) != ESP_OK || esp_ota_get_partition_description(p, &a) != ESP_OK || strcmp(a.project_name, "stick-relay")) return "このスティック用ではありません";
+  if (esp_ota_set_boot_partition(p) != ESP_OK) return "切り替えられません";
+  s_upSt = 3;
+  return nullptr;
+}
+static esp_err_t h_net(httpd_req_t *r) {  // POST: start, GET: how it goes
+  if (!from_ap(r)) return ESP_OK;
+  if (r->method == HTTP_POST) {
+    char ct[40] = "";
+    if (httpd_req_get_hdr_value_str(r, "Content-Type", ct, sizeof(ct)) != ESP_OK || strncmp(ct, "application/json", 16)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "type");
+    if (s_upSt != 1 && s_upSt != 3) {
+      s_upPct = 0;
+      s_upWhy[0] = 0;
+      s_upSt = 1;
+      if (xTaskCreatePinnedToCore([](void *) {
+            const char *w = net_update();
+            if (w) { snprintf(s_upWhy, sizeof(s_upWhy), "%s", w); s_upSt = 4; ev("update from the net failed"); }
+            else if (s_upSt == 3) { ev("update written"); s_rebootAt = NOW() + 4000; }
+            vTaskDelete(nullptr);
+          }, "netup", 8192, nullptr, 3, nullptr, 1) != pdPASS) { s_upSt = 4; snprintf(s_upWhy, sizeof(s_upWhy), "メモリが足りません"); }
+    }
+  }
+  char b[120];
+  snprintf(b, sizeof(b), "{\"st\":%d,\"pct\":%d,\"why\":\"%s\"}", (int)s_upSt, (int)s_upPct, s_upWhy);
+  return json(r, b);
+}
 static void web_begin() {
   httpd_config_t c = HTTPD_DEFAULT_CONFIG();
   c.stack_size = 8192;
+  c.max_uri_handlers = 12;
   c.lru_purge_enable = true;
   c.recv_wait_timeout = 8;
   httpd_handle_t h = nullptr;
@@ -539,6 +630,8 @@ static void web_begin() {
   on("/data", HTTP_GET, h_data);
   on("/log", HTTP_GET, h_log);
   on("/update", HTTP_POST, h_update);
+  on("/net", HTTP_POST, h_net);
+  on("/net", HTTP_GET, h_net);
 }
 
 // ---------------- screen ----------------

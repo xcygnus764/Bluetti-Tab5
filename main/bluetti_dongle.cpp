@@ -470,6 +470,12 @@ static void nif_rx(const uint8_t *e, const uint8_t *d, int n) {
   if (esp_netif_receive(s_nif, b, n + 14, b) != ESP_OK) { /* freed by the stack */ }
 }
 static void nif_dns() {
+  if (bluetti_wifi_real()) {
+    char g[16];
+    snprintf(g, sizeof(g), "%d.%d.%d.%d", s_pan->gw[0], s_pan->gw[1], s_pan->gw[2], s_pan->gw[3]);
+    bluetti_wifi_dns(g);
+    return;
+  }
   esp_netif_dns_info_t dns = {};
   dns.ip.type = ESP_IPADDR_TYPE_V4;
   memcpy(&dns.ip.u_addr.ip4.addr, s_pan->gw, 4);
@@ -503,7 +509,7 @@ static bool nif_up() {
   if (esp_netif_set_ip_info(s_nif, &ip) != ESP_OK) return false;
   s_nifUp = true;
   esp_netif_action_connected(s_nif, nullptr, 0, nullptr);
-  if (!bluetti_wifi_real()) nif_dns();
+  nif_dns();
   char t[16];
   snprintf(t, sizeof(t), "%d.%d.%d.%d", s_pan->ip[0], s_pan->ip[1], s_pan->ip[2], s_pan->ip[3]);
   bluetti_wifi_bt_net(t);
@@ -706,7 +712,7 @@ static void run_link() {
       nif_pump();
       if (s_nifUp && ms >= dnsAt) {
         dnsAt = ms + 5000;
-        if (!bluetti_wifi_real()) nif_dns();  // the Wi-Fi may have left its own behind
+        nif_dns();  // the Wi-Fi may have left its own behind
         if (!s_mdnsOn) {                      // bluetti.local for the iPhone, once the web page is up
           esp_err_t e = mdns_register_netif(s_nif);
           if (e == ESP_OK || (e == ESP_ERR_INVALID_STATE && mdns_netif_action(s_nif, MDNS_EVENT_ENABLE_IP4) == ESP_OK)) {

@@ -37,6 +37,8 @@ static volatile bool s_switching = false;  // do_connect is changing networks: i
 // the preferred one as soon as it is in range.
 static char s_cs[2][33] = {"", ""}, s_cp[2][65] = {"", ""};
 static int s_mode = 0;
+static esp_netif_dns_info_t s_dns[2] = {};
+static esp_netif_t *s_staIf = nullptr;
 static int s_cur = 0;  // the slot being used / tried now
 static int64_t s_lastPrefScan = 0;
 static volatile bool s_prefScan = false;  // a background scan for the preferred network
@@ -218,6 +220,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
     snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
+    for (int i = 0; i < 2; i++)  // kept: setting an address on the Bluetooth net clears them for all (esp_netif)
+      if (esp_netif_get_dns_info(e->esp_netif, i ? ESP_NETIF_DNS_BACKUP : ESP_NETIF_DNS_MAIN, &s_dns[i]) != ESP_OK) s_dns[i] = {};
+    if (!s_dns[0].ip.u_addr.ip4.addr) {
+      s_dns[0].ip.type = ESP_IPADDR_TYPE_V4;
+      s_dns[0].ip.u_addr.ip4.addr = e->ip_info.gw.addr;
+    }
+    s_staIf = e->esp_netif;
     s_state = BW_CONNECTED;
     s_retry = 0;
     s_hold = false;
@@ -416,6 +425,19 @@ void bluetti_wifi_bt_net(const char *ip) {
   else s_btNet = false;
 }
 bool bluetti_wifi_real(void) { return s_state == BW_CONNECTED; }
+void bluetti_wifi_dns(const char *btGw) {
+  if (!s_staIf || s_state != BW_CONNECTED) return;
+  esp_netif_dns_info_t now = {}, b = s_dns[1];
+  if (!b.ip.u_addr.ip4.addr || b.ip.u_addr.ip4.addr == s_dns[0].ip.u_addr.ip4.addr) {
+    b = {};
+    b.ip.type = ESP_IPADDR_TYPE_V4;
+    b.ip.u_addr.ip4.addr = esp_ip4addr_aton(btGw);
+  }
+  if (esp_netif_get_dns_info(s_staIf, ESP_NETIF_DNS_MAIN, &now) != ESP_OK || now.ip.u_addr.ip4.addr != s_dns[0].ip.u_addr.ip4.addr)
+    esp_netif_set_dns_info(s_staIf, ESP_NETIF_DNS_MAIN, &s_dns[0]);
+  if (esp_netif_get_dns_info(s_staIf, ESP_NETIF_DNS_BACKUP, &now) != ESP_OK || now.ip.u_addr.ip4.addr != b.ip.u_addr.ip4.addr)
+    esp_netif_set_dns_info(s_staIf, ESP_NETIF_DNS_BACKUP, &b);
+}
 const char *bluetti_bt_net_ip(void) { return s_btIp; }
 bool bluetti_bt_net_up(void) { return s_btNet; }
 bool bluetti_net_is_bt(void) { return s_btNet && s_state != BW_CONNECTED; }

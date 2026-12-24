@@ -4605,7 +4605,9 @@ static void onQuickCharge(lv_event_t *) {
 // says what it is and what it is set to now; ">" rows open their own screen.
 static int g_setScrollY = 0;  // kept while the list is rebuilt after a change
 static lv_obj_t *g_setList = nullptr;
-static void onSetScroll(lv_event_t *e) { g_setScrollY = lv_obj_get_scroll_y((lv_obj_t *)lv_event_get_target(e)); }
+static void onSetScroll(lv_event_t *e) {  // not from the list that is just being taken away
+  if (lv_event_get_target(e) == g_setList) g_setScrollY = lv_obj_get_scroll_y(g_setList);
+}
 static void setSection(lv_obj_t *list, int &y, const char *t) {
   lbl(list, t, C_CYAN, &lv_font_montserrat_28, 8, y + 18);
   y += 66;
@@ -4678,7 +4680,8 @@ static int g_setPageY[SP_N] = {0};
 static void setGo(int page) {
   g_setPageY[g_setPage] = g_setScrollY;
   g_setPage = page;
-  g_setScrollY = page == SP_TOP || page == SP_NET ? g_setPageY[page] : 0;
+  g_setList = nullptr;
+  g_setScrollY = page == SP_TOP ? g_setPageY[page] : 0;  // the other lists open at their top
   showSettings();
 }
 static void setHome() { setGo(SP_TOP); }
@@ -4724,7 +4727,7 @@ static void showSettings() {
   g_setList = list;
   lv_obj_set_pos(list, 250, 128);
   lv_obj_set_size(list, 1010, 592);
-  lv_obj_set_scroll_snap_y(list, LV_SCROLL_SNAP_START);  // stop with a whole row at the top, not one cut in half
+  // no snapping: it let the list run on until its LAST row was at the top, the first ones out of sight
   lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(list, 0, 0);
   lv_obj_set_style_pad_all(list, 0, 0);
@@ -4825,9 +4828,9 @@ static void showSettings() {
   } else if (page == SP_WIFIMODE) {
     static const char *const WHAT[6] = {"always the home Wi-Fi", "always the phone's hotspot",
                                         "home Wi-Fi when it is there, else the phone", "the phone when it is there, else home Wi-Fi",
-                                        "looks for the phone's hotspot all the time  (for the car)",
+                                        "",
                                         "Wi-Fi and the iPhone's Bluetooth together  (needs a USB dongle)"};
-    static const uint8_t ORDER[6] = {2, 5, 3, 0, 1, 4};
+    static const uint8_t ORDER[5] = {2, 5, 3, 0, 1};  // 4, hotspot mode, is part of 5 now
     char now[96];
     const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
     snprintf(now, sizeof(now), "home: %s   phone: %s", m0[0] ? m0 : "-", m1[0] ? m1 : "-");
@@ -4914,7 +4917,8 @@ static void showSettings() {
   }
 
   lv_obj_update_layout(list);
-  if (g_setScrollY > 0) lv_obj_scroll_to_y(list, g_setScrollY, LV_ANIM_OFF);
+  if (y <= 592) lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLLABLE);  // all of it is on the screen
+  else if (g_setScrollY > 0) lv_obj_scroll_to_y(list, g_setScrollY, LV_ANIM_OFF);
 }
 
 // ---- outside temperature: home spot by postal code (SETUP > OUTSIDE TEMP) ----

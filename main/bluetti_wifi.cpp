@@ -276,7 +276,7 @@ static void load_all(void) {
     if (nvs_get_str(h, KP[k], s_cp[k], &b) != ESP_OK) s_cp[k][0] = 0;
   }
   int32_t m = 0;
-  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 5) s_mode = m;
+  if (nvs_get_i32(h, "mode", &m) == ESP_OK && m >= 0 && m <= 5) s_mode = m == 4 ? 5 : m;  // 4 (hotspot mode) is gone: 5 does the same, and more with a dongle
   if (nvs_get_i32(h, "hs", &m) == ESP_OK && (m == 0 || m == 1) && s_cs[m][0]) s_hs = m;
   nvs_close(h);
 }
@@ -433,6 +433,7 @@ void bluetti_wifi_tick(void) {
 int bluetti_wifi_mode(void) { return s_mode; }
 int bluetti_wifi_mode_child(void) { return s_mode >= 4 ? 2 : s_mode; }  // a CoreS3 knows 0 to 3 only
 void bluetti_wifi_set_mode(int m) {
+  if (m == 4) m = 5;
   if (m < 0 || m > 5) return;
   s_mode = m;
   nvs_handle_t h;

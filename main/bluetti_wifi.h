@@ -44,7 +44,7 @@ void bluetti_wifi_forget_slot(int slot);
 const char *bluetti_wifi_saved(int slot);  // saved SSID ("" if none)
 const char *bluetti_wifi_saved_pass(int slot);  // its password (only for handing to a paired CoreS3)
 int bluetti_wifi_slot(void);               // slot in use / being tried
-// 0 home only, 1 phone only, 2 home first, 3 phone first, 4 hotspot mode: home
+// 0 home only, 1 phone only, 2 home first, 3 phone first, 4 hotspot mode (no longer offered, read as 5): home
 // whenever it is in range, else the phone's hotspot, looked for all the time
 // (bluetti_tether.cpp moves between the two)
 // 5 hybrid: Wi-Fi as in 4, and the iPhone stays linked over Bluetooth (USB dongle)

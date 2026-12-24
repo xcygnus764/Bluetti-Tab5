@@ -39,6 +39,7 @@ static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
 static volatile bool s_bye = false, s_leRest = false;
+static volatile int64_t s_quietUntil = 0;  // speed test: neither the phone's link nor listening
 static volatile int64_t s_pauseUntil = 0;
 static PanCore *s_pan = nullptr;      // in PSRAM; only the dongle task touches it
 static LeCore *s_le = nullptr;        // the BLE side, the same way
@@ -652,7 +653,7 @@ static void le_pump(int64_t ms, bool on) {
     evlog("dongle: BLUETTI over the dongle %s", on ? "on" : "off");
   }
   if (!s_run) return;
-  e.setOn(on && !s_bye && !s_leRest);
+  e.setOn(on && !s_bye && !s_leRest && ms >= s_quietUntil);
   e.tick(ms);
   if (up && e.limit != max) { max = e.limit; bluetti_relay_alt_max(max); }
 }
@@ -756,7 +757,7 @@ static void run_link() {
     const int wm = bluetti_wifi_mode();  // "phone only" / "phone first" / "hybrid": the iPhone also at home
     const bool home = wm != 1 && wm != 3 && wm != 5 && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (s_bye) { c.setWant(false); continue; }
-    if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil);
+    if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil);
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
@@ -943,6 +944,7 @@ void bluetti_dongle_set_on(bool on) {
 bool bluetti_dongle_way(void) { return s_claimed && s_run && s_on && s_i.paired; }
 void bluetti_dongle_scan_rest(bool on) { s_leRest = on; }
 void bluetti_dongle_pause(int sec) { s_pauseUntil = sec ? esp_timer_get_time() / 1000 + sec * 1000 : 0; }
+void bluetti_dongle_quiet(int sec) { s_quietUntil = sec > 0 ? esp_timer_get_time() / 1000 + sec * 1000 : 0; }
 bool bluetti_dongle_present(void) { return s_claimed; }
 void bluetti_dongle_le_set_on(bool on) {
   s_leOn = on;

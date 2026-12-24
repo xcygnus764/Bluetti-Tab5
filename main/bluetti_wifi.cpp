@@ -398,10 +398,19 @@ static void do_connect(const char *ssid, const char *pass) {
   s_retry = 0;
   esp_wifi_connect();
 }
-bool bluetti_wifi_tx64(void) {
+// How wide the Wi-Fi sends. As the C6 comes it is 40 MHz: our dongle keeps off only the
+// 20 MHz of the channel, so its Bluetooth sat in the other half, next to the same
+// antenna. Two of three packets had to be sent again (nonchan 2026-12-24, C6 2.13.83);
+// the StickS3 relay, 20 MHz from the start, did 32 Mbps in the same place.
+static bool s_ht40 = false;
+static void width(wifi_interface_t f) {
+  const esp_err_t e = esp_wifi_set_bandwidth(f, s_ht40 ? WIFI_BW_HT40 : WIFI_BW_HT20);
+  if (e != ESP_OK) wev("wifi: %d MHz on the %s side refused (%s)", s_ht40 ? 40 : 20, f == WIFI_IF_AP ? "sharing" : "net", esp_err_to_name(e));
+}
+bool bluetti_wifi_ht40(void) {
   nvs_handle_t h;
   int32_t v = 0;
-  if (nvs_open("share", NVS_READONLY, &h) == ESP_OK) { nvs_get_i32(h, "tx64", &v); nvs_close(h); }
+  if (nvs_open("share", NVS_READONLY, &h) == ESP_OK) { nvs_get_i32(h, "ht40", &v); nvs_close(h); }
   return v == 1;
 }
 
@@ -451,14 +460,6 @@ void bluetti_wifi_begin(void) {
       ic.rx_ba_win = 32;
     }
   }
-  const bool tx64 = s_big && bluetti_wifi_tx64();
-  if (tx64) {  // trial: 64 send buffers as needed instead of 32 fixed ones
-    ic.tx_buf_type = 1;
-    ic.static_tx_buf_num = 0;
-    ic.cache_tx_buf_num = 0;
-    ic.dynamic_tx_buf_num = 64;
-    ic.feature_caps &= ~(uint64_t)CONFIG_FEATURE_CACHE_TX_BUF_BIT;
-  }
   e = esp_wifi_init(&ic);
   if (e != ESP_OK && s_big) {  // no room: the normal sizes
     wev("wifi: the big buffers were refused (%s), normal ones", esp_err_to_name(e));
@@ -466,7 +467,7 @@ void bluetti_wifi_begin(void) {
     esp_wifi_deinit();
     wifi_init_config_t nc = WIFI_INIT_CONFIG_DEFAULT();
     e = esp_wifi_init(&nc);
-  } else if (s_big) wev("wifi: big buffers for sharing (window %d%s)", (int)ic.rx_ba_win, tx64 ? ", 64 send buffers" : "");
+  } else if (s_big) wev("wifi: big buffers for sharing (window %d)", (int)ic.rx_ba_win);
   if (e != ESP_OK) {
     ESP_LOGW(TAG, "esp_wifi_init: %d (co-processor may be BLE-only)", e);
     return;
@@ -479,6 +480,8 @@ void bluetti_wifi_begin(void) {
     ESP_LOGW(TAG, "esp_wifi_start: %d", e);
     return;
   }
+  s_ht40 = bluetti_wifi_ht40();
+  width(WIFI_IF_STA);
   esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
   s_avail = true;
   s_state = BW_IDLE;
@@ -878,6 +881,7 @@ static void share_task(void *) {
         for (int i = 0; i < 30 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
         const char *at = "mode";
         e = esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (e == ESP_OK) width(WIFI_IF_AP);
         if (e == ESP_OK) { at = "settings"; e = esp_wifi_set_config(WIFI_IF_AP, &c); }
         if (e == ESP_OK) {
           at = "start";
@@ -938,13 +942,13 @@ void bluetti_wifi_free_note(bool f) {
   nvs_close(h);
   wev("wifi: next start with %s", f ? "the widest buffers (when sharing)" : "the usual buffers");
 }
-void bluetti_wifi_tx64_set(bool on) {
+void bluetti_wifi_ht40_set(bool on) {
   nvs_handle_t h;
   if (nvs_open("share", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i32(h, "tx64", on ? 1 : 0);
+  nvs_set_i32(h, "ht40", on ? 1 : 0);
   nvs_commit(h);
   nvs_close(h);
-  wev("wifi: from the next start with %s", on ? "64 send buffers (trial)" : "the usual send buffers");
+  wev("wifi: from the next start with %s", on ? "40 MHz wide (trial)" : "20 MHz wide");
 }
 int bluetti_wifi_channel(void) { return bluetti_wifi_real() ? (int)s_staCh : s_shareUp ? (int)s_shCh : 0; }
 void bluetti_share_note(bool fast) {

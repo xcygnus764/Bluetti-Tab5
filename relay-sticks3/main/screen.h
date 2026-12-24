@@ -1,6 +1,6 @@
 // The screen, 240 x 135. Apart from the rest so that it can be drawn on a computer too.
 struct View {
-  int page, clients, ch, rssi, bat;
+  int page, clients, ch, rssi, bat, cur;
   bool set, joined, net, badPass;
   float d, u, max;
   const char *ap, *pass, *host;
@@ -38,7 +38,7 @@ template <class C> static void paint(C &c, const View &v) {
     txt("A：次へ", 143, 114, D);
     return;
   }
-  const char *s = !v.set ? "iPhone が未設定" : v.net ? "中継しています" : v.joined ? "確認しています" : v.badPass ? "パスワード違い？" : "iPhone をさがす";
+  const char *s = !v.set ? "元が未設定" : v.net ? "中継しています" : v.joined ? "確認しています" : v.badPass ? "パスワード違い？" : "さがしています";
   txt(s, 6, 4, v.net ? G : Y);
   if (v.bat >= 0) {
     snprintf(b, sizeof(b), "電池%d%%", v.bat);
@@ -54,7 +54,7 @@ template <class C> static void paint(C &c, const View &v) {
   txt("Mbps", 14 + w, 50, D);
   snprintf(b, sizeof(b), "最高 %.1f   送り %.1f", v.max, v.u);
   txt(b, 6, 74, B);
-  if (v.joined) snprintf(b, sizeof(b), "iPhone %ddBm  ch%d  機器%d台", v.rssi, v.ch, v.clients);
+  if (v.joined) snprintf(b, sizeof(b), "回線%d %ddBm  ch%d  機器%d台", v.cur, v.rssi, v.ch, v.clients);
   else snprintf(b, sizeof(b), "機器%d台", v.clients);
   txt(b, 6, 94, W);
   txt("A：つなぎ方  B：画面を消す", 6, 115, D);

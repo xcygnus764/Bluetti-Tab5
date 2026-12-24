@@ -2,6 +2,10 @@
 //
 //   iPhone's hotspot  ->  StickS3  ->  iPad, Display Plus (Tab5), ...
 //
+// Up to three networks to get the internet from, the first one preferred (links.h).
+// The chip has no classic Bluetooth, so no Bluetooth tethering of its own: for that
+// the shared net of a Tab5 with the USB dongle is saved as the second one.
+//
 // One radio does both sides in turns, on the hotspot's channel. Made to find out
 // how much a chip that has nothing else to do can pass on (the Tab5: 6-7 Mbps).
 // No Bluetooth at all: even a light scan costs half of the speed.
@@ -31,6 +35,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "esp_private/wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/netif.h"
@@ -62,19 +67,31 @@ static void ev(const char *fmt, ...) {
 }
 
 // ---------------- settings ----------------
-static char s_up[33] = "", s_upPass[65] = "";       // the iPhone's hotspot
+#include "links.h"
+struct Net { char s[33], p[65]; uint8_t ch; };
+static Net s_nets[Links::MAXN] = {};                 // where the internet comes from, in order
+static volatile int s_nn = 0;
+static portMUX_TYPE s_netMux = portMUX_INITIALIZER_UNLOCKED;
+static Links s_lk;                                   // main loop only
 static char s_ap[33] = "", s_apPass[17] = "";       // the stick's own network
-static uint8_t s_ch = 6;                             // where the hotspot was last
+static uint8_t s_ch = 6;                             // where the preferred one was last: our channel at start-up
 static void nv_get(nvs_handle_t h, const char *k, char *v, size_t n) { if (nvs_get_str(h, k, v, &n) != ESP_OK) v[0] = 0; }
 static void load() {
   nvs_handle_t h;
   if (nvs_open("relay", NVS_READWRITE, &h) != ESP_OK) return;
-  nv_get(h, "up", s_up, sizeof(s_up));
-  nv_get(h, "upp", s_upPass, sizeof(s_upPass));
+  size_t z = sizeof(s_nets);
+  uint8_t c = 0;
+  if (nvs_get_blob(h, "nets", s_nets, &z) != ESP_OK || z != sizeof(s_nets)) {
+    memset(s_nets, 0, sizeof(s_nets));
+    nv_get(h, "up", s_nets[0].s, sizeof(s_nets[0].s));  // the first versions knew one
+    nv_get(h, "upp", s_nets[0].p, sizeof(s_nets[0].p));
+    if (nvs_get_u8(h, "ch", &c) == ESP_OK && c >= 1 && c <= 13) s_nets[0].ch = c;
+    if (s_nets[0].s[0]) { nvs_set_blob(h, "nets", s_nets, sizeof(s_nets)); nvs_erase_key(h, "up"); nvs_erase_key(h, "upp"); nvs_erase_key(h, "ch"); }
+  }
+  while (s_nn < Links::MAXN && s_nets[s_nn].s[0]) s_nn = s_nn + 1;
   nv_get(h, "ap", s_ap, sizeof(s_ap));
   nv_get(h, "app", s_apPass, sizeof(s_apPass));
-  nvs_get_u8(h, "ch", &s_ch);
-  if (s_ch < 1 || s_ch > 13) s_ch = 6;
+  if (s_nets[0].ch) s_ch = s_nets[0].ch;
   if (!s_ap[0] || strlen(s_apPass) < 8) {  // the radio is on: true random numbers
     static const char C[] = "abcdefghjkmnpqrstuvwxyz23456789";  // 31 of them, none that look alike
     auto rnd = [&](char *p, int n) { for (int i = 0; i < n;) { uint8_t r; esp_fill_random(&r, 1); if (r < 248) p[i++] = C[r % 31]; } p[n] = 0; };
@@ -88,18 +105,14 @@ static void load() {
   nvs_commit(h);
   nvs_close(h);
 }
-static void save_up() {
+static void save_nets() {
   nvs_handle_t h;
   if (nvs_open("relay", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_str(h, "up", s_up);
-  nvs_set_str(h, "upp", s_upPass);
-  nvs_commit(h);
-  nvs_close(h);
-}
-static void save_ch() {
-  nvs_handle_t h;
-  if (nvs_open("relay", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_u8(h, "ch", s_ch);
+  Net t[Links::MAXN];
+  portENTER_CRITICAL(&s_netMux);
+  memcpy(t, s_nets, sizeof(t));
+  portEXIT_CRITICAL(&s_netMux);
+  nvs_set_blob(h, "nets", t, sizeof(t));
   nvs_commit(h);
   nvs_close(h);
 }
@@ -132,11 +145,31 @@ static err_t IRAM_ATTR sta_out(struct netif *n, struct pbuf *p) {
   return e;
 }
 
+// ---------------- connections that died with a change of network ----------------
+#include "oldconn.h"
+static OldConn *s_old = nullptr;
+static volatile int64_t s_oldAt = 0;  // the last change
+static volatile uint32_t s_resets = 0;
+static netif_input_fn s_apInp = nullptr;
+static err_t ap_in(struct pbuf *p, struct netif *n) {  // everything a device sends
+  uint8_t a[54];
+  if (s_old && s_oldAt && NOW() - s_oldAt < 300000 && s_old->answer((const uint8_t *)p->payload, p->len, 0xC0A805, a)) {
+    esp_wifi_internal_tx(WIFI_IF_AP, a, sizeof(a));
+    s_resets = s_resets + 1;
+    pbuf_free(p);
+    return ERR_OK;
+  }
+  return s_apInp(p, n);
+}
+
 // ---------------- Wi-Fi ----------------
 static esp_netif_t *s_apIf, *s_staIf;
-static volatile bool s_joined = false, s_net = false, s_scanning = false, s_busy = false;
-static volatile int s_clients = 0, s_tries = 0, s_reason = 0, s_rtt = -1;
-static volatile int64_t s_nextTry = 0, s_apIn = 0;
+static volatile bool s_joined = false, s_net = false, s_scanning = false;
+static volatile int s_clients = 0, s_reason = 0, s_rtt = -1, s_cur = -1;
+static volatile int64_t s_apIn = 0;
+// from the event task to the main loop, which decides
+static volatile int s_evScan = -1, s_evDown = 0;  // channel it was found on (0 = not there); reason
+static volatile bool s_evUp = false, s_leaving = false;
 static char s_ip[16] = "";
 static wifi_ap_record_t s_aps[20];
 static uint16_t s_apsN = 0;
@@ -146,41 +179,46 @@ static void ap_ready() {  // after every start of the access point its interface
   if (!n || !netif_is_up(n)) return;
   if (!n->napt) ev("passing on: %s", esp_err_to_name(esp_netif_napt_enable(s_apIf)));
   if (n->linkoutput != ap_out) { s_apOut = n->linkoutput; n->linkoutput = ap_out; }
+  if (n->input != ap_in) { s_apInp = n->input; n->input = ap_in; }
 }
 static void sta_ready() {
   struct netif *n = (struct netif *)esp_netif_get_netif_impl(s_staIf);
   if (n && n->linkoutput != sta_out) { s_staOut = n->linkoutput; n->linkoutput = sta_out; }
 }
-// First a look for the hotspot, on the known channel only: a look at all channels
-// throws our own devices out. Now and then at all of them, the hotspot moves.
-static volatile bool s_look = false, s_found = false, s_full = false;
-static void look() {
-  if (!s_up[0]) return;
-  const int every = s_clients > 0 ? 8 : 3;
+static volatile bool s_look = false;
+static void look(int k, int ch) {
+  static char name[33];
+  portENTER_CRITICAL(&s_netMux);
+  memcpy(name, s_nets[k].s, sizeof(name));
+  portEXIT_CRITICAL(&s_netMux);
   wifi_scan_config_t sc = {};
-  sc.ssid = (uint8_t *)s_up;
-  sc.channel = s_full || s_tries % every == every - 1 ? 0 : s_ch;
+  sc.ssid = (uint8_t *)name;
+  sc.channel = ch;
   sc.scan_time.active.min = 60;
   sc.scan_time.active.max = 100;
-  s_full = false;
-  s_tries = s_tries + 1;
-  s_nextTry = NOW() + 6000;
+  s_evScan = -1;
   s_look = s_scanning = true;
-  if (esp_wifi_scan_start(&sc, false) != ESP_OK) s_look = s_scanning = false;
+  if (esp_wifi_scan_start(&sc, false) != ESP_OK) { s_look = s_scanning = false; s_evScan = 0; }
 }
-static void join() {
+static void join(int k, int ch) {
+  Net t;
+  portENTER_CRITICAL(&s_netMux);
+  t = s_nets[k];
+  portEXIT_CRITICAL(&s_netMux);
   wifi_config_t c = {};
-  strncpy((char *)c.sta.ssid, s_up, sizeof(c.sta.ssid));
-  strncpy((char *)c.sta.password, s_upPass, sizeof(c.sta.password));
-  c.sta.threshold.authmode = s_upPass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+  memcpy(c.sta.ssid, t.s, strlen(t.s));
+  memcpy(c.sta.password, t.p, strlen(t.p) > 63 ? 64 : strlen(t.p));
+  c.sta.threshold.authmode = t.p[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   c.sta.pmf_cfg.capable = true;
   c.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   c.sta.scan_method = WIFI_FAST_SCAN;
-  c.sta.channel = s_ch;  // where it was just seen
-  s_busy = true;
-  s_nextTry = NOW() + 15000;
+  c.sta.channel = ch;  // where it was just seen
+  s_evDown = 0;
+  s_evUp = false;
+  s_leaving = false;
+  s_cur = k;
   esp_wifi_set_config(WIFI_IF_STA, &c);
-  if (esp_wifi_connect() != ESP_OK) { s_busy = false; s_nextTry = NOW() + 3000; }
+  if (esp_wifi_connect() != ESP_OK) s_evDown = 1;
 }
 static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
   if (base == IP_EVENT) {
@@ -188,12 +226,11 @@ static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
       auto *e = (ip_event_got_ip_t *)data;
       snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
       s_joined = true;
-      s_busy = false;
-      s_tries = 0;
+      s_reason = 0;
+      s_evUp = true;
       wifi_ap_record_t a;
       if (esp_wifi_sta_get_ap_info(&a) == ESP_OK) {
-        if (a.primary != s_ch) { s_ch = a.primary; save_ch(); }
-        ev("hotspot joined: ch %d, %d dBm", a.primary, a.rssi);
+        ev("network %d joined: ch %d, %d dBm", s_cur + 1, a.primary, a.rssi);
       }
     }
     return;
@@ -201,11 +238,12 @@ static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
   switch (id) {
     case WIFI_EVENT_STA_DISCONNECTED: {
       auto *d = (wifi_event_sta_disconnected_t *)data;
-      if (s_joined || d->reason != s_reason) ev("hotspot %s (reason %d, %d dBm)", s_joined ? "lost" : "not joined", d->reason, d->rssi);
+      if (s_leaving) { s_joined = s_net = false; break; }  // we left it ourselves
+      if (s_joined || d->reason != s_reason) ev("network %d %s (reason %d, %d dBm)", s_cur + 1, s_joined ? "lost" : "not joined", d->reason, d->rssi);
       s_reason = d->reason;
-      s_joined = s_net = s_busy = false;
+      s_joined = s_net = false;
       s_ip[0] = 0;
-      s_nextTry = NOW() + (s_tries < 6 ? 1000 : 4000);
+      s_evDown = d->reason ? d->reason : 1;
       break;
     }
     case WIFI_EVENT_AP_START: s_clients = 0; break;
@@ -225,10 +263,8 @@ static void on_event(void *, esp_event_base_t base, int32_t id, void *data) {
         wifi_ap_record_t a[4];
         uint16_t n = 4;
         s_look = false;
-        if (esp_wifi_scan_get_ap_records(&n, a) == ESP_OK && n > 0) {  // the strongest comes first
-          if (a[0].primary != s_ch) { s_ch = a[0].primary; save_ch(); }
-          s_found = true;
-        } else s_nextTry = NOW() + (s_tries < 10 ? 1500 : 4000);
+        const bool ok = esp_wifi_scan_get_ap_records(&n, a) == ESP_OK && n > 0;  // the strongest comes first
+        s_evScan = ok ? a[0].primary : 0;
         s_scanning = false;
         break;
       }
@@ -284,7 +320,8 @@ static void wifi_begin() {
   esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
   esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
   esp_wifi_set_ps(WIFI_PS_NONE);
-  s_nextTry = NOW() + 500;
+  for (int i = 0; i < s_nn; i++) s_lk.ch[i] = s_nets[i].ch;
+  s_lk.reset(s_nn, -1, NOW());
 }
 // Is the internet there? A small question to a name server every 10 s. It also
 // keeps the hotspot from going to sleep for want of anybody using it.
@@ -315,7 +352,7 @@ static void net_task(void *) {
         ev("internet: no answer");
       }
     }
-    vTaskDelay(s_net ? 10000 : 1500);
+    vTaskDelay(s_net && !miss ? 10000 : 1500);
   }
 }
 
@@ -342,19 +379,21 @@ static const char PAGE[] = R"H(<!doctype html><html lang=ja><meta charset=utf-8>
 button,input{font-size:1rem;padding:12px;border-radius:10px;border:1px solid #3a5565;background:#111826;color:#e6f2f0;box-sizing:border-box}input{width:100%;margin:6px 0}button.go{border-color:#f5b53a;color:#f5b53a}
 .n{display:block;width:100%;text-align:left;margin:6px 0}.n.on{border-color:#5fd38a}pre{white-space:pre-wrap;font-size:12px;background:#111826;padding:10px;border-radius:8px}a{color:#9fd4df}small{color:#8aa}</style>
 <h1>スティック中継器</h1><p id=st>...</p>
-<h2>1. iPhone をえらぶ</h2><p><small>iPhone の「設定 → インターネット共有」を開いたままにして、「互換性を優先」をオンにしてください。</small></p>
+<h2>ネットの元（上から優先、3 つまで）</h2><div id=ns></div><p><small>上のものが使えないときは自動で下へ、直ったら上へ戻ります。2 番目に Tab5 の「ネットの中継」を入れると、iPhone の Wi-Fi が切れても Tab5 の Bluetooth テザリングで続きます。</small></p><h2>1. 追加する</h2><p><small>iPhone は「設定 → インターネット共有」を開いたままにして、「互換性を優先」をオンにしてください。</small></p>
 <button onclick=scan()>さがす</button><div id=l></div>
-<input id=s placeholder="ネットワーク名（iPhone の名前）" autocapitalize=off autocorrect=off><input id=p type=password placeholder="インターネット共有のパスワード" autocapitalize=off autocorrect=off autocomplete=off>
-<label><input type=checkbox style="width:auto" onchange="$('p').type=this.checked?'text':'password'"> パスワードを見る</label><br><button class=go onclick=save()>つなぐ</button> <span id=m></span>
+<input id=s placeholder="ネットワーク名" autocapitalize=off autocorrect=off><input id=p type=password placeholder="そのパスワード" autocapitalize=off autocorrect=off autocomplete=off>
+<label><input type=checkbox style="width:auto" onchange="$('p').type=this.checked?'text':'password'"> パスワードを見る</label><br><button class=go onclick=save()>追加する</button> <span id=m></span>
 <h2>2. 速度テスト</h2><button class=go id=go onclick=test()>はじめる</button><p>スティック → この機器：<b id=b>-</b></p><p>インターネット → この機器：<b id=c>-</b></p>
 <h2>記録</h2><button onclick=log()>見る</button><pre id=g></pre>
 <h2>プログラムの更新</h2><button class=go id=nb onclick=net()>ネットから更新</button> <span id=nu></span><p><small>ファイルから更新（パソコン向け）</small></p><input type=file id=f><button onclick=up()>更新する</button> <span id=u></span>
 <script>
 const $=i=>document.getElementById(i),nap=t=>new Promise(r=>setTimeout(r,t)),mb=x=>x?(x/1000).toFixed(1)+' Mbps':'測れませんでした';
-async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.joined?(j.net?'インターネットに出られます':'iPhone につながりました。インターネットを確かめています'):(j.set?'iPhone をさがしています':'iPhone がまだ決まっていません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver}catch(e){}}
+async function st(){try{const j=await(await fetch('/st')).json();$('st').textContent=(j.joined?(j.net?'インターネットに出られます':'つながりました。インターネットを確かめています'):(j.set?'ネットの元をさがしています':'ネットの元がまだありません'))+(j.joined?'（ch '+j.ch+'、'+j.rssi+' dBm）':'')+'　つないだ機器 '+j.n+' 台　版 '+j.ver}catch(e){}}
+let nsT='';async function ns(op,i){try{const o=op?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,i})}:{};const t=await(await fetch('/nets',o)).text();if(t==nsT)return;nsT=t;const j=JSON.parse(t),d=$('ns');d.textContent=j.l.length?'':'まだありません';
+j.l.forEach((s,i)=>{const p=document.createElement('p');p.append((i+1)+'. '+s+(i==j.cur?'　← いまこれ':'')+'　');const b=(t,f)=>{const x=document.createElement('button');x.textContent=t;x.onclick=f;p.append(x,' ')};if(i!=j.cur)b('これにする',()=>ns('go',i));if(i)b('上へ',()=>ns('up',i));b('消す',()=>{if(confirm(s+' を消しますか？'))ns('del',i)});d.append(p)})}catch(e){}}
 async function scan(){$('l').textContent='さがしています…';try{await fetch('/scan?go=1')}catch(e){}for(let i=0;i<12;i++){await nap(1500);try{const j=await(await fetch('/scan')).json();if(j.busy)continue;$('l').textContent=j.l.length?'':'見つかりませんでした';
 for(const a of j.l){const b=document.createElement('button');b.className='n';b.textContent=a.s+'　'+a.r+' dBm';b.onclick=()=>{$('s').value=a.s;document.querySelectorAll('.n').forEach(x=>x.classList.remove('on'));b.classList.add('on');$('p').focus()};$('l').appendChild(b)}return}catch(e){}}$('l').textContent='見つかりませんでした。もう一度お試しください'}
-async function save(){if(!$('s').value){$('m').textContent='iPhone をえらんでください';return}if($('p').value&&$('p').value.length<8){$('m').textContent='パスワードは 8 文字以上です';return}$('m').textContent='つないでいます…';try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({s:$('s').value,p:$('p').value})});if(r.ok)$('p').value='';$('m').textContent=r.ok?'保存しました。一度 Wi-Fi が切れることがあります':'保存できませんでした'}catch(e){$('m').textContent='つなぎなおしています'}}
+async function save(){if(!$('s').value){$('m').textContent='ネットワークをえらんでください';return}if($('p').value&&$('p').value.length<8){$('m').textContent='パスワードは 8 文字以上です';return}$('m').textContent='保存しています…';try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({s:$('s').value,p:$('p').value})});if(r.ok)$('p').value='';$('m').textContent=r.ok?'追加しました。一度 Wi-Fi が切れることがあります':await r.text()=='full'?'3 つまでです。どれか消してください':'保存できませんでした';ns()}catch(e){$('m').textContent='つなぎなおしています'}}
 async function dl(u,n,ms){const ac=new AbortController();let got=0,base=0,t0=0;const s=performance.now();const stop=setTimeout(()=>ac.abort(),ms);
 const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+'?x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();for(;;){const v=await d.read();if(v.done)break;got+=v.value.length;const t=performance.now();if(!t0&&t-s>1500){t0=t;base=got}}}}catch(e){}};
 await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}
@@ -363,7 +402,7 @@ async function log(){try{$('g').textContent=await(await fetch('/log')).text()}ca
 async function net(){$('nb').disabled=true;$('nu').textContent='確かめています…';try{await fetch('/net',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}
 for(let i=0;i<200;i++){await nap(1000);try{const j=await(await fetch('/net')).json();if(j.st==1){$('nu').textContent='ダウンロード中 '+j.pct+'%';continue}$('nu').textContent=j.st==2?'もう最新です':j.st==3?'できました。再起動します。1 分ほどで Wi-Fi が戻ります':'更新できませんでした：'+j.why;break}catch(e){}}$('nb').disabled=false}
 async function up(){const f=$('f').files[0];if(!f)return;$('u').textContent='送っています…';try{const r=await fetch('/update',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});$('u').textContent=r.ok?'できました。再起動します':'書き込めませんでした：'+await r.text()}catch(e){$('u').textContent='途中で切れました'}}
-st();setInterval(st,3000)</script>)H";
+st();ns();setInterval(()=>{st();ns()},3000)</script>)H";
 static esp_err_t h_root(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
   httpd_resp_set_type(r, "text/html; charset=utf-8");
@@ -387,7 +426,7 @@ static esp_err_t h_st(httpd_req_t *r) {
   wifi_ap_record_t a = {};
   if (s_joined) esp_wifi_sta_get_ap_info(&a);
   char b[200];
-  snprintf(b, sizeof(b), "{\"joined\":%d,\"net\":%d,\"set\":%d,\"ch\":%d,\"rssi\":%d,\"n\":%d,\"ver\":\"%s\"}", s_joined, s_net, s_up[0] ? 1 : 0, a.primary, a.rssi, (int)s_clients, FW_VER);
+  snprintf(b, sizeof(b), "{\"joined\":%d,\"net\":%d,\"set\":%d,\"ch\":%d,\"rssi\":%d,\"n\":%d,\"ver\":\"%s\"}", s_joined, s_net, s_nn > 0 ? 1 : 0, a.primary, a.rssi, (int)s_clients, FW_VER);
   return json(r, b);
 }
 static volatile bool s_wantScan = false;
@@ -435,6 +474,7 @@ static bool jstr(const char *b, const char *key, char *out, size_t n) {
   return *p == '"';
 }
 static volatile bool s_newUp = false;
+static volatile int s_goNet = -1;
 static esp_err_t h_save(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
   char ct[40] = "", b[512];
@@ -453,13 +493,55 @@ static esp_err_t h_save(httpd_req_t *r) {
   const char *t = nullptr;
   for (const char *x = b; (x = strstr(x, "\",\"p\":\"")); x++) t = x;
   if (!t || !jstr(t, "p", p, sizeof(p)) || (p[0] && strlen(p) < 8)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "password");
-  strcpy(s_up, s);
-  strcpy(s_upPass, p);
-  save_up();
-  ev("a hotspot was chosen");
+  if (!strcmp(s, s_ap)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "own");
+  int k = 0;
+  while (k < s_nn && strcmp(s_nets[k].s, s)) k++;
+  if (k >= Links::MAXN) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "full");
+  Net x = {};
+  strcpy(x.s, s);
+  strcpy(x.p, p);
+  for (int i = 0; i < s_apsN && !x.ch; i++) if (!strcmp((const char *)s_aps[i].ssid, s)) x.ch = s_aps[i].primary;
+  portENTER_CRITICAL(&s_netMux);
+  s_nets[k] = x;
+  if (k == s_nn) s_nn = s_nn + 1;
+  portEXIT_CRITICAL(&s_netMux);
+  save_nets();
+  ev("network %d saved", k + 1);
   httpd_resp_sendstr(r, "ok");
   s_newUp = true;
   return ESP_OK;
+}
+// GET: the saved networks. POST {"op":"del|up|go","i":0}
+static esp_err_t h_nets(httpd_req_t *r) {
+  if (!from_ap(r)) return ESP_OK;
+  if (r->method == HTTP_POST) {
+    char ct[40] = "", b[64];
+    if (httpd_req_get_hdr_value_str(r, "Content-Type", ct, sizeof(ct)) != ESP_OK || strncmp(ct, "application/json", 16)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "type");
+    const int n = httpd_req_recv(r, b, sizeof(b) - 1);
+    if (n <= 0) return ESP_FAIL;
+    b[n] = 0;
+    char op[6];
+    const char *q = strstr(b, "\"i\":");
+    const int i = q ? atoi(q + 4) : -1;
+    if (!jstr(b, "op", op, sizeof(op)) || i < 0 || i >= s_nn) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "what");
+    if (!strcmp(op, "go")) s_goNet = i;
+    else {
+      portENTER_CRITICAL(&s_netMux);
+      if (!strcmp(op, "up") && i > 0) { Net t = s_nets[i]; s_nets[i] = s_nets[i - 1]; s_nets[i - 1] = t; }
+      else if (!strcmp(op, "del")) {
+        for (int k = i; k + 1 < Links::MAXN; k++) s_nets[k] = s_nets[k + 1];
+        memset(&s_nets[Links::MAXN - 1], 0, sizeof(Net));
+        s_nn = s_nn - 1;
+      }
+      portEXIT_CRITICAL(&s_netMux);
+      save_nets();
+      ev("the list of networks was changed (%d)", (int)s_nn);
+      s_newUp = true;
+    }
+  }
+  std::string o = "{\"cur\":" + std::to_string(s_joined ? (int)s_cur : -1) + ",\"l\":[";
+  for (int i = 0; i < s_nn; i++) o += (i ? ",\"" : "\"") + esc(s_nets[i].s) + "\"";
+  return json(r, o + "]}");
 }
 static esp_err_t h_data(httpd_req_t *r) {  // as fast as it goes, 9 s at most
   if (!from_ap(r)) return ESP_OK;
@@ -481,9 +563,9 @@ static esp_err_t h_data(httpd_req_t *r) {  // as fast as it goes, 9 s at most
 static esp_err_t h_log(httpd_req_t *r) {
   if (!from_ap(r)) return ESP_OK;
   std::string o = std::string("Stick Relay ") + FW_VER;
-  char b[160];
-  snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, answer %d ms\n\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
-           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_waits, (unsigned)s_drops, (int)s_rtt);
+  char b[200];
+  snprintf(b, sizeof(b), "\nstart reason %d, free %u (lowest %u), PSRAM %u, waits %u, drops %u, closed %u, answer %d ms\n\n", (int)esp_reset_reason(), (unsigned)esp_get_free_internal_heap_size(),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_waits, (unsigned)s_drops, (unsigned)s_resets, (int)s_rtt);
   o += b;
   const unsigned n = s_logN, from = n > 80 ? n - 80 : 0;
   for (unsigned i = from; i < n; i++) {
@@ -613,7 +695,7 @@ static esp_err_t h_net(httpd_req_t *r) {  // POST: start, GET: how it goes
 static void web_begin() {
   httpd_config_t c = HTTPD_DEFAULT_CONFIG();
   c.stack_size = 8192;
-  c.max_uri_handlers = 12;
+  c.max_uri_handlers = 14;
   c.lru_purge_enable = true;
   c.recv_wait_timeout = 8;
   httpd_handle_t h = nullptr;
@@ -627,6 +709,8 @@ static void web_begin() {
   on("/st", HTTP_GET, h_st);
   on("/scan", HTTP_GET, h_scan);
   on("/save", HTTP_POST, h_save);
+  on("/nets", HTTP_GET, h_nets);
+  on("/nets", HTTP_POST, h_nets);
   on("/data", HTTP_GET, h_data);
   on("/log", HTTP_GET, h_log);
   on("/update", HTTP_POST, h_update);
@@ -642,7 +726,8 @@ static float s_mbD = 0, s_mbU = 0, s_mbMax = 0;
 static void draw() {
   View v = {};
   v.page = s_page;
-  v.set = s_up[0];
+  v.set = s_nn > 0;
+  v.cur = s_joined ? s_cur + 1 : 0;
   v.joined = s_joined;
   v.net = s_net;
   v.clients = s_clients;
@@ -657,6 +742,7 @@ static void draw() {
 }
 
 extern "C" void app_main(void) {
+  s_old = (OldConn *)heap_caps_calloc(1, sizeof(OldConn), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   s_log = (char (*)[112])heap_caps_calloc_prefer(80, 112, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
   esp_err_t e = nvs_flash_init();
   if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) { nvs_flash_erase(); nvs_flash_init(); }
@@ -675,7 +761,7 @@ extern "C" void app_main(void) {
   wifi_begin();
   web_begin();
   xTaskCreatePinnedToCore(net_task, "net", 4096, nullptr, 3, nullptr, 1);
-  if (!s_up[0]) s_page = 1;
+  if (!s_nn) s_page = 1;
   ev("started, version %s, reason %d", FW_VER, (int)esp_reset_reason());
 
   int64_t sec = NOW(), touched = NOW();
@@ -685,7 +771,7 @@ extern "C" void app_main(void) {
     vTaskDelay(20);
     const int64_t t = NOW();
     M5.update();
-    // A: next page. B: screen off / on. B held 5 s: forget the iPhone.
+    // A: next page. B: screen off / on. B held 5 s: forget all networks.
     const bool any = M5.BtnA.wasPressed() || M5.BtnB.wasPressed();
     if (any) touched = t;
     if (M5.BtnA.wasClicked()) {
@@ -693,11 +779,14 @@ extern "C" void app_main(void) {
       redraw = true;
     }
     if (M5.BtnB.wasClicked()) { dark = !dark; redraw = true; }
-    if (M5.BtnB.pressedFor(5000) && s_up[0]) {
-      s_up[0] = s_upPass[0] = 0;
-      save_up();
-      ev("the hotspot was forgotten");
-      esp_wifi_disconnect();
+    if (M5.BtnB.pressedFor(5000) && s_nn) {
+      portENTER_CRITICAL(&s_netMux);
+      memset(s_nets, 0, sizeof(s_nets));
+      s_nn = 0;
+      portEXIT_CRITICAL(&s_netMux);
+      save_nets();
+      ev("all networks were forgotten");
+      s_newUp = true;
       s_page = 1;
       dark = false;
       redraw = true;
@@ -708,20 +797,53 @@ extern "C" void app_main(void) {
     const int want = dark ? 0 : dim ? 30 : 110;
     if (want != lit) { lit = want; M5.Display.setBrightness(want); }
 
-    if (s_newUp) {
+    // ---- which network ----
+    auto act = [&](Links::Act a) {
+      if (a.d == Links::SCAN) look(a.k, a.ch);
+      else if (a.d == Links::JOIN) join(a.k, a.ch);
+      else if (a.d == Links::LEAVE_JOIN) {
+        ev("network %d instead of %d", a.k + 1, s_cur + 1);
+        s_leaving = true;
+        esp_wifi_disconnect();
+        for (int i = 0; i < 25 && s_joined; i++) vTaskDelay(20);
+        vTaskDelay(50);
+        join(a.k, a.ch);
+      } else if (a.d == Links::GIVE_UP) { s_leaving = true; esp_wifi_disconnect(); }
+    };
+    if (s_newUp && !s_look) {
       s_newUp = false;
-      s_tries = 0;
-      s_full = true;  // its channel is not known: a look at all of them first
+      // still on one that is in the list (with the same password)? Then it stays
+      wifi_config_t c = {};
+      esp_wifi_get_config(WIFI_IF_STA, &c);
+      int keep = -1;
+      for (int i = 0; i < s_nn; i++) {
+        s_lk.ch[i] = s_nets[i].ch;
+        if (s_joined && !strncmp((char *)c.sta.ssid, s_nets[i].s, 32) && !strncmp((char *)c.sta.password, s_nets[i].p, 64)) keep = i;
+      }
+      if (keep < 0) { s_leaving = true; esp_wifi_disconnect(); }
+      s_cur = keep;
       s_reason = 0;
-      s_busy = false;
-      esp_wifi_disconnect();
-      s_nextTry = t + 800;
-      s_page = 0;
+      s_evUp = false;
+      s_evDown = 0;
+      s_evScan = -1;
+      s_lk.reset(s_nn, keep, t);
       redraw = true;
     }
-    if (s_wantScan && !s_scanning) {
-      if (s_busy) { esp_wifi_disconnect(); s_busy = false; vTaskDelay(100); }
-      s_nextTry = t + 6000;
+    if (s_evScan >= 0) { const int c = s_evScan; s_evScan = -1; act(s_lk.scanned(t, c > 0, c)); }
+    if (s_evUp) {
+      s_evUp = false;
+      s_lk.joined(t);
+      s_lk.after_join(t);
+      if (s_apIf) { esp_netif_napt_disable(s_apIf); esp_netif_napt_enable(s_apIf); }  // what it knew of the other network
+      if (s_old) s_old->clear();
+      s_oldAt = t;
+      wifi_ap_record_t a;
+      if (s_cur >= 0 && s_cur < s_nn && esp_wifi_sta_get_ap_info(&a) == ESP_OK && s_nets[s_cur].ch != a.primary) { s_nets[s_cur].ch = a.primary; save_nets(); }
+      redraw = true;
+    }
+    if (s_evDown) { s_evDown = 0; s_lk.down(t); redraw = true; }
+    if (s_goNet >= 0 && !s_look) { const int k = s_goNet; s_goNet = -1; if (!s_joined || k != s_cur) act(s_lk.go(t, k)); }
+    if (s_wantScan && !s_scanning && s_lk.st != Links::JOINING) {
       s_apsN = 0;
       wifi_scan_config_t sc = {};
       sc.scan_time.active.min = 60;
@@ -730,8 +852,7 @@ extern "C" void app_main(void) {
       s_wantScan = false;
       if (esp_wifi_scan_start(&sc, false) != ESP_OK) s_scanning = false;
     }
-    if (s_found) { s_found = false; if (!s_joined && s_up[0]) join(); }
-    else if (!s_joined && s_up[0] && !s_scanning && !s_wantScan && t >= s_nextTry) look();
+    if (!s_scanning && !s_wantScan) act(s_lk.step(t, s_net, s_clients, s_mbD + s_mbU < 0.3f));
     if (s_rebootAt && t >= s_rebootAt) esp_restart();
 
     if (t - sec >= 1000) {

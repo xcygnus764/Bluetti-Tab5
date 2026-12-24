@@ -4743,7 +4743,7 @@ static void showSettings() {
            showWifi();
          });
   {
-    static const char *const MODES[6] = {"home only", "phone only", "home first", "phone first", "hotspot mode", "hybrid"};
+    static const char *const MODES[6] = {"home only", "phone only", "home first", "phone first", "hotspot mode", "multihoming"};
     char wm[96];
     const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
     snprintf(wm, sizeof(wm), "%s  -  home: %s  phone: %s", MODES[bluetti_wifi_mode() % 6], m0[0] ? m0 : "-", m1[0] ? m1 : "-");

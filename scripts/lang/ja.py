@@ -734,3 +734,17 @@ JA.update({
 "looks for the phone's hotspot all the time  (for the car)": "スマホのテザリングを探し続ける（車で使う人向け）",
 "Wi-Fi and the iPhone's Bluetooth together  (needs a USB dongle)": "Wi-Fi と iPhone の Bluetooth を同時に使う（USB ドングルが必要）",
 })
+JA.update({
+"HOME WI-FI": "自宅の Wi-Fi", "PHONE WI-FI": "スマホの Wi-Fi",
+"WI-FI & HOTSPOT": "Wi-Fi・テザリング", "BT HOTSPOT": "BT テザリング",
+"home, phone, Bluetooth, sharing: set up each one": "自宅、スマホ、BT テザリング、中継の設定",
+"Wi-Fi, BT hotspot, sharing the net, Siri": "Wi-Fi、BT テザリング、ネットの中継、Siri",
+"the router at home: choose it and enter its password": "家のルーターを選んで、パスワードを入れる",
+"the phone's hotspot: choose it and enter its password": "スマホのテザリングを選んで、パスワードを入れる",
+"not set": "未設定", "saved: %s": "保存中: %s", "nothing saved yet": "まだ保存していません",
+})
+JA.update({
+"the iPhone's net over Bluetooth": "iPhone の回線を Bluetooth で使う",
+"plug the Bluetooth dongle into USB-A to use this": "USB-A に Bluetooth ドングルを挿すと使えます",
+"no dongle": "ドングルなし", "checking...": "確認中...",
+})

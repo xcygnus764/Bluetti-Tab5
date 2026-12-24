@@ -3825,8 +3825,7 @@ static void onWifiForget(lv_event_t *) {
   bluetti_wifi_forget_slot(g_wifiSlot);
   g_wifiSel[0] = 0;
   g_wifiPw[0] = 0;
-  if (g_wifiSelLbl) setTxt(g_wifiSelLbl, "AP: (none)", &lv_font_montserrat_28);
-  refreshPwLabel();
+  showWifi();  // "saved:" too
 }
 static void onWifiReveal(lv_event_t *) {
   g_wifiReveal = !g_wifiReveal;
@@ -3909,7 +3908,7 @@ static void showWifi() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "WI-FI", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, g_wifiSlot ? "PHONE WI-FI" : "HOME WI-FI", C_CYAN, &lv_font_montserrat_48, 250, 56);
   g_wifiStatusLbl = nullptr;
   g_wifiSelLbl = nullptr;
   g_wifiPwLbl = nullptr;
@@ -3970,16 +3969,19 @@ static void showWifi() {
   lv_obj_t *cnl = lbl(cn, "CONNECT", C_CYAN, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(cnl);
   clk(cn, onWifiConnect, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *fg = panel(scr, 970, 288, 130, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_t *fg = panel(scr, 980, 288, 270, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_t *fgl = lbl(fg, "FORGET", C_AMBER, &lv_font_montserrat_28, 0, 0);
   lv_obj_center(fgl);
   clk(fg, onWifiForget, LV_EVENT_CLICKED, nullptr);
-  // which saved network CONNECT / FORGET work on (tap to switch)
-  lv_obj_t *sl = panel(scr, 1110, 288, 150, 60, 0x0C141B, g_wifiSlot ? C_AMBER : C_GREEN);
-  lv_obj_set_style_border_width(sl, 2, 0);
-  lv_obj_t *sll = lbl(sl, g_wifiSlot ? "PHONE" : "HOME", g_wifiSlot ? C_AMBER : C_GREEN, &lv_font_montserrat_28, 0, 0);
-  lv_obj_center(sll);
-  clk(sl, [](lv_event_t *) { g_wifiSlot = !g_wifiSlot; showWifi(); }, LV_EVENT_CLICKED, nullptr);
+  {  // what is kept now (FORGET drops it)
+    char sv[64];
+    const char *n = bluetti_wifi_saved(g_wifiSlot);
+    if (n[0]) snprintf(sv, sizeof(sv), "saved: %s", n);
+    else snprintf(sv, sizeof(sv), "nothing saved yet");
+    lv_obj_t *l = lbl(scr, sv, C_DIM, &lv_font_montserrat_20, 700, 74);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(l, 540, 26);
+  }
 
   // self-drawn keypad at the bottom
   drawKeypad(scr);
@@ -4670,8 +4672,8 @@ static void onLangToggle(lv_event_t *) {
 // SETTINGS is a short list of topics; each opens the list of its own rows. All of
 // it is one screen with a page number, so a row that calls showSettings() after a
 // change, or a sub-screen's BACK, lands on the list it was opened from.
-enum { SP_TOP, SP_SCREEN, SP_NET, SP_UNITS, SP_STORE, SP_POWER, SP_WIFIMODE, SP_N };
-static const char *const SP_NAME[SP_N] = {"SETTINGS", "SCREEN & SOUND", "NETWORK", "BLUETTI", "CLOCK & STORAGE", "POWER & SUPPORT", "WI-FI CHOICE"};
+enum { SP_TOP, SP_SCREEN, SP_NET, SP_UNITS, SP_STORE, SP_POWER, SP_WIFIMODE, SP_WIFI, SP_N };
+static const char *const SP_NAME[SP_N] = {"SETTINGS", "SCREEN & SOUND", "NETWORK", "BLUETTI", "CLOCK & STORAGE", "POWER & SUPPORT", "WI-FI CHOICE", "WI-FI & HOTSPOT"};
 static int g_setPageY[SP_N] = {0};
 static void setGo(int page) {
   g_setPageY[g_setPage] = g_setScrollY;
@@ -4688,7 +4690,7 @@ static int setSig() {  // what the rows of the open page show and can change by 
   int t = 0, a = -1;
   const bool temp = bluetti_weather_temp(&t, &a);
   return shareSig() | (bluetti_wifi_state() == BW_CONNECTED ? 1 << 12 : 0) | (d.pan == 4 ? 1 << 13 : 0) | (d.leUp ? 1 << 14 : 0) | (d.leLinks & 15) << 15 |
-         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0);
+         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0) | (bluetti_wifi_real() ? 1 << 21 : 0) | (bluetti_wifi_slot() == 1 ? 1 << 22 : 0) | ((int)d.state & 7) << 23;
 }
 static void showSettings() {
   g_pendingShow = showSettings;
@@ -4708,7 +4710,7 @@ static void showSettings() {
   if (page != SP_TOP) {
     lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
     lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE ? SP_NET : SP_TOP); }, nullptr);
+    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE || g_setPage == SP_WIFI ? SP_NET : SP_TOP); }, nullptr);
   }
   static int s_sig;
   s_sig = setSig();
@@ -4739,7 +4741,7 @@ static void showSettings() {
       lv_obj_t *r = setRow(list, y, SP_NAME[p], what, col, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)p);
       if (now[0]) lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     };
-    topic(SP_NET, "Wi-Fi, iPhone hotspot, sharing the net, Siri", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_AMBER);
+    topic(SP_NET, "Wi-Fi, BT hotspot, sharing the net, Siri", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_AMBER);
     topic(SP_SCREEN, "brightness, volume, colours, when it goes dark", "", C_LIGHT);
     topic(SP_UNITS, "password, link over USB, CoreS3 sub unit", "", C_LIGHT);
     topic(SP_STORE, "clock, outside temperature, SD card, backup", "", C_LIGHT);
@@ -4782,26 +4784,43 @@ static void showSettings() {
       setRow(list, y, "LIGHT SWITCH", als, C_LIGHT, true, [](lv_event_t *) { showAlsTh(); });
     }
   } else if (page == SP_NET) {
-    dongle_info_t dg;
-    bluetti_dongle_info(&dg);
     auto row = [&](const char *title, const char *what, const char *now, uint32_t col, lv_event_cb_t cb, int data = 0) {
       lv_obj_t *r = setRow(list, y, title, what, col, true, cb, LV_EVENT_CLICKED, (void *)(intptr_t)data);
       lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     };
-    setSection(list, y, "Connect to the internet");
-    row("WI-FI", "choose a Wi-Fi network and enter its password", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT,
-        [](lv_event_t *) {  // the list fills by itself: no need to press SCAN first
-          if (!bluetti_wifi_scanning()) bluetti_wifi_scan_start();
-          g_wifiShownCount = -1;
-          showWifi();
-        });
+    row("WI-FI & HOTSPOT", "home, phone, Bluetooth, sharing: set up each one", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, onSetPage, SP_WIFI);
     row("WI-FI CHOICE", "home or phone: which one to use", WIFI_MODES[bluetti_wifi_mode() % 6], C_LIGHT, onSetPage, SP_WIFIMODE);
-    row("IPHONE HOTSPOT", "the iPhone's net over Bluetooth  (needs a USB dongle)", dg.pan == 4 ? "linked" : bluetti_dongle_is_on() ? "ON" : "OFF",
-        dg.pan == 4 ? C_GREEN : C_LIGHT, [](lv_event_t *) { showDongle(); });
-    setSection(list, y, "Use from other devices");
-    row("SHARE THE NET", "other devices use the internet through the Tab5", bluetti_share_running() ? "ON" : "OFF",
-        bluetti_share_running() ? C_GREEN : C_LIGHT, [](lv_event_t *) { showShare(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
+  } else if (page == SP_WIFI) {
+    for (int k = 0; k < 2; k++) {
+      const char *name = bluetti_wifi_saved(k);
+      const bool in = name[0] && bluetti_wifi_real() && bluetti_wifi_slot() == k;
+      lv_obj_t *p = setRow(list, y, k ? "PHONE WI-FI" : "HOME WI-FI", k ? "the phone's hotspot: choose it and enter its password" : "the router at home: choose it and enter its password",
+                           in ? C_GREEN : C_LIGHT, true, [](lv_event_t *e) {
+        g_wifiSlot = (int)(intptr_t)lv_event_get_user_data(e);
+        g_wifiSel[0] = 0;  // nothing typed for the other one stays
+        g_wifiPw[0] = 0;
+        if (!bluetti_wifi_scanning()) bluetti_wifi_scan_start();  // the list fills by itself: no need to press SCAN first
+        g_wifiShownCount = -1;
+        showWifi();
+      }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+      lv_obj_t *n = lbl(p, name[0] ? name : "not set", name[0] ? C_SKY : C_AMBER, &lv_font_montserrat_28, 0, 0);
+      lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
+      lv_obj_set_size(n, 330, 36);
+      lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_RIGHT, 0);
+      lv_obj_align(n, LV_ALIGN_RIGHT_MID, -70, 0);
+    }
+    bluetti_dongle_start();  // looks what is plugged into USB-A
+    dongle_info_t dg;
+    bluetti_dongle_info(&dg);
+    const bool ok = dg.state == DG_READY;  // no dongle: shown, but it cannot be opened
+    lv_obj_t *p = setRow(list, y, "BT HOTSPOT", ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
+                         !ok ? C_GRAYTX : dg.pan == 4 ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
+    lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 ? "linked" : bluetti_dongle_is_on() ? "ON" : "OFF",
+                     ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
+    const bool on = bluetti_share_running();
+    p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
+    lv_obj_align(lbl(p, on ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
   } else if (page == SP_WIFIMODE) {
     static const char *const WHAT[6] = {"always the home Wi-Fi", "always the phone's hotspot",
                                         "home Wi-Fi when it is there, else the phone", "the phone when it is there, else home Wi-Fi",
@@ -4814,7 +4833,15 @@ static void showSettings() {
     lbl(list, now, C_DIM, &lv_font_montserrat_20, 8, 6);
     y = 42;
     const int cur = bluetti_wifi_mode() % 6;
+    bluetti_dongle_start();
+    dongle_info_t dg;
+    bluetti_dongle_info(&dg);
     for (int k : ORDER) {
+      if (k == 5 && k != cur && dg.state != DG_READY) {  // needs the dongle: shown, but not to choose
+        lv_obj_t *r = setRow(list, y, WIFI_MODES[k], "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
+        lv_obj_align(lbl(r, "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+        continue;
+      }
       lv_obj_t *r = setRow(list, y, WIFI_MODES[k], WHAT[k], k == cur ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
         bluetti_wifi_set_mode((int)(intptr_t)lv_event_get_user_data(e));
         showSettings();
@@ -7235,7 +7262,7 @@ static void showDongle() {
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "IPHONE HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "BT HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
   dongle_info_t d;
   bluetti_dongle_info(&d);
   g_dongleSig = d.sig;

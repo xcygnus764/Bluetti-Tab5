@@ -76,7 +76,9 @@ struct TetherLogic {
       go(TS_LINKED, i.ms);
       joinSent = false;
     }
-    if (i.phoneNow && !i.noHs && st != TS_TRY_HS && st != TS_LINKED && !(st == TS_TRY_HOME)) {
+    // (not while the home network is being joined: leaving the phone's Wi-Fi makes Bluetooth
+    // the way out for a moment, that is no phone just come. It broke off every way home.)
+    if (i.phoneNow && !i.noHs && !i.homeTrying && st != TS_TRY_HS && st != TS_LINKED && !(st == TS_TRY_HOME)) {
       looks = 0;
       go(TS_LOOK_HS, i.ms);
       o.act = TA_LOOK_HS;
@@ -90,7 +92,7 @@ struct TetherLogic {
         offAt = i.ms;
         break;
       case TS_WAIT:  // the usual reconnects get their chance first
-        if (in >= (i.homeTrying ? 9000 : i.nearHome && !i.bt ? 0 : i.quick ? 0 : 15000)) o.act = look(i.ms, i.haveHome, i.noHs);
+        if (in >= (i.homeTrying ? 15000 : i.nearHome && !i.bt ? 0 : i.quick ? 0 : 15000)) o.act = look(i.ms, i.haveHome, i.noHs);
         break;
       case TS_LOOK_HOME:
         if (i.scan == 1) { go(TS_TRY_HOME, i.ms); o.act = TA_JOIN_HOME; }

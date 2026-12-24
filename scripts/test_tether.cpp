@@ -25,6 +25,13 @@ struct World {
 static int bad=0;
 #define CK(c) do{ if(!(c)){printf("NG line %d: %s\n",__LINE__,#c);bad++;} }while(0)
 int main(){
+  { // on the phone's Wi-Fi with Bluetooth, home is found and being joined: Bluetooth becoming the way out must not break it off (2026-12-25)
+    TetherLogic l; auto in=[](int64_t t,bool online,bool trying,bool now){ TetherIn i={t,true,false,true,online,false,0,true,trying,true,now,true,3000}; return i; };
+    int64_t t=0; for(int k=0;k<20;k++){ t+=1000; l.step(in(t,true,false,false)); }
+    for(int k=0;k<12;k++){ t+=1000; TetherOut o=l.step(in(t,false,true,k==0)); CK(o.act==TA_NONE); }
+    t+=1000; l.step(in(t,true,false,false)); CK(l.st==TS_ONLINE);
+    // without a join under way it does look for the phone at once
+    TetherLogic m; t=0; m.step(in(t,true,false,false)); t+=1000; CK(m.step(in(t,false,false,true)).act==TA_LOOK_HS); }
   { World w; w.home=true; w.phone=true; w.join=1; w.sec(3600); CK(w.online&&w.signals==0&&w.advMs==0); }              // at home
   { World w; w.phone=true; w.sec(60); CK(w.online&&w.join==2&&w.signals==1); w.sec(60); CK(!w.linked&&w.signals==1); } // in the car
   { World w; w.phone=true; w.sec(60); w.hs=false; w.sec(90); CK(w.online&&w.signals==2); }                              // hotspot dropped

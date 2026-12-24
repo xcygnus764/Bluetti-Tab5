@@ -521,12 +521,15 @@ static void task(void *) {
     {
       static int64_t backAt = 0, wentAt = 0, restUntil = 0, heardAt = 0, tellAt = 0;
       static int looks = 0, heard = 0, bestR = -127, hung = 0;
+      static bool wasHome = false;
       static bool backLook = false;
       static int weak = 0;
       const bool onHs = in.on && !in.paused && online && in.haveHome && bluetti_wifi_slot() == hs;
+      if (wentAt && online && bluetti_wifi_slot() == 1 - hs) wasHome = true;
       if (onHs && wentAt) {
-        if (ms - wentAt < 180000) restUntil = ms + 180000;  // too weak here: only when it is strong
+        if (ms - wentAt < 180000) restUntil = ms + (wasHome ? 180000 : 45000);  // too weak here: only when it is strong
         wentAt = 0;
+        wasHome = false;
       }
       if (onHs && s_goHome) {  // the button: no conditions
         s_goHome = false;

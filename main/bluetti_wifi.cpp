@@ -76,26 +76,25 @@ static volatile int s_apSta = 0;
 static int64_t s_apIn = 0;  // when the last device joined
 static uint8_t s_slotCh[2] = {0, 0};  // the channel each saved network was last joined on
 // Looking for a network while something hangs on this radio (joined, or devices on
-// our shared net): on its known channel only, over in a tenth of a second. A look at
-// all channels takes a second and more; the shared net's devices dropped out at it
-// (nonchan 2026-12-24, every 30 s). All channels every 10th time: a router moves.
-// 1, 6 and 11 take turns with the known one: a phone may choose another next time.
+// our shared net): a look at all channels takes a second and more, and the shared
+// net's devices dropped out at it: the drops fell on the 30 s beat of the
+// look for the home network, whose channel was not known (nonchan 2026-12-24).
+// So with devices joined it is one channel at a time, always: the known one, or
+// 1, 6, 11 and the others in turns.
+#include "look_ch.h"
+static volatile int64_t s_seenAt[2] = {0, 0};  // when any search last heard that saved network
 static uint8_t look_channel(int k) {
   static uint8_t n[2] = {0, 0};
   static int64_t allAt = 0;
-  if (k < 0 || k > 1 || !s_slotCh[k]) return 0;
-  if (!bluetti_wifi_real() && !(s_shareUp && s_apSta > 0)) return 0;
+  if (k < 0 || k > 1) return 0;
+  const bool fresh = s_slotCh[k] && s_seenAt[k] && esp_timer_get_time() - s_seenAt[k] < 40000000LL;  // just heard: there again
+  if (s_shareUp && s_apSta > 0) return fresh ? s_slotCh[k] : look_turn(n[k]++, s_slotCh[k]);
+  if (!s_slotCh[k] || !bluetti_wifi_real()) return 0;
   const int64_t now = esp_timer_get_time();
   if (!allAt) allAt = now;
-  if (now - allAt > 150000000LL) { allAt = now; return 0; }
-  const uint8_t t = ++n[k] % 4;
-  if (bluetti_wifi_real() || t == 1 || t == 2) return s_slotCh[k];
-  static const uint8_t C[3] = {1, 6, 11};
-  int m = t == 0 ? 1 : 0;  // the first or the second of the others
-  for (uint8_t c : C) if (c != s_slotCh[k] && m-- == 0) return c;
+  if (now - allAt > 150000000LL) { allAt = now; return 0; }  // a router moves
   return s_slotCh[k];
 }
-static volatile int64_t s_seenAt[2] = {0, 0};  // when any search last heard that saved network
 // While the hotspot helper works, the network that is not the hotspot is the
 // preferred one whatever WI-FI CHOICE says, and only the helper moves between
 // the two. Otherwise both did: with the hotspot set as "first" the Tab5 went
@@ -244,7 +243,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         for (int k = 0; k < 2; k++)
           if (s_cs[k][0] && strcmp((char *)s_aps[i].ssid, s_cs[k]) == 0) {
             s_seenAt[k] = esp_timer_get_time();
-            if (!s_lookScan || k == s_hs) s_slotCh[k] = s_aps[i].primary;  // where it is now
+            s_slotCh[k] = s_aps[i].primary;  // where it is now
           }
       if (s_lookScan) {
         s_lookScan = false;
@@ -682,8 +681,9 @@ void bluetti_wifi_look(int slot) {
   // nothing hangs on the Wi-Fi (the net goes over Bluetooth): listen longer, short
   // looks miss a phone among all the Bluetooth traffic around
   const bool calm = s_hold && s_btNet;
-  sc.scan_time.active.min = calm ? 100 : 40;
-  sc.scan_time.active.max = calm ? 180 : 80;
+  const bool guests = s_shareUp && s_apSta > 0 && sc.channel != (bluetti_wifi_real() ? s_staCh : s_shCh);  // they wait meanwhile
+  sc.scan_time.active.min = guests ? 30 : calm ? 100 : 40;
+  sc.scan_time.active.max = guests ? 60 : calm ? 180 : 80;
   s_ap_n = 0;
   s_look = -1;
   s_lookScan = true;
@@ -868,7 +868,7 @@ static void share_task(void *) {
       snprintf((char *)c.ap.password, sizeof(c.ap.password), "%s", s_shPass);
       // not in the first minute: the search for the home network comes first, share_ch_tick() looks later
       if (!bluetti_wifi_real() && esp_timer_get_time() > 60000000LL) s_shCh = share_ch_look(0, 0);
-      else if (!bluetti_wifi_real() && !s_shCh && s_mode == 5 && s_hs >= 0) s_shCh = s_slotCh[s_hs];  // the phone's: nobody has to move when it is joined
+      else if (!bluetti_wifi_real() && s_mode == 5 && s_hs >= 0 && s_slotCh[s_hs]) s_shCh = s_slotCh[s_hs];  // the phone's: nobody has to move when it is joined
       c.ap.channel = s_shCh >= 1 && s_shCh <= 13 ? s_shCh : 6;  // while the Wi-Fi is joined somewhere: that network's channel
       c.ap.authmode = WIFI_AUTH_WPA2_PSK;
       c.ap.max_connection = 4;

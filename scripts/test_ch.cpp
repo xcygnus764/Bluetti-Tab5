@@ -1,4 +1,5 @@
 #include "ch_pick.h"
+#include "look_ch.h"
 #include <cstdio>
 static int bad = 0;
 #define T(x) do { if (!(x)) { printf("FAIL %s\n", #x); bad++; } } while (0)
@@ -23,6 +24,12 @@ int main() {
   for (int w = 1; w <= 13; w++) { ch_bt_map(w, m); ch_le_map(w, l); T(bits(m, 10) >= 58 && bits(m, 10) < 79); T(bits(l, 5) >= 26 && bits(l, 5) < 37); T(!(m[9] & 0x80) && !(l[4] & 0xE0)); }
   ch_bt_map(6, m);  // 2437 MHz: 2427..2447 = channels 25..45
   T(m[24 / 8] >> (24 % 8) & 1); T(!(m[25 / 8] >> (25 % 8) & 1)); T(!(m[45 / 8] >> (45 % 8) & 1)); T(m[46 / 8] >> (46 % 8) & 1);
+  for (int known = 0; known <= 13; known++) {  // every channel comes, the known one every other time, never "all"
+    int seen[14] = {0}, k = 0;
+    for (int t = 0; t < 240; t++) { const int c = look_turn((uint8_t)t, (uint8_t)known); T(c >= 1 && c <= 13); if (c >= 1 && c <= 13) seen[c]++; k += c == known; }
+    for (int c = 1; c <= 13; c++) T(seen[c] > 0);
+    if (known) T(k >= 120);
+  }
   puts(bad ? "FAILED" : "all OK");
   return bad;
 }

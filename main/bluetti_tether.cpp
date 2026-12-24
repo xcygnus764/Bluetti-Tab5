@@ -524,7 +524,7 @@ static void task(void *) {
         evlog("tether: to the other saved network (button)");
         bluetti_wifi_join(1 - hs);
       } else if (onHs) {
-        if (!backLook && ms - backAt > 30000 && ms >= restUntil) {
+        if (!backLook && ms - backAt > (bluetti_share_clients() > 0 ? 15000 : 30000) && ms >= restUntil) {  // one short channel each while devices are joined
           backAt = ms;
           backLook = true;
           bluetti_wifi_look(1 - hs);

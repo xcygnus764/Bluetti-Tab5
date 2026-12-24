@@ -39,7 +39,7 @@ static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
-static volatile bool s_phWifi = false;  // the iPhone on the cable: its Wi-Fi first, the cable second
+static volatile int s_phOrder = 0;  // the iPhone on the cable: 0 cable only, 1 its Wi-Fi first and the cable waits, 2 the cable first and the Wi-Fi waits
 static volatile bool s_homeOff = false;  // the owner's choice
 static volatile bool s_bye = false, s_leRest = false;
 static volatile int s_calm = 0;           // speed test: 1 the phone's link rests, 2 it is cut, 3 the stations slower too
@@ -883,7 +883,7 @@ static void load_on() {
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
   if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
-  if (nvs_get_i32(h, "phwf", &v) == ESP_OK) s_phWifi = v == 1;
+  if (nvs_get_i32(h, "phwf", &v) == ESP_OK && v >= 0 && v <= 2) s_phOrder = v;
   nvs_close(h);
 }
 static void nousb(esp_err_t e) {
@@ -985,13 +985,14 @@ void bluetti_dongle_set_home_off(bool on) {
   nvs_commit(h);
   nvs_close(h);
 }
-bool bluetti_dongle_phone_wifi_first(void) { return s_phWifi; }
-void bluetti_dongle_set_phone_wifi_first(bool on) {
-  s_phWifi = on;
-  evlog("iPhone: first by %s", on ? "its Wi-Fi" : "the USB cable");
+int bluetti_dongle_phone_order(void) { return s_phOrder; }
+esp_netif_t *bluetti_dongle_netif(void) { return bluetti_dongle_usb() ? s_pnif : s_nif; }
+void bluetti_dongle_set_phone_order(int k) {
+  s_phOrder = k = k < 0 || k > 2 ? 0 : k;
+  evlog("iPhone: choice %s", k == 1 ? "its Wi-Fi first, the cable waits" : k == 2 ? "the cable first, its Wi-Fi waits" : "the cable only");
   nvs_handle_t h;
   if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i32(h, "phwf", on ? 1 : 0);
+  nvs_set_i32(h, "phwf", k);
   nvs_commit(h);
   nvs_close(h);
 }

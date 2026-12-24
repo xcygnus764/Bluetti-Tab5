@@ -6,6 +6,7 @@ extern "C" {
 #include "esp_hosted_os_abstraction.h"
 }
 #include "ch_pick.h"
+#include "oldconn.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "lwip/netif.h"
@@ -570,7 +571,68 @@ void bluetti_wifi_dns(const char *btGw) {
 }
 const char *bluetti_bt_net_ip(void) { return s_btIp; }
 bool bluetti_bt_net_up(void) { return s_btNet; }
-bool bluetti_net_is_bt(void) { return s_btNet && s_state != BW_CONNECTED; }
+const char *bluetti_wifi_sta_ip(void) { return s_ip; }
+bool bluetti_net_usb_main(void) {
+  return s_btNet && s_state == BW_CONNECTED && strncmp(s_ip, "172.20.10.", 10) == 0 && bluetti_dongle_phone_order() == 2 && bluetti_dongle_usb();
+}
+bool bluetti_net_is_bt(void) { return s_btNet && (s_state != BW_CONNECTED || bluetti_net_usb_main()); }
+
+// ---- the way out ----
+// The Wi-Fi, when there is one, goes before the cable and Bluetooth: esp_netif sees to
+// that. Only "the cable first, the phone's Wi-Fi waits" needs a hand, and once taken
+// over it stays ours (esp_netif then no longer chooses).
+// After a change the devices' open connections are dead: they are told so (oldconn.h),
+// or they would wait for minutes.
+static OldConn *s_old = nullptr;
+static volatile int64_t s_oldAt = 0;
+static volatile uint32_t s_resets = 0;
+static netif_input_fn s_apInp = nullptr;
+static err_t ap_in(struct pbuf *p, struct netif *n) {  // everything a device sends
+  if (s_oldAt && p->len >= 54 && esp_timer_get_time() - s_oldAt < 300000000LL) {
+    uint8_t a[54];
+    if (s_old->answer((const uint8_t *)p->payload, p->len, 0xC0A804, a)) {
+      esp_netif_transmit(s_apNetif, a, sizeof(a));
+      s_resets = s_resets + 1;
+      pbuf_free(p);
+      return ERR_OK;
+    }
+  }
+  return s_apInp(p, n);
+}
+void bluetti_wifi_way_tick(void) {
+  static bool ours = false;
+  static char last[24] = "";
+  static uint32_t told = 0;
+  const bool wifi = s_state == BW_CONNECTED, usb = bluetti_net_usb_main();
+  if (usb) ours = true;
+  if (ours && (wifi || s_btNet)) {
+    esp_netif_t *w = wifi && !usb ? s_staIf : bluetti_dongle_netif();
+    struct netif *n = w ? (struct netif *)esp_netif_get_netif_impl(w) : nullptr;
+    if (n && netif_is_up(n) && netif_default != n) {
+      esp_netif_set_default_netif(w);
+      wev("wifi: the net now goes over %s", w == s_staIf ? "the Wi-Fi" : bluetti_dongle_usb() ? "the USB cable" : "Bluetooth");
+    }
+  }
+  if (s_resets != told && esp_timer_get_time() - s_oldAt > 20000000LL) {
+    wev("wifi: sharing: %u old connections of the devices closed after the change", (unsigned)(s_resets - told));
+    told = s_resets;
+  }
+  if (!s_shareUp || s_shareBusy || !s_apNetif) return;
+  struct netif *a = (struct netif *)esp_netif_get_netif_impl(s_apNetif);  // new after every start of the access point
+  if (!a || !netif_is_up(a)) return;
+  if (!s_old) s_old = (OldConn *)heap_caps_calloc(1, sizeof(OldConn), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_old) return;
+  if (a->input != ap_in) { s_apInp = a->input; a->input = ap_in; }
+  if (!wifi && !s_btNet) return;
+  char now[24];
+  snprintf(now, sizeof(now), "%d %s", bluetti_net_is_bt() ? 1 : 0, bluetti_wifi_ip());
+  if (strcmp(now, last) == 0) return;
+  snprintf(last, sizeof(last), "%s", now);
+  esp_netif_napt_disable(s_apNetif);
+  esp_netif_napt_enable(s_apNetif);
+  s_old->clear();
+  s_oldAt = esp_timer_get_time();
+}
 bw_state_t bluetti_wifi_state(void) { return s_btNet ? BW_CONNECTED : s_state; }
 const char *bluetti_wifi_ssid(void) { return bluetti_net_is_bt() ? bluetti_dongle_usb() ? "iPhone USB" : "Bluetooth" : s_ssid; }
 const char *bluetti_wifi_ip(void) { return bluetti_net_is_bt() ? s_btIp : s_ip; }
@@ -782,7 +844,7 @@ static void share_load() {
 // is only one radio; without (the net comes over Bluetooth) the quietest of 1, 6, 11.
 static int phone_ch() {  // the phone's Wi-Fi is wanted too: its channel, 0 = free to choose (also when the phone hangs on the cable)
   if (s_hs < 0 || !s_slotCh[s_hs]) return 0;
-  if (bluetti_dongle_usb() && s_btNet) { if (!bluetti_dongle_phone_wifi_first() || s_mode == 0) return 0; }
+  if (bluetti_dongle_usb() && s_btNet) { if (!bluetti_dongle_phone_order() || s_mode == 0) return 0; }
   else if (s_mode != 5) return 0;
   return s_slotCh[s_hs];
 }

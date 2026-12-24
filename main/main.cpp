@@ -1608,7 +1608,7 @@ static void statusBar(lv_obj_t *scr) {
   if (bluetti_wifi_state() == BW_CONNECTED) {
     char wf[32];
     const bool relay = bluetti_share_running();  // +R: the net is passed on to other devices
-    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_is_bt() ? bluetti_dongle_usb() ? "USB" : "BT" : bluetti_bt_net_up() ? bluetti_dongle_usb() ? "W+U" : "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
+    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_usb_main() ? "U+W" : bluetti_net_is_bt() ? bluetti_dongle_usb() ? "USB" : "BT" : bluetti_bt_net_up() ? bluetti_dongle_usb() ? "W+U" : "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
     lv_point_t sz;
     lv_text_get_size(&sz, wf, &lv_font_montserrat_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     const bool wide = sz.x > 288;  // would touch the battery text at 740
@@ -2911,6 +2911,7 @@ static uint32_t overviewSig() {
   add(nowTm(&t) ? t.tm_hour * 60 + t.tm_min : -1);
   add(bluetti_wifi_state() == BW_CONNECTED);
   add(bluetti_net_is_bt());
+  add(bluetti_net_usb_main());
   add(bluetti_bt_net_up());
   add(bluetti_share_running());
   add(cur);
@@ -4903,11 +4904,11 @@ static void showSettings() {
                          !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
     lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
-    p = setRow(list, y, "IPHONE: USB OR WI-FI", "with the iPhone on the cable: which one first. The other one steps in", C_LIGHT, false, [](lv_event_t *) {
-      bluetti_dongle_set_phone_wifi_first(!bluetti_dongle_phone_wifi_first());
+    p = setRow(list, y, "IPHONE: USB OR WI-FI", "with the iPhone on the cable. Tap to change", C_LIGHT, false, [](lv_event_t *) {
+      bluetti_dongle_set_phone_order((bluetti_dongle_phone_order() + 2) % 3);
       showSettings();
     });
-    lv_obj_align(lbl(p, bluetti_dongle_phone_wifi_first() ? "Wi-Fi first" : "USB first", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    lv_obj_align(lbl(p, bluetti_dongle_phone_order() == 1 ? "Wi-Fi first, USB waits" : bluetti_dongle_phone_order() ? "USB first, Wi-Fi waits" : "USB only", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
     lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     const bool on = bluetti_share_running();
@@ -7255,7 +7256,7 @@ static void dongleErr(char *b, size_t n, int e) {
 }
 static int shareSig() {
   return (bluetti_share_running() ? 1 : 0) | (bluetti_share_on() ? 2 : 0) | bluetti_share_clients() << 2 | (bluetti_wifi_real() ? 64 : 0) | (bluetti_bt_net_up() ? 128 : 0) |
-         (bluetti_share_error()[0] ? 256 : 0);
+         (bluetti_share_error()[0] ? 256 : 0) | (bluetti_net_usb_main() ? 512 : 0);
 }
 static void showShare() {
   g_pendingShow = showShare;
@@ -7283,7 +7284,7 @@ static void showShare() {
     lbl(scr, bluetti_share_pass(), C_GREEN, &lv_font_montserrat_28, 250, 382);
     snprintf(b, sizeof(b), "%d of 4 devices joined", bluetti_share_clients());
     lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 250, 440);
-    const char *way = bluetti_wifi_real() ? strncmp(bluetti_wifi_ip(), "172.20.10.", 10) ? "goes out over: home Wi-Fi" : "goes out over: the phone's Wi-Fi"
+    const char *way = bluetti_net_usb_main() ? "goes out over: USB, the phone's Wi-Fi waits" : bluetti_wifi_real() ? strncmp(bluetti_wifi_ip(), "172.20.10.", 10) ? "goes out over: home Wi-Fi" : "goes out over: the phone's Wi-Fi"
                       : bluetti_net_is_bt() ? bluetti_dongle_usb() ? "goes out over: the phone, USB cable" : "goes out over: the phone, Bluetooth" : "no net at the moment";
     lbl(scr, way, bluetti_wifi_state() == BW_CONNECTED ? C_SKY : C_AMBER, &lv_font_montserrat_28, 250, 484);
     snprintf(b, sizeof(b), "WIFI:T:WPA;S:%s;P:%s;;", bluetti_share_ssid(), bluetti_share_pass());
@@ -7446,9 +7447,9 @@ static void showPhoneCable(lv_obj_t *scr, const dongle_info_t &d) {  // an iPhon
   if (d.phone >= PH_DENIED)
     clk(tetherBtn(scr, 250, 190, 300, "TRY AGAIN", C_CYAN, true), [](lv_event_t *) { bluetti_dongle_phone_again(); }, LV_EVENT_CLICKED, nullptr);
   clk(tetherBtn(scr, 566, 190, 300, "PLUG IN AGAIN", C_CYAN, false), [](lv_event_t *) { usbAAgain(); }, LV_EVENT_CLICKED, nullptr);
-  const bool wf = bluetti_dongle_phone_wifi_first();
-  clk(tetherBtn(scr, 250, 266, 616, wf ? "FIRST: THE PHONE'S WI-FI" : "FIRST: THE USB CABLE", wf ? C_AMBER : C_GREEN, false), [](lv_event_t *) {
-    bluetti_dongle_set_phone_wifi_first(!bluetti_dongle_phone_wifi_first());
+  const int wf = bluetti_dongle_phone_order();
+  clk(tetherBtn(scr, 250, 266, 616, wf == 1 ? "USE: WI-FI FIRST, USB WAITS" : wf ? "USE: USB FIRST, WI-FI WAITS" : "USE: USB ONLY", wf == 1 ? C_AMBER : C_GREEN, false), [](lv_event_t *) {
+    bluetti_dongle_set_phone_order((bluetti_dongle_phone_order() + 2) % 3);
     showDongle();
   }, LV_EVENT_CLICKED, nullptr);
   int y = 354;

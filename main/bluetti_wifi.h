@@ -25,6 +25,9 @@ bool bluetti_wifi_real(void);            // the Wi-Fi itself is connected
 void bluetti_wifi_dns(const char *btGw);  // both nets up: the Wi-Fi's name servers again, the iPhone as the second
 const char *bluetti_bt_net_ip(void);     // the address there
 bool bluetti_bt_net_up(void);            // the iPhone over Bluetooth is there, used or not
+const char *bluetti_wifi_sta_ip(void);   // the Wi-Fi's own address
+bool bluetti_net_usb_main(void);         // the phone is there over the cable and over its Wi-Fi, the cable is used
+void bluetti_wifi_way_tick(void);        // about once a second: the way out, and the devices' connections after a change
 bool bluetti_net_is_bt(void);            // the net is the iPhone over Bluetooth
 void bluetti_wifi_bt_net(const char *ip);  // from the dongle: up with this address, nullptr = down
 const char *bluetti_wifi_ssid(void);    // current / target SSID ("" if none)

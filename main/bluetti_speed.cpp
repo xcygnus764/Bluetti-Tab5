@@ -57,7 +57,8 @@ void bluetti_speed_way(char *b, int n) {
   char dev[32] = "";
   if (bluetti_share_running()) snprintf(dev, sizeof(dev), ", %d joined", bluetti_share_clients());
   const char *free = bluetti_ble_wifi_free() ? ", radio for Wi-Fi only" : "";
-  if (bluetti_wifi_real() && esp_wifi_sta_get_ap_info(&a) == ESP_OK)
+  if (bluetti_net_usb_main()) snprintf(b, n, "iPhone USB, its Wi-Fi waits%s%s", dev, free);
+  else if (bluetti_wifi_real() && esp_wifi_sta_get_ap_info(&a) == ESP_OK)
     snprintf(b, n, "%s Wi-Fi ch %d, %d dBm%s%s%s", strncmp(bluetti_wifi_ip(), "172.20.10.", 10) ? "home" : "phone", a.primary, a.rssi, bluetti_bt_net_up() ? bluetti_dongle_usb() ? ", USB too" : ", BT too" : "", dev, free);
   else snprintf(b, n, "%s%s%s", bluetti_bt_net_up() ? bluetti_dongle_usb() ? "iPhone USB" : "Bluetooth" : "no net", dev, free);
 }

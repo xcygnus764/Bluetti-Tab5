@@ -1,4 +1,6 @@
 #include "bluetti_tether.h"
+#include "esp_netif.h"
+#include <net/if.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -313,7 +315,7 @@ static void keep_alive(int64_t ms) {
   static int fd = -1;
   static uint16_t id = 1;
   static char ip[16] = "";
-  const char *now = bluetti_wifi_ip();
+  const char *now = bluetti_wifi_sta_ip();
   if (!bluetti_wifi_real() || strncmp(now, "172.20.10.", 10) != 0) {
     if (fd >= 0) { close(fd); fd = -1; }
     ip[0] = 0;
@@ -328,6 +330,9 @@ static void keep_alive(int64_t ms) {
   if (fd < 0) {
     fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0) return;
+    struct ifreq q = {};  // over the Wi-Fi itself: the cable and Bluetooth reach the same phone
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (sta && esp_netif_get_netif_impl_name(sta, q.ifr_name) == ESP_OK) setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &q, sizeof(q));
   }
   uint8_t r[256];
   while (recv(fd, r, sizeof(r), MSG_DONTWAIT) > 0) okAt = ms;
@@ -353,6 +358,7 @@ static void task(void *) {
   tether_state_t shown = TET_OFF;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
+    bluetti_wifi_way_tick();
     const int64_t ms = now_ms();
     // WI-FI CHOICE "hotspot mode": the same moving between home and hotspot, with
     // or without calling the iPhone. The phone network is the hotspot by definition.
@@ -418,13 +424,13 @@ static void task(void *) {
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
     in.quick = smart;
     const bool onUsb = bluetti_dongle_usb() && bluetti_bt_net_up();
-    const bool wifiFirst = bluetti_dongle_phone_wifi_first() && bluetti_wifi_saved(1)[0] && wmode != 0;  // the owner wants the phone's Wi-Fi, the cable only when that is not there
-    const bool cable = onUsb && !wifiFirst;  // the phone on USB-A: faster than its Wi-Fi, and our channel stays free
+    const bool wifiToo = bluetti_dongle_phone_order() && bluetti_wifi_saved(1)[0] && wmode != 0;  // the owner wants both joined
+    const bool cable = onUsb && !wifiToo;  // the phone on USB-A: faster than its Wi-Fi, and our channel stays free
     if (cable && online && bluetti_wifi_slot() == hs && !s_pause) {
       evlog("tether: the phone hangs on the cable, its Wi-Fi is not needed");
       bluetti_wifi_hold(true);
     }
-    in.noHs = cable || (!(onUsb && wifiFirst) && btWay && wmode != 5 && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]));
+    in.noHs = cable || (!(onUsb && wifiToo) && btWay && wmode != 5 && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]));
     // near home? Heard while on the hotspot (every 30 s) or while looking for it.
     static int64_t homeSeen = -1000000;
     static bool lastHs = false;
@@ -467,7 +473,7 @@ static void task(void *) {
     if (in.phoneNow && !in.noHs) btTold = false;
     if (!btTold && ms - btAt > 60000) {
       btTold = true;
-      if (bt) evlog("tether: 60 s after the Bluetooth link the phone's Wi-Fi is not on the air");
+      if (bt && !online) evlog("tether: 60 s after the Bluetooth link the phone's Wi-Fi is not on the air");
     }
 
     bluetti_wifi_near_home(in.on && in.nearHome && !bluetti_net_is_bt());

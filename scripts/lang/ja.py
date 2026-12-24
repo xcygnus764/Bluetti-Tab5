@@ -817,3 +817,8 @@ JA.update({"USB-A 5V": "USB-A の 5V", "power for the iPhone, the dongle or a Co
 "IPHONE: USB OR WI-FI": "iPhone は USB と Wi-Fi のどちらを先に", "with the iPhone on the cable: which one first. The other one steps in": "ケーブルでつないでいるとき。だめなら、もう一方に切り替わります",
 "Wi-Fi first": "Wi-Fi が先", "USB first": "USB が先", "FIRST: THE PHONE'S WI-FI": "先に使う：iPhone の Wi-Fi", "FIRST: THE USB CABLE": "先に使う：USB ケーブル",
 "Switching USB-A on again...": "USB-A を入れ直しています…", "USB-A 5V is switched off": "USB-A の 5V がオフになっています"})
+
+JA.update({"with the iPhone on the cable. Tap to change": "ケーブルでつないでいるとき。押すと変わります",
+"Wi-Fi first, USB waits": "Wi-Fi が先、USB 待機", "USB first, Wi-Fi waits": "USB が先、Wi-Fi 待機", "USB only": "USB だけ",
+"USE: WI-FI FIRST, USB WAITS": "使い方：Wi-Fi が先、USB は待機", "USE: USB FIRST, WI-FI WAITS": "使い方：USB が先、Wi-Fi は待機", "USE: USB ONLY": "使い方：USB だけ",
+"goes out over: USB, the phone's Wi-Fi waits": "出口：USB ケーブル（スマホの Wi-Fi は待機）"})

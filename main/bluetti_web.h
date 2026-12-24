@@ -10,6 +10,7 @@ void bluetti_web_tick(void);  // about once a second
 extern "C" {
 #endif
 
+void bluetti_web_name_tick(void);  // about once a second: keeps bluetti.local
 void bluetti_web_begin(void);  // start httpd + mDNS (idempotent)
 const char *bluetti_web_host(void);  // the mDNS name it answers to ("bluetti", or "bluetti-2" when taken), "" before Wi-Fi
 

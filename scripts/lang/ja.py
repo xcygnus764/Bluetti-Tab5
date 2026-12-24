@@ -832,3 +832,5 @@ BIG.append("BT SPEED")
 
 JA.update({"Measuring %d of %d, about 3 minutes in all": "%d / %d を測っています（全部で約3〜4分）", "About 3 minutes. The net is slow meanwhile": "約3〜4分。その間はネットが遅くなります",
 "BLUETTI units rest": "BLUETTI の通信を控えめ", "They rest, all channels": "控えめ＋全チャンネル", "Average": "平均", "1st, 2nd, 3rd time": "1回目・2回目・3回目"})
+
+JA.update({"From a device on the Tab5's own Wi-Fi:": "Tab5 の「ネットの中継」につないだ機器から："})

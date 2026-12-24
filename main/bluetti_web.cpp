@@ -1571,6 +1571,32 @@ static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t 
   httpd_register_uri_handler(s_httpd, &u);
 }
 
+// The name on every net the Tab5 is on: home or phone Wi-Fi, Bluetooth, USB, its own
+// Wi-Fi. If a stranger really has it on one of them, mDNS takes bluetti-2: shown as it
+// is, and bluetti is tried again when the net has changed.
+void bluetti_web_name_tick(void) {
+  if (!s_mdns) return;
+  static int n = 0;
+  static char net[20] = "";
+  static int64_t at = 0;
+  if (++n % 5) return;
+  char h[64] = "";
+  if (mdns_hostname_get(h) == ESP_OK && h[0] && strcmp(h, s_host)) {
+    char m[120];
+    snprintf(m, sizeof(m), "web: the name is now %.40s.local (%s is taken here)", h, s_host);
+    snprintf(s_host, sizeof(s_host), "%s", h);
+    ui_event(-1, m, "");
+  }
+  const int64_t now = esp_timer_get_time();
+  if (bluetti_wifi_state() != BW_CONNECTED || !strcmp(net, bluetti_wifi_ip())) return;
+  snprintf(net, sizeof(net), "%s", bluetti_wifi_ip());
+  if (strcmp(s_host, "bluetti") && now - at > 60000000LL) {
+    at = now;
+    snprintf(s_host, sizeof(s_host), "bluetti");
+    mdns_hostname_set(s_host);
+    ui_event(-1, "web: another net - trying bluetti.local again", "");
+  }
+}
 void bluetti_web_begin(void) {
   if (s_httpd) return;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();

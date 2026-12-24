@@ -4117,6 +4117,12 @@ static void showSiri() {
       snprintf(host, sizeof(host), bluetti_dongle_usb() ? "iPhone over USB:  http://%s/" : "iPhone over Bluetooth:  http://%s/", bluetti_bt_net_ip());
       lbl(scr, host, C_LIGHT, &lv_font_montserrat_20, 250, 254);
     }
+  } else if (bluetti_share_running()) {  // no net, but devices on the Tab5's own Wi-Fi reach it
+    lbl(scr, "From a device on the Tab5's own Wi-Fi:", C_DIM, &lv_font_montserrat_28, 250, 130);
+    lbl(scr, "http://192.168.4.1/", C_GREEN, &lv_font_montserrat_28, 250, 170);
+    char host[48];
+    snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : "bluetti");
+    lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
   } else {
     lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 150);
   }
@@ -9216,6 +9222,7 @@ static void uiMain(void *) {
     bluetti_wifi_tick();  // master / slave: move back to the preferred network when it's in range
     bb_mark(BB_MAIN, 6);
     if (!updBoot) bluetti_pcapp_tick(g_sdOk);
+    if (!updBoot) bluetti_web_name_tick();
     bluetti_dpc_tick();  // the Windows app on the card, kept up to date
     bb_mark(BB_MAIN, 7);
 
@@ -9228,7 +9235,7 @@ static void uiMain(void *) {
       if (g_rtcReady) espp::M5StackTab5::get().set_rtc_time(tmv);
     }
     // start the web / Siri server once Wi-Fi has an IP (needs netif up)
-    if (!g_webStarted && !updBoot && bluetti_wifi_state() == BW_CONNECTED) {
+    if (!g_webStarted && !updBoot && (bluetti_wifi_state() == BW_CONNECTED || bluetti_share_running())) {  // also with only our own Wi-Fi
       bluetti_web_begin();
       g_webStarted = true;
     }

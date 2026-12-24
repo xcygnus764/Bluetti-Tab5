@@ -1410,6 +1410,54 @@ static bool battWake(const espp::M5StackTab5::BatteryStatus &bs) {  // true: it 
   }
   return true;
 }
+// The 5 V of the USB-A jack. On again after every restart (the board switches it on).
+static bool g_usbA = true;       // on now
+static bool g_usbLow = false;    // off because the Tab5's battery is low: on again by itself
+static bool g_usbSave = true;    // the owner's choice: off below 20 % (saved)
+static uint32_t g_usbBack = 0;   // "plug in again": when to switch it on
+static bool g_usbKeep = false;   // switched on by hand with a low battery: left alone until it charges
+static void usbA(bool on, const char *why) {
+  if (on == g_usbA) return;
+  g_usbA = on;
+  if (on) { g_usbLow = false; g_usbBack = 0; }
+  espp::M5StackTab5::get().set_usb_a_power(on);
+  char b[80];
+  snprintf(b, sizeof(b), "USB-A 5V %s: %s", on ? "on" : "off", why);
+  ui_event(-1, b, "");
+}
+static bool usbABusy() { return bluetti_subfw_busy(); }  // a CoreS3 is being written over it
+static void usbAAgain() {
+  if (usbABusy()) { bluetti_sound_error(); return; }
+  usbA(false, "for 2 s, as if plugged in again");
+  g_usbBack = lv_tick_get() + 2000;
+  if (!g_usbBack) g_usbBack = 1;
+}
+static void usbSaveLoad() {
+  nvs_handle_t h;
+  uint8_t v = 1;
+  if (nvs_open("power", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "usbsave", &v); nvs_close(h); }
+  g_usbSave = v != 0;
+}
+static void usbSaveSet(bool on) {
+  g_usbSave = on;
+  if (!on && g_usbLow) usbA(true, "the saving was switched off");
+  nvs_handle_t h;
+  if (nvs_open("power", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_u8(h, "usbsave", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void usbABattery(const espp::M5StackTab5::BatteryStatus &bs) {  // every second
+  static int low = 0, fine = 0;
+  static bool loaded = false;
+  if (!loaded) { loaded = true; usbSaveLoad(); }
+  const bool power = !bs.is_present || bs.is_charging || bs.current_ma < 15.0f;  // on a supply: nothing is drawn from the pack
+  if (power) g_usbKeep = false;
+  low = g_usbSave && g_usbA && !g_usbKeep && !power && bs.charge_percent < 20.0f && !usbABusy() ? low + 1 : 0;
+  if (low >= 60) { low = 0; usbA(false, "the Tab5's battery is below 20 %"); g_usbLow = !g_usbA; }
+  fine = g_usbLow && (power || bs.charge_percent >= 25.0f) ? fine + 1 : 0;
+  if (fine >= 5) { fine = 0; usbA(true, "the Tab5 has power again"); }
+}
 static void battRefresh() {
   auto &t = espp::M5StackTab5::get();
   auto bs = t.read_battery_status();
@@ -1434,6 +1482,7 @@ static void battRefresh() {
     if (!g_battPresent) g_packTry = true;  // taken out, or cut off because it is empty
     qc_apply();
   }
+  usbABattery(bs);
   if (!g_battLbl) return;
   if (!bs.is_present) { lv_label_set_text(g_battLbl, ""); return; }
   int pct = (int)(bs.charge_percent + 0.5f);
@@ -4814,6 +4863,16 @@ static void showSettings() {
       lv_obj_t *r = setRow(list, y, "USE OF THE DONGLE", "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
       lv_obj_align(lbl(r, dg.state == DG_ASKING ? "checking..." : "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
+    lv_obj_t *u = setRow(list, y, "USB-A 5V", "power for the iPhone, the dongle or a CoreS3 there. On again after a restart", g_usbA ? C_LIGHT : C_AMBER, false, [](lv_event_t *) {
+      if (usbABusy()) { bluetti_sound_error(); return; }
+      if (g_usbA) { g_usbBack = 0; usbA(false, "by hand"); }
+      else { g_usbKeep = true; usbA(true, "by hand"); }
+      showSettings();
+    });
+    lv_obj_align(lbl(u, g_usbA ? "ON" : g_usbLow ? "OFF (battery low)" : "OFF", g_usbA ? C_SKY : C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    u = setRow(list, y, "PLUG IN AGAIN", "USB-A without power for 2 seconds: the same as pulling the cable", C_LIGHT, false, [](lv_event_t *) { usbAAgain(); });
+    u = setRow(list, y, "USB-A OFF BELOW 20%", "when the Tab5 runs on its battery. On again as soon as it is charged", C_LIGHT, false, [](lv_event_t *) { usbSaveSet(!g_usbSave); showSettings(); });
+    lv_obj_align(lbl(u, g_usbSave ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     row("SPEED TEST", "how fast the net is, and where it gets slow", "", C_LIGHT, [](lv_event_t *) { showSpeed(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
@@ -4844,6 +4903,11 @@ static void showSettings() {
                          !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
     lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
+    p = setRow(list, y, "IPHONE: USB OR WI-FI", "with the iPhone on the cable: which one first. The other one steps in", C_LIGHT, false, [](lv_event_t *) {
+      bluetti_dongle_set_phone_wifi_first(!bluetti_dongle_phone_wifi_first());
+      showSettings();
+    });
+    lv_obj_align(lbl(p, bluetti_dongle_phone_wifi_first() ? "Wi-Fi first" : "USB first", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
     lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     const bool on = bluetti_share_running();
@@ -7306,7 +7370,7 @@ static void showUsbBle() {
   char b[160];
   switch (d.state) {
     case DG_OFF:
-    case DG_WAIT: m = "Plug the dongle into USB-A"; break;
+    case DG_WAIT: m = g_usbA ? "Plug the dongle into USB-A" : g_usbBack ? "Switching USB-A on again..." : "USB-A 5V is switched off"; break;
     case DG_NOUSB: m = "The USB port did not start"; break;
     case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
     case DG_ASKING: m = "Dongle found - asking it..."; break;
@@ -7381,7 +7445,13 @@ static void showPhoneCable(lv_obj_t *scr, const dongle_info_t &d) {  // an iPhon
   lbl(scr, W[d.phone], up ? C_GREEN : d.phone >= PH_DENIED || d.phone == PH_TRUST || d.phone == PH_UNLOCK || d.phone == PH_SHARE ? C_AMBER : C_SKY, &lv_font_montserrat_28, 250, 126);
   if (d.phone >= PH_DENIED)
     clk(tetherBtn(scr, 250, 190, 300, "TRY AGAIN", C_CYAN, true), [](lv_event_t *) { bluetti_dongle_phone_again(); }, LV_EVENT_CLICKED, nullptr);
-  int y = 280;
+  clk(tetherBtn(scr, 566, 190, 300, "PLUG IN AGAIN", C_CYAN, false), [](lv_event_t *) { usbAAgain(); }, LV_EVENT_CLICKED, nullptr);
+  const bool wf = bluetti_dongle_phone_wifi_first();
+  clk(tetherBtn(scr, 250, 266, 616, wf ? "FIRST: THE PHONE'S WI-FI" : "FIRST: THE USB CABLE", wf ? C_AMBER : C_GREEN, false), [](lv_event_t *) {
+    bluetti_dongle_set_phone_wifi_first(!bluetti_dongle_phone_wifi_first());
+    showDongle();
+  }, LV_EVENT_CLICKED, nullptr);
+  int y = 354;
   for (const char *t : {"1. A-to-C data cable from the Tab5's USB-A to the iPhone. The Bluetooth dongle has to be out.", "2. On the iPhone: unlock it, Personal Hotspot on, press Trust the first time.",
                         "3. Without the home Wi-Fi the net goes over the cable. SHARE THE NET passes it on to other devices.", "The iPhone is charged from the Tab5: give the Tab5 power."}) {
     lv_obj_t *l = lbl(scr, t, C_LIGHT, &lv_font_montserrat_20, 250, y);
@@ -7418,7 +7488,7 @@ static void showDongle() {
   char b[160];
   switch (d.state) {
     case DG_OFF:
-    case DG_WAIT: m = "Plug the dongle into USB-A"; break;
+    case DG_WAIT: m = g_usbA ? "Plug the dongle into USB-A" : g_usbBack ? "Switching USB-A on again..." : "USB-A 5V is switched off"; break;
     case DG_NOUSB: m = "The USB port did not start"; break;
     case DG_OTHER: m = "Something is plugged in, but it is not a Bluetooth dongle"; break;
     case DG_ASKING: m = "Dongle found - asking it..."; break;
@@ -9190,6 +9260,7 @@ static void uiMain(void *) {
     }
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     if (beat % 50 == 0) bleDotsRefresh();
+    if (g_usbBack && (int32_t)(lv_tick_get() - g_usbBack) >= 0) { g_usbBack = 0; usbA(true, "plugged in again"); }
     if (beat % 100 == 0) carTempRefresh();
     if (beat % 100 == 50) expAutoTick();
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)

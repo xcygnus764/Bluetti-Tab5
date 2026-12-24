@@ -781,7 +781,9 @@ static void share_load() {
 // The channel of the shared network. Joined to a Wi-Fi it is that network's, there
 // is only one radio; without (the net comes over Bluetooth) the quietest of 1, 6, 11.
 static int phone_ch() {  // the phone's Wi-Fi is wanted too: its channel, 0 = free to choose (also when the phone hangs on the cable)
-  if (s_mode != 5 || s_hs < 0 || !s_slotCh[s_hs] || (bluetti_dongle_usb() && s_btNet)) return 0;
+  if (s_hs < 0 || !s_slotCh[s_hs]) return 0;
+  if (bluetti_dongle_usb() && s_btNet) { if (!bluetti_dongle_phone_wifi_first() || s_mode == 0) return 0; }
+  else if (s_mode != 5) return 0;
   return s_slotCh[s_hs];
 }
 static int s_chLoad[3] = {-1, -1, -1};
@@ -844,7 +846,7 @@ static void share_ch_tick() {
     looked = 0;
   }
   static bool cable = false;  // the phone has just been plugged in: its Wi-Fi channel is not wanted any more, look at once
-  const bool c = bluetti_dongle_usb() && s_btNet;
+  const bool c = bluetti_dongle_usb() && s_btNet && !phone_ch();
   if (c && !cable) { looked = 0; lost = now - 57000000LL; }
   cable = c;
   if (looked ? s_apSta > 0 || now - looked < 900000000LL : now - lost < 60000000LL) return;

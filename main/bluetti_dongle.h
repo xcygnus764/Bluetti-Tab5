@@ -67,6 +67,8 @@ bool bluetti_dongle_is_on(void);
 void bluetti_dongle_bye(void);     // before a restart: hang up properly, or the iPhone takes no call for 20 s
 void bluetti_dongle_set_on(bool on);
 void bluetti_dongle_set_home_off(bool on);  // no link to the iPhone while the home Wi-Fi is there
+bool bluetti_dongle_phone_wifi_first(void);  // with the iPhone on the cable: its Wi-Fi first (default: the cable)
+void bluetti_dongle_set_phone_wifi_first(bool on);
 bool bluetti_dongle_usb(void);      // an iPhone hangs on the jack itself (USB tethering)
 void bluetti_dongle_phone_again(void);
 bool bluetti_dongle_way(void);      // the iPhone is linked by the dongle, or is being called: the net goes that way

@@ -39,6 +39,7 @@ static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
+static volatile bool s_phWifi = false;  // the iPhone on the cable: its Wi-Fi first, the cable second
 static volatile bool s_homeOff = false;  // the owner's choice
 static volatile bool s_bye = false, s_leRest = false;
 static volatile int s_calm = 0;           // speed test: 1 the phone's link rests, 2 it is cut, 3 the stations slower too
@@ -882,6 +883,7 @@ static void load_on() {
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
   if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
+  if (nvs_get_i32(h, "phwf", &v) == ESP_OK) s_phWifi = v == 1;
   nvs_close(h);
 }
 static void nousb(esp_err_t e) {
@@ -980,6 +982,16 @@ void bluetti_dongle_set_home_off(bool on) {
   nvs_handle_t h;
   if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
   nvs_set_i32(h, "hoff", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+bool bluetti_dongle_phone_wifi_first(void) { return s_phWifi; }
+void bluetti_dongle_set_phone_wifi_first(bool on) {
+  s_phWifi = on;
+  evlog("iPhone: first by %s", on ? "its Wi-Fi" : "the USB cable");
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "phwf", on ? 1 : 0);
   nvs_commit(h);
   nvs_close(h);
 }

@@ -810,3 +810,10 @@ BIG.append("USB HOTSPOT")
 JA.update({"An iPhone is on USB-A, not the dongle": "USB-A には iPhone がつながっています（ドングルではありません）"})
 JA.update({"FIND A FREE CHANNEL": "空いているチャンネルを探す", "Looking around...": "調べています…", "Channel %d: the one of the joined Wi-Fi": "チャンネル %d（つないでいる Wi-Fi と同じ）",
 "Channel %d   (crowded: 1: %d   6: %d   11: %d)": "チャンネル %d（混み具合  1：%d  6：%d  11：%d、小さいほど空き）", "Channel %d": "チャンネル %d"})
+
+JA.update({"USB-A 5V": "USB-A の 5V", "power for the iPhone, the dongle or a CoreS3 there. On again after a restart": "iPhone・ドングル・CoreS3 への電気。再起動するとオンに戻ります",
+"OFF (battery low)": "オフ（電池が少ない）", "PLUG IN AGAIN": "つなぎ直す", "USB-A without power for 2 seconds: the same as pulling the cable": "USB-A の電気を 2 秒切ります。ケーブルの挿し直しと同じです",
+"USB-A OFF BELOW 20%": "20% を切ったら USB-A オフ", "when the Tab5 runs on its battery. On again as soon as it is charged": "Tab5 が電池で動いているとき。充電を始めるとオンに戻ります",
+"IPHONE: USB OR WI-FI": "iPhone は USB と Wi-Fi のどちらを先に", "with the iPhone on the cable: which one first. The other one steps in": "ケーブルでつないでいるとき。だめなら、もう一方に切り替わります",
+"Wi-Fi first": "Wi-Fi が先", "USB first": "USB が先", "FIRST: THE PHONE'S WI-FI": "先に使う：iPhone の Wi-Fi", "FIRST: THE USB CABLE": "先に使う：USB ケーブル",
+"Switching USB-A on again...": "USB-A を入れ直しています…", "USB-A 5V is switched off": "USB-A の 5V がオフになっています"})

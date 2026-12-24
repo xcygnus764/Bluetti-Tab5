@@ -417,12 +417,14 @@ static void task(void *) {
     in.on = (calls || smart) && hs >= 0 && !pairing;
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
     in.quick = smart;
-    const bool cable = bluetti_dongle_usb() && bluetti_bt_net_up();  // the phone on USB-A: faster than its Wi-Fi, and our channel stays free
+    const bool onUsb = bluetti_dongle_usb() && bluetti_bt_net_up();
+    const bool wifiFirst = bluetti_dongle_phone_wifi_first() && bluetti_wifi_saved(1)[0] && wmode != 0;  // the owner wants the phone's Wi-Fi, the cable only when that is not there
+    const bool cable = onUsb && !wifiFirst;  // the phone on USB-A: faster than its Wi-Fi, and our channel stays free
     if (cable && online && bluetti_wifi_slot() == hs && !s_pause) {
       evlog("tether: the phone hangs on the cable, its Wi-Fi is not needed");
       bluetti_wifi_hold(true);
     }
-    in.noHs = cable || (btWay && wmode != 5 && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]));
+    in.noHs = cable || (!(onUsb && wifiFirst) && btWay && wmode != 5 && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]));
     // near home? Heard while on the hotspot (every 30 s) or while looking for it.
     static int64_t homeSeen = -1000000;
     static bool lastHs = false;

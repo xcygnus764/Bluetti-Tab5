@@ -771,3 +771,13 @@ JA.update({"MEASURE": "測る", "best second %d.%d Mbps": "最高 %d.%d Mbps"})
 JA.update({"BUS: 40 MHz": "バス：40 MHz", "BUS: 20 MHz": "バス：20 MHz", "YES, RESTART": "はい、再起動",
 "Bus to the C6 back to 20 MHz? The Tab5 restarts.": "C6 とのバスを 20 MHz に戻しますか？ Tab5 が再起動します。",
 "Try the bus to the C6 at 40 MHz? The Tab5 restarts, and goes back to 20 by itself if it fails.": "40 MHz で試しますか？ 再起動し、だめなら自動で 20 に戻ります。"})
+JA.update({"STICKS3 RELAY": "スティック中継器", "SWITCH TO STICKS3 RELAY": "スティック中継器にする",
+"Program: Wi-Fi relay for the M5StickS3": "プログラム：M5StickS3 用の Wi-Fi 中継",
+"2/4  Switching the stick to write mode...": "2/4  スティックを書き込みモードにしています...",
+"Done. Press the stick's side button once: it starts as a relay.": "完了。スティックの横のボタンを1回押すと、中継器として動きます。",
+"Erases the door remote on the stick. Write the relay program?": "スティックのキーレスは消えます。中継のプログラムを書きますか？",
+"1. Unplug the USB dongle and connect the StickS3 to the Tab5 USB-A with a data cable.": "1. USB ドングルを抜き、データ用ケーブルでスティックを Tab5 の USB-A につなぎます。",
+"2. Hold the stick's side button about 2 s, let go when the green light blinks.": "2. スティックの横のボタンを約2秒押し、緑のランプが点滅したら離します。",
+"3. Press WRITE. When it is done, press the side button once.": "3. 「書き込む」を押します。終わったら横のボタンを1回押します。",
+"4. Put the dongle back. The stick needs its own USB power.": "4. ドングルを戻します。スティックは別の USB 電源につないで使います。"})
+BIG.append("STICKS3 RELAY")

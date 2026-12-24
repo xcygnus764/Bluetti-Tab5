@@ -24,7 +24,9 @@
 // The standalone CoreS3 program (bluetti-cores3): flash.txt = "<version> <size> <md5>"
 // of the whole-flash image bluetti-cores3-merged.bin (written at 0x0), per channel.
 #define SOLO_BASE "https://raw.githubusercontent.com/xcygnus764/bluetti-cores3/main/ota/"
-static volatile int s_kind = 0;  // 0 sub unit, 1 standalone
+// The StickS3 as a Wi-Fi relay (relay-sticks3/): the same kind of file, one channel.
+#define STICK_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/stick/"
+static volatile int s_kind = 0;  // 0 sub unit, 1 standalone, 2 StickS3 relay
 static char s_ver[24];           // standalone version text
 
 static const char *T = "subfw";
@@ -50,7 +52,8 @@ static void fail(const char *why) {
 // Read a file into buf. Returns the bytes read, or -1 with s_error set.
 static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
   char url[200];
-  if (s_kind) snprintf(url, sizeof(url), SOLO_BASE "%s/%s?cb=%u", bluetti_ota_channel(), leaf, (unsigned)esp_log_timestamp());
+  if (s_kind == 2) snprintf(url, sizeof(url), STICK_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
+  else if (s_kind) snprintf(url, sizeof(url), SOLO_BASE "%s/%s?cb=%u", bluetti_ota_channel(), leaf, (unsigned)esp_log_timestamp());
   else snprintf(url, sizeof(url), SUB_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   esp_http_client_config_t cfg = {};
   cfg.url = url;
@@ -127,7 +130,7 @@ static void install(void) {
   uint8_t *img = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!img) return fail("not enough memory");
   char leaf[40];
-  if (s_kind) snprintf(leaf, sizeof(leaf), "bluetti-cores3-merged.bin");
+  if (s_kind) snprintf(leaf, sizeof(leaf), s_kind == 2 ? "stick-relay-merged.bin" : "bluetti-cores3-merged.bin");
   else snprintf(leaf, sizeof(leaf), "sub_unit_v%d.bin", (int)s_latest);
   bool ok = false;
   s_error[0] = 0;
@@ -189,7 +192,7 @@ void bluetti_subfw_check(void) { start(JOB_CHECK, SUBFW_CHECKING); }
 void bluetti_subfw_install(void) { start(JOB_INSTALL, SUBFW_DOWNLOAD); }
 void bluetti_subfw_set_kind(int kind) {
   if (bluetti_subfw_busy() || s_state == SUBFW_CHECKING) return;
-  s_kind = kind ? 1 : 0;
+  s_kind = kind == 2 ? 2 : kind ? 1 : 0;
   s_latest = 0;
   s_ver[0] = 0;
   s_state = SUBFW_IDLE;

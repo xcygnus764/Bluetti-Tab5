@@ -446,6 +446,8 @@ static void task(void *) {
     if (smart && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
     TetherOut o = s_logic.step(in);
     if (!calls) o.adv = false;
+    // the net goes over Bluetooth: no more tries for the phone's Wi-Fi in the background
+    if (in.on && !in.paused && in.noHs && !online && s_logic.st == TS_CALL) bluetti_wifi_rest();
     switch (o.act) {
       case TA_LOOK_HOME: bluetti_wifi_hold(true); bluetti_wifi_look(1 - hs); break;
       case TA_LOOK_HS: bluetti_wifi_hold(true); bluetti_wifi_look(hs); break;

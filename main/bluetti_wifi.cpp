@@ -493,6 +493,14 @@ void bluetti_wifi_hold(bool on) {
     if (s_state != BW_CONNECTED && s_mode != 4) connect_slot(pref_slot());  // the usual rule again
   }
 }
+void bluetti_wifi_rest(void) {
+  if (!s_avail || (s_hold && !s_holdJoin)) return;
+  if (!s_hold) { bluetti_wifi_hold(true); return; }
+  s_holdJoin = false;
+  if (s_reco_timer) esp_timer_stop(s_reco_timer);
+  s_state = BW_IDLE;
+  esp_wifi_disconnect();
+}
 // Is that saved network in range? One short look for its name only.
 void bluetti_wifi_look(int slot) {
   s_look = 0;

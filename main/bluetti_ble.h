@@ -146,6 +146,7 @@ int bluetti_ble_nearby_via(int i);  // who hears it now: bit0 Tab5, bit1 CoreS3 
 // ---- which radio carries a unit ----
 typedef enum { BT_ROUTE_AUTO = 0, BT_ROUTE_TAB5, BT_ROUTE_CORES3 } bt_route_t;
 bt_route_t bluetti_ble_slot_route(int slot);
+bool bluetti_ble_wifi_free(void);  // no Bluetooth link on the Tab5's own radio: all for the Wi-Fi
 void bluetti_ble_slot_set_route(int slot, bt_route_t r);  // reconnects if it is on the other side
 bool bluetti_ble_prefer_relay(void);           // AUTO units: CoreS3 first instead of Tab5 first
 void bluetti_ble_set_prefer_relay(bool on);    // takes effect when a unit next connects

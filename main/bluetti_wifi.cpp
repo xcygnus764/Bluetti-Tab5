@@ -41,6 +41,7 @@ static int s_mode = 0;
 static volatile bool s_share = false, s_shareUp = false, s_shareBusy = false;
 static void share_load();
 static bool s_big = false;  // started with the bigger Wi-Fi buffers
+static int s_freeKept = -1;  // NVS share/free: the last run had the radio to itself
 static void share_apply();
 static esp_netif_dns_info_t s_dns[2] = {};
 static esp_netif_t *s_staIf = nullptr;
@@ -355,12 +356,14 @@ void bluetti_wifi_begin(void) {
   // the C6 (it had ~136 KB free). Only then: the others keep what is proven.
   {
     nvs_handle_t h;
-    int32_t v = 0;
+    int32_t v = 0, fr = 0;
     if (nvs_open("share", NVS_READONLY, &h) == ESP_OK) {
       nvs_get_i32(h, "on", &v);
+      nvs_get_i32(h, "free", &fr);
       nvs_close(h);
     }
     s_big = v == 1;
+    s_freeKept = fr == 1;
   }
   wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
   if (s_big) {
@@ -368,6 +371,11 @@ void bluetti_wifi_begin(void) {
     ic.dynamic_rx_buf_num = 48;
     ic.static_tx_buf_num = 24;
     ic.rx_ba_win = 16;
+    if (s_freeKept == 1) {  // no Bluetooth links to leave room for
+      ic.dynamic_rx_buf_num = 64;
+      ic.static_tx_buf_num = 32;
+      ic.rx_ba_win = 32;
+    }
   }
   e = esp_wifi_init(&ic);
   if (e != ESP_OK && s_big) {  // no room: the normal sizes
@@ -376,7 +384,7 @@ void bluetti_wifi_begin(void) {
     esp_wifi_deinit();
     wifi_init_config_t nc = WIFI_INIT_CONFIG_DEFAULT();
     e = esp_wifi_init(&nc);
-  } else if (s_big) wev("wifi: big buffers for sharing (window 16)");
+  } else if (s_big) wev("wifi: big buffers for sharing (window %d)", (int)ic.rx_ba_win);
   if (e != ESP_OK) {
     ESP_LOGW(TAG, "esp_wifi_init: %d (co-processor may be BLE-only)", e);
     return;
@@ -749,6 +757,20 @@ bool bluetti_share_on(void) { return s_share; }
 bool bluetti_share_running(void) { return s_shareUp; }
 int bluetti_share_clients(void) { return s_shareUp ? (int)s_apSta : 0; }
 bool bluetti_share_big(void) { return s_big; }
+void bluetti_wifi_free_note(bool f) {
+  static int64_t since = 0;
+  static bool last = false;
+  const int64_t now = esp_timer_get_time();
+  if (f != last || !since) { last = f; since = now; }
+  if ((int)f == s_freeKept || now - since < (f ? 120000000LL : 600000000LL)) return;  // only what lasts
+  s_freeKept = f;
+  nvs_handle_t h;
+  if (nvs_open("share", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "free", f ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+  wev("wifi: next start with %s", f ? "the widest buffers (when sharing)" : "the usual buffers");
+}
 void bluetti_share_note(bool fast) {
   wifi_ap_record_t a;
   if (!fast) wev("wifi: sharing: nobody joined, normal power save");

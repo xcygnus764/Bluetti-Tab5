@@ -2640,6 +2640,27 @@ static void cycle_note(int sd, int64_t us) {
 // Every ~2 s: a working dongle comes first for the AUTO units. One that is linked
 // to the Tab5 itself is let go, one at a time, so that the dongle can take it; not
 // taken within 10 s, the Tab5 takes it back, and it is left there for half an hour.
+static volatile bool s_wifiFree = false;
+// The Tab5's own radio has no Bluetooth link to serve: every unit is linked over
+// the dongle, no CoreS3, OBD adapter or phone. Then it is all for the Wi-Fi (the
+// light scan stays, 2 % of the air: the pocket remote is heard through it).
+bool bluetti_ble_wifi_free(void) { return s_wifiFree; }
+static void wifi_free_check(void) {
+  bool f = s_dgGood && !bluetti_dpc_count() && !bluetti_obd_links() && !bluetti_tether_links();
+  int n = 0;
+  for (int i = 0; i < BLUETTI_MAX_UNITS && f; i++) {
+    if (L[i].in_use && !L[i].relay) f = false;
+    if (!slots[i].valid) continue;
+    n++;
+    if (!L[i].in_use) f = false;
+  }
+  f = f && n > 0;
+  if (f != s_wifiFree) {
+    s_wifiFree = f;
+    conn_log("the Tab5's radio: %s", f ? "all for the Wi-Fi" : "shared by Wi-Fi and Bluetooth");
+  }
+  bluetti_wifi_free_note(f);
+}
 static void dongle_prefer(void) {
   static int64_t at = 0, goodSince = 0, lastMove = 0, moved[BLUETTI_MAX_UNITS] = {0};
   const int64_t now = esp_timer_get_time();
@@ -2653,6 +2674,7 @@ static void dongle_prefer(void) {
     goodSince = now;
     if (!s_prefSet) conn_log("AUTO units: %s first", good ? "the dongle" : "the Tab5");
   }
+  wifi_free_check();
   if (!good || !prefer_relay() || now - goodSince < 5000000LL || now - lastMove < 15000000LL || s_connecting || s_quiet || s_shutdown) return;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     if (!slots[i].valid || s_route[i] != BT_ROUTE_AUTO || !L[i].in_use || L[i].relay || L[i].conn == BLE_HS_CONN_HANDLE_NONE || !L[i].handshake_done) continue;
@@ -2679,6 +2701,7 @@ static void scan_tune(void) {
     bluetti_live_t lv;
     bluetti_ble_get_live(i, &lv);
     if (lv.connected) { missSince[i] = 0; continue; }
+    if (s_dgGood && (s_route[i] == BT_ROUTE_CORES3 || (s_route[i] == BT_ROUTE_AUTO && prefer_relay()))) { missSince[i] = 0; continue; }  // the dongle looks for it
     if (!missSince[i]) missSince[i] = now;
     if (now - missSince[i] < GIVE_UP) full = true;
   }

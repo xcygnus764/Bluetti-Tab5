@@ -35,7 +35,7 @@ static volatile bool s_started = false;
 static volatile bool s_reqPair = false, s_reqForget = false;
 static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
-static volatile bool s_on = false;
+static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
 static volatile bool s_bye = false, s_leRest = false;
 static volatile int64_t s_pauseUntil = 0;
@@ -904,6 +904,7 @@ void bluetti_dongle_bye(void) {
   vTaskDelay(pdMS_TO_TICKS(700));
 }
 bool bluetti_dongle_is_on(void) { return s_on; }
+bool bluetti_dongle_le_is_on(void) { return s_leOn; }
 void bluetti_dongle_set_on(bool on) {
   s_on = on;
   if (!on) s_forceUntil = 0;

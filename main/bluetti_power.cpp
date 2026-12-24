@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "bluetti_wifi.h"
+#include "bluetti_ble.h"
 #include "freertos/FreeRTOS.h"
 #include "nvs.h"
 
@@ -33,10 +34,10 @@ static void cfgMin(int mhz) {
 static void wifiPs(int level) {
   static int now = -1;
   if (s_jobs > 0) { now = -1; return; }  // a download sets its own, and puts "normal" back at its end
-  if (!(level == 0 ? bluetti_share_running() : bluetti_wifi_real()) || now == level) return;
+  if (!(bluetti_wifi_real() || (level == 0 && bluetti_share_running())) || now == level) return;
   const wifi_ps_type_t ps = level == 0 ? WIFI_PS_NONE : level == 2 ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
   if (esp_wifi_set_ps(ps) == ESP_OK) {
-    if (level == 0 || now == 0) bluetti_share_note(level == 0);
+    if (bluetti_share_running() && (level == 0 || now == 0)) bluetti_share_note(level == 0);
     now = level;
   }
 }
@@ -90,7 +91,8 @@ extern "C" void bluetti_power_tick(unsigned idle_ms, bool screen_off) {
     cfgMin(screen_off ? 40 : 90);
     ESP_LOGI(T, "screen %s: CPU min %d MHz", screen_off ? "off" : "on", s_min);
   }
-  wifiPs(relay ? 0 : s_on && screen_off ? 2 : 1);
+  // no Bluetooth on this radio and the screen in use: the Wi-Fi need not rest either
+  wifiPs(relay || (use && !screen_off && bluetti_ble_wifi_free()) ? 0 : s_on && screen_off ? 2 : 1);
   s_mode = s_jobs > 0 || s_uiHeld ? "MAX" : screen_off ? "SLEEP" : "ECO";
 }
 extern "C" void bluetti_power_set_enabled(bool on) {

@@ -752,3 +752,10 @@ JA.update({
 "With the dongle plugged in, units go over it by themselves. To keep one on the Tab5: UNITS > SETTINGS of the unit > LINK: TAB5.": "ドングルを挿すと、機器は自動でドングル側につながります。Tab5 本体につないだままにする機器は、機器一覧 > その機器の設定 >「接続：Tab5」にしてください。",
 "in use, no dongle": "使用中（ドングルなし）",
 })
+JA.update({
+"USE OF THE DONGLE": "USB ドングルの使い道", "for the net, for BLUETTI units, or both": "ネット用、BLUETTI 用、または両方",
+"not used": "使わない", "net only": "ネット専用", "BLUETTI only": "BLUETTI 専用", "both": "両方",
+"the iPhone's net over Bluetooth. BLUETTI units stay on the Tab5": "iPhone の回線だけに使う。BLUETTI は Tab5 本体につなぐ",
+"for many BLUETTI units: up to 8 more links. No BT hotspot": "BLUETTI が多い人向け。最大8台分の枠が増える。BT テザリングなし",
+"the iPhone's net and BLUETTI units together": "iPhone の回線と BLUETTI の接続を同時に使う",
+})

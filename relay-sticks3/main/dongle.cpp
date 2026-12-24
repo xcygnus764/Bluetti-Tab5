@@ -797,5 +797,6 @@ void dongle_bye(void) {
   vTaskDelay(pdMS_TO_TICKS(700));
 }
 esp_netif_t *dongle_netif(void) { return s_nifUp ? s_nif : pn_ip(nullptr) ? s_pnif : nullptr; }
+void dongle_counts(uint32_t *all, uint32_t *none) { *all = s_pnAll; *none = s_pnNone; }
 bool dongle_usb(void) { return s_i.state == DG_PHONE; }
 bool dongle_bus_out(void) { return s_busOut; }

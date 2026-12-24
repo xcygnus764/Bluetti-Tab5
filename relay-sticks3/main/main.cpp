@@ -253,6 +253,28 @@ static void sta_ready() {
   if (n && n->linkoutput != sta_out) { s_staOut = n->linkoutput; n->linkoutput = sta_out; }
 }
 static volatile bool s_look = false;
+// how busy the two processors were at most since the last speed test, and what came from USB
+static volatile int s_cpu0 = 0, s_cpu1 = 0;
+static volatile uint32_t s_usbAll = 0, s_usbNone = 0;  // most in a second
+static void load_tick() {
+  static uint32_t i0 = 0, i1 = 0, a0 = 0, n0 = 0;
+  static int64_t at = 0;
+  const int64_t t = esp_timer_get_time();
+  const uint32_t j0 = ulTaskGetIdleRunTimeCounterForCore(0), j1 = ulTaskGetIdleRunTimeCounterForCore(1);
+  uint32_t a = 0, n = 0;
+#ifdef CONFIG_RELAY_CORES3
+  dongle_counts(&a, &n);
+#endif
+  if (at) {
+    const float us = (float)(t - at);
+    const int c0 = 100 - (int)((j0 - i0) * 100.f / us), c1 = 100 - (int)((j1 - i1) * 100.f / us);
+    if (c0 > s_cpu0) s_cpu0 = c0;
+    if (c1 > s_cpu1) s_cpu1 = c1;
+    if (a - a0 > s_usbAll) s_usbAll = a - a0;
+    if (n - n0 > s_usbNone) s_usbNone = n - n0;
+  }
+  at = t; i0 = j0; i1 = j1; a0 = a; n0 = n;
+}
 static volatile uint32_t s_looks = 0;
 static void look(int k, int ch) {
   static char name[33];
@@ -517,6 +539,14 @@ static esp_err_t h_st(httpd_req_t *r) {
     const int b = atoi(v), c = httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK ? atoi(v) : 0;
     ev("speed: us to device %d.%d, internet to device %d.%d Mbps (waits %u, drops %u, RAM %u, low %u)", b / 1000, b / 100 % 10, c / 1000, c / 100 % 10,
        (unsigned)s_waits, (unsigned)s_drops, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    wifi_sta_list_t l = {};
+    uint8_t ch = 0;
+    wifi_second_chan_t c2;
+    esp_wifi_ap_get_sta_list(&l);
+    esp_wifi_get_channel(&ch, &c2);
+    ev("ch %d, device heard at %d dBm, CPU up to %d/%d %%, USB answers up to %u/s, empty %u/s", ch, l.num ? l.sta[0].rssi : 0, (int)s_cpu0, (int)s_cpu1, (unsigned)s_usbAll, (unsigned)s_usbNone);
+    s_cpu0 = s_cpu1 = 0;
+    s_usbAll = s_usbNone = 0;
     ev("way out: %s, looks for Wi-Fi so far %u", s_viaBt ? alt_usb() ? "USB cable" : VIA_LOG : "Wi-Fi", (unsigned)s_looks);
   }
   wifi_ap_record_t a = {};
@@ -1074,6 +1104,7 @@ extern "C" void app_main(void) {
       d0 = d; u0 = u; sec = t;
       ap_ready();
       sta_ready();
+      load_tick();
       static int pw = 0;
       if (pw++ % 5 == 0) {
         s_mvBat = M5.Power.getBatteryVoltage();

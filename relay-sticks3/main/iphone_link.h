@@ -143,6 +143,8 @@ static volatile bool s_pnInBusy[3], s_pnOutBusy[2], s_pnOn = false, s_pnUp = fal
 static esp_netif_t *s_pnif = nullptr;
 static QueueHandle_t s_pnq = nullptr;
 static struct { esp_netif_driver_base_t base; } s_pnDrv;
+static volatile bool s_pnRest[3];      // brought nothing: asked again a little later, not at once
+static volatile uint32_t s_pnAll = 0, s_pnNone = 0;
 static volatile uint32_t s_pnRx = 0, s_pnTx = 0, s_pnDrop = 0;
 static uint8_t s_pnMac[6];
 static esp_err_t pn_tx(void *, void *buf, size_t n) {  // on lwIP's task
@@ -169,16 +171,23 @@ static void pn_in_cb(usb_transfer_t *t) {
   const int k = (int)(intptr_t)t->context;
   s_pnInBusy[k] = false;
   if (t->status != USB_TRANSFER_STATUS_COMPLETED) return;
+  s_pnAll = s_pnAll + 1;
   const int n = t->actual_num_bytes - 2;
   if (n >= 14 && n <= 1514) {
     s_pnRx = s_pnRx + 1;
     uint8_t *b = s_pnUp ? (uint8_t *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
     if (b) { memcpy(b, t->data_buffer + 2, n); esp_netif_receive(s_pnif, b, n, b); }  // the stack frees it
   }
+  if (n <= 2) { s_pnNone = s_pnNone + 1; s_pnRest[k] = true; return; }  // empty, or a note of 4 bytes
   if (s_pnOn && !s_gone && usb_host_transfer_submit(t) == ESP_OK) s_pnInBusy[k] = true;
 }
 static void pn_out_cb(usb_transfer_t *t) { s_pnOutBusy[(int)(intptr_t)t->context] = false; }
 static void pn_pump() {
+  static int64_t at = 0;
+  if (s_pnOn && !s_gone && esp_timer_get_time() - at > 5000) {
+    at = esp_timer_get_time();
+    for (int k = 0; k < 3; k++) if (s_pnRest[k]) { s_pnRest[k] = false; if (usb_host_transfer_submit(s_pnIn[k]) == ESP_OK) s_pnInBusy[k] = true; }
+  }
   for (int k = 0; k < 2 && s_pnOn; k++) {
     TxF t;
     if (s_pnOutBusy[k]) continue;
@@ -218,6 +227,7 @@ static bool pn_start(uint8_t in, uint8_t out) {  // the interface is taken and s
   if (e != ESP_OK || !s_pnq) { evlog("iPhone: no memory for the net"); return false; }
   s_pnOn = true;
   s_pnRx = s_pnTx = s_pnDrop = 0;
+  s_pnRest[0] = s_pnRest[1] = s_pnRest[2] = false;
   for (int k = 0; k < 2; k++) {
     s_pnOut[k]->device_handle = s_dev;
     s_pnOut[k]->bEndpointAddress = out;

@@ -763,7 +763,8 @@ static void share_task(void *) {
       snprintf((char *)c.ap.ssid, sizeof(c.ap.ssid), "%s", s_shSsid);
       c.ap.ssid_len = (uint8_t)strlen(s_shSsid);
       snprintf((char *)c.ap.password, sizeof(c.ap.password), "%s", s_shPass);
-      if (!bluetti_wifi_real()) s_shCh = share_ch_look(0, 0);
+      // not in the first minute: the search for the home network comes first, share_ch_tick() looks later
+      if (!bluetti_wifi_real() && esp_timer_get_time() > 60000000LL) s_shCh = share_ch_look(0, 0);
       c.ap.channel = s_shCh >= 1 && s_shCh <= 13 ? s_shCh : 6;  // while the Wi-Fi is joined somewhere: that network's channel
       c.ap.authmode = WIFI_AUTH_WPA2_PSK;
       c.ap.max_connection = 4;

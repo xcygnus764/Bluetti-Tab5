@@ -73,6 +73,7 @@ static int s_hs = -1;  // the saved network that is an iPhone hotspot (learned f
 static esp_netif_t *s_apNetif = nullptr;
 static volatile bool s_apOn = false;
 static volatile int s_apSta = 0;
+static int64_t s_apIn = 0;  // when the last device joined
 static uint8_t s_slotCh[2] = {0, 0};  // the channel each saved network was last joined on
 // Looking for a network while something hangs on this radio (joined, or devices on
 // our shared net): on its known channel only, over in a tenth of a second. A look at
@@ -215,8 +216,12 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
       s_apSta = 0;
     } else if (id == WIFI_EVENT_AP_STACONNECTED) {
       s_apSta = s_apSta + 1;
+      s_apIn = esp_timer_get_time();
     } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
       if (s_apSta > 0) s_apSta = s_apSta - 1;
+      // why it left: seen going and coming back 2 s later, in the middle of downloads too (nonchan 2026-12-24)
+      const int r = data ? ((wifi_event_ap_stadisconnected_t *)data)->reason : 0;
+      if (s_shareUp) wev("wifi: sharing: a device left (%s %d) after %d s", wreason(r), r, s_apIn ? (int)((esp_timer_get_time() - s_apIn) / 1000000) : 0);
     } else if (id == WIFI_EVENT_SCAN_DONE) {
       uint16_t n = 20;
       if (esp_wifi_scan_get_ap_records(&n, s_aps) == ESP_OK)

@@ -33,6 +33,7 @@ typedef enum {
 void bluetti_tether_setup(void);    // before the Bluetooth host starts
 void bluetti_tether_synced(void);   // the radio is ready
 bool bluetti_tether_enabled(void);
+bool bluetti_tether_started(void);  // its Bluetooth part runs (it advertises to the iPhone)
 void bluetti_tether_set_enabled(bool on);
 void bluetti_tether_pair_start(void);  // show up in the iPhone's Bluetooth list for 2 min
 int bluetti_tether_pair_left(void);    // seconds

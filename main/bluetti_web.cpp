@@ -227,7 +227,7 @@ static bool childUnit(int code, dpc_unit_t *out) {
 }
 static std::string childName(int code) {
   dpc_unit_t u;
-  std::string n = "サブ" + std::to_string(bluetti_dpc_num(code / 100)) + "-" + std::to_string(code % 100);
+  std::string n = (bluetti_dpc_is_tab(code / 100) ? "タブ" + std::string(bluetti_dpc_tag(code / 100) + 1) : "サブ" + std::to_string(bluetti_dpc_num(code / 100))) + "-" + std::to_string(code % 100);
   if (childUnit(code, &u)) n += std::string(" ") + u.model;
   return n;
 }
@@ -435,7 +435,9 @@ static esp_err_t h_root(httpd_req_t *req) {
     int num = bluetti_dpc_num(c);
     dpc_net_t net = bluetti_dpc_net(c);
     const char *ip = bluetti_dpc_ip(c);
-    h += "<h3>子機" + std::to_string(num) + "（bluetti" + std::to_string(num) + "）</h3>";
+    const bool tab = bluetti_dpc_is_tab(c);
+    const std::string nm = tab ? std::string("Tab5 ") + bluetti_dpc_tag(c) : "子機" + std::to_string(num);
+    h += "<h3>" + nm + (tab ? std::string() : "（bluetti" + std::to_string(num) + "）") + "</h3>";
     if (net != DPC_NET_BLE && net != DPC_NET_WIFI) {
       h += std::string("<p class=s>") + (net == DPC_NET_REPAIR ? "登録し直してください（Tab5 の 機器 > 近くの号機）" : "届いていません") +
            "</p>";
@@ -444,7 +446,7 @@ static esp_err_t h_root(httpd_req_t *req) {
       int nu = bluetti_dpc_units(c, u, DPC_UNITS);
       for (int j = 0; j < nu; j++) {
         std::string q = "&c=" + std::to_string(num) + "&st=" + std::to_string(u[j].st);
-        h += "<p><b>子機" + std::to_string(num) + "-" + std::to_string(u[j].st) + " " + u[j].model + "</b> " +
+        h += "<p><b>" + nm + "-" + std::to_string(u[j].st) + " " + u[j].model + "</b> " +
              (u[j].connected ? (u[j].soc >= 0 ? std::to_string(u[j].soc) : std::string("-")) + "% ・入力 " + std::to_string(u[j].acIn + u[j].dcIn) +
                                    "W ・出力 " + std::to_string(u[j].acOut + u[j].dcOut) + "W"
                              : std::string("（つながっていません）")) +
@@ -452,8 +454,9 @@ static esp_err_t h_root(httpd_req_t *req) {
              (u[j].ac > 0 ? "オン → オフ" : "オフ → オン") + "</a> ・ <a href='/api/dc?on=" + (u[j].dc > 0 ? "0" : "1") + q +
              "'>DC " + (u[j].dc > 0 ? "オン → オフ" : "オフ → オン") + "</a></p>";
       }
-      if (nu == 0) h += "<p class=s>号機の登録はありません</p>";
+      if (nu == 0) h += "<p class=s>つながっている号機はありません</p>";
     }
+    if (tab) continue;
     if (net == DPC_NET_BLE) {  // over the Bluetooth link: its own Wi-Fi rests, so its pages are here
       std::string n = std::to_string(num);
       h += "<p><a href='/child?c=" + n + "'>子機の設定・号機の追加</a> ・ <a href='/child/stats?c=" + n +
@@ -528,8 +531,7 @@ static esp_err_t childCmd(httpd_req_t *req, int k, int which) {  // 0 AC, 1 DC, 
   bool ok = which == 2 ? bluetti_dpc_led(k, st, argInt(req, "m", 0))
                        : bluetti_dpc_switch(k, st, which == 0, argInt(req, "on", 0) != 0);
   char t[96];
-  snprintf(t, sizeof t, ok ? "子機%d-%d に送りました" : "子機%d-%d に送れません（つながっていないか、送信中です）",
-           bluetti_dpc_num(k), st);
+  snprintf(t, sizeof t, ok ? "%s に送りました" : "%s に送れません（つながっていないか、送信中です）", childName(k * 100 + st).c_str());
   return sendText(req, t);
 }
 static esp_err_t h_ac(httpd_req_t *req) {
@@ -640,7 +642,7 @@ static bool childDo(int k, const char *path, std::string &msg) {
 // /child?c=<child number>  a = what to do (none = show)
 static esp_err_t h_child(httpd_req_t *req) {
   int k = childOf(req);
-  if (k < 0 || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
+  if (k < 0 || bluetti_dpc_is_tab(k) || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
   const std::string num = std::to_string(bluetti_dpc_num(k)), me = "/child?c=" + num;
   char a[12] = "", path[320] = "";
   std::string msg;
@@ -749,7 +751,7 @@ static esp_err_t h_child(httpd_req_t *req) {
 }
 static esp_err_t h_childlog(httpd_req_t *req) {
   int k = childOf(req);
-  if (k < 0 || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
+  if (k < 0 || bluetti_dpc_is_tab(k) || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
   bluetti_dpc_logs_fetch(25000);
   const char *p = nullptr;
   int n = bluetti_dpc_log_get(k, &p);
@@ -759,7 +761,7 @@ static esp_err_t h_childlog(httpd_req_t *req) {
 }
 static esp_err_t h_childstats(httpd_req_t *req) {
   int k = childOf(req);
-  if (k < 0 || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
+  if (k < 0 || bluetti_dpc_is_tab(k) || bluetti_dpc_net(k) != DPC_NET_BLE) return childOff(req);
   const std::string num = std::to_string(bluetti_dpc_num(k));
   static EXT_RAM_BSS_ATTR dpc_unit_t u[DPC_UNITS];
   int nu = bluetti_dpc_units(k, u, DPC_UNITS), st = argInt(req, "st", nu ? u[0].st : 0);

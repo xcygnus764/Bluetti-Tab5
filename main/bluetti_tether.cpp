@@ -12,6 +12,7 @@
 #include "bluetti_ble.h"
 #include "bluetti_wifi.h"
 #include "bluetti_dongle.h"
+#include "bluetti_dpc.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -518,7 +519,8 @@ static void task(void *) {
       static OffCheck oc;
       static bool olInit = false, byHand = false;
       if (!olInit) { olInit = true; ol.due = bluetti_voice_due(); }
-      const bool offOn = hfr && bluetti_voice_home_off();
+      const bool other = bluetti_dpc_siri_other();  // another linked Tab5 speaks to Siri
+      const bool offOn = hfr && bluetti_voice_home_off() && !other;
       const bool onPhone = online && bluetti_wifi_slot() == 1, siriOn = mine && bluetti_dongle_siri_state() == 3;
       if ((onPhone || siriOn) && !oc.active()) { if (!ol.due) bluetti_voice_set_due(true); ol.used(); }
       const bool onHome = online && bluetti_wifi_slot() == 0 && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0;
@@ -558,7 +560,7 @@ static void task(void *) {
         else if (r == 6) { mine = false; vl.calls = 0; vl.rest = ms + 60000; }
         else if (r == 3 || r == 4 || r == 0) { mine = false; vl.here(); }
       }
-      const bool want = bluetti_voice_auto() && (bt || hfr || bluetti_voice_have()) && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
+      const bool want = bluetti_voice_auto() && !other && (bt || hfr || bluetti_voice_have()) && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
                         !in.nearHome && !in.homeTrying && !(btWay && !bt) && !bluetti_wifi_seen(1, 10) && bluetti_ota_state() != OTA_UPDATING;
       if (vl.step(ms, want, online, in.phoneNow, !bluetti_voice_auto() || (!hfr && bluetti_voice_quiet()))) { if (bt || hfr) { bluetti_dongle_siri(true); mine = hfr; } else bluetti_voice_play("by itself, no Wi-Fi of the phone"); }
       static int64_t told = 0, heard = 0;
@@ -758,6 +760,7 @@ void bluetti_tether_setup(void) {
 }
 void bluetti_tether_synced(void) { s_synced = true; }
 bool bluetti_tether_enabled(void) { return s_on; }
+bool bluetti_tether_started(void) { return s_started; }
 void bluetti_tether_set_enabled(bool on) {
   s_on = on;
   nvs_handle_t h;

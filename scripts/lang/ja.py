@@ -875,3 +875,38 @@ JA.update({
 "once: the iPhone gets to know the Tab5 as hands-free": "最初に 1 回だけ。Tab5 をハンズフリー機器として登録します",
 "Siri is asked over Bluetooth, now": "今すぐ Bluetooth で Siri に頼みます",
 })
+
+JA.update({
+"LINKED >": "連携 >",
+"LINKED DEVICES >": "連携中の機器 >",
+"LINKED DEVICES": "連携中の機器",
+"other Tab5s and standalone CoreS3s, over Bluetooth": "ほかの Tab5 と単体版の CoreS3（Bluetooth で直接）",
+"LINK A TAB5 >": "Tab5 を連携する >",
+"LINK A TAB5": "Tab5 を連携する",
+"LINK WITH A TAB5": "Tab5 との連携",
+"LINK WITH OTHER TAB5s": "ほかの Tab5 と連携",
+"see and switch their units here, without any Wi-Fi": "相手の号機をここで見て操作します。Wi-Fi は不要",
+"Nothing linked yet.\nTab5: LINK A TAB5 below, on both.\nCoreS3: Wi-Fi > TAB5 on it, then tap it in DEVICE > NEARBY.": "まだ連携していません。\nTab5：下の「Tab5 を連携する」を両方で開きます。\nCoreS3：CoreS3 の Wi-Fi > TAB5 のあと、機器 > 近くの号機 でタップ。",
+"no unit is connected to that Tab5": "その Tab5 につながっている号機はありません",
+"link it again": "連携し直してください",
+"1. Open this page on both Tab5s\n2. Tap the other one in the list, on one of the two\n3. Compare the number and tap YES on the other": "1. 両方の Tab5 でこの画面を開く\n2. 片方で、下に出た相手をタップ\n3. 番号が同じか見て、もう片方で「はい」",
+"Looking for the other Tab5...": "相手の Tab5 を探しています...",
+"linked before - tap to link again": "前に連携済み。タップで連携し直し",
+"Is the same number on the other Tab5?": "相手の Tab5 にも同じ番号が出ていますか？",
+"Linked. Its units appear in ALL UNITS in a moment.": "連携しました。まもなく全号機の画面に相手の号機が出ます。",
+"Not linked.": "連携しませんでした。",
+"Compare the number with the other Tab5 and tap YES there.": "相手の Tab5 と番号が同じなら、相手側で「はい」を押してください。",
+"Refused on the other Tab5.": "相手の Tab5 で断られました。",
+"Could not reach the other Tab5. Open LINK A TAB5 there and try again.": "相手の Tab5 につながりません。相手で「Tab5 を連携する」を開いて、もう一度。",
+"The other Tab5 is not waiting. Open LINK A TAB5 there first, then try again.": "相手の Tab5 が待っていません。相手で「Tab5 を連携する」を開いてから、もう一度。",
+"The two Tab5s speak over Bluetooth directly, without any Wi-Fi. No password is copied.": "2 台は Bluetooth で直接話します。Wi-Fi は使いません。パスワードは渡しません。",
+"No free Bluetooth link: units take them all. One is needed. Forget a unit in DEVICE (or switch one off), then try again.": "Bluetooth の空きがありません（号機で満員）。1 つ必要です。機器で号機を 1 台削除するか、1 台の電源を切ってから、もう一度。",
+"4 devices are linked. Forget one first (LINKED >).": "連携できるのは 4 台までです。先に 1 台削除してください（連携 >）。",
+"another Tab5": "ほかの Tab5",
+"its graphs are on that Tab5": "グラフは相手の Tab5 で見られます",
+})
+BIG.append("LINKED DEVICES"); BIG.append("LINK A TAB5"); BIG.append("LINK WITH A TAB5")
+JA.update({
+"Tab5 %s asks to be linked": "Tab5 %s から連携の申し込み",
+"This Tab5: %s": "この Tab5：%s",
+})

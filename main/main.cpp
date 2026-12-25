@@ -181,6 +181,8 @@ static int cur = 0;
 static int g_remote = -1;
 static unsigned g_remoteSig = 0;
 static int remoteList(int *codes, int max);
+static void showDpc();
+static void showPeer();
 static int panelMode = 0;  // 0=HOUR 1=TOTAL 2=BATT 3=CELL
 
 // snapshot of what the dashboard last drew, so live updates only trigger a
@@ -525,6 +527,25 @@ static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
     t.idle = true;
   }
   return t;
+}
+// /api/unit for another Tab5: all that its single-unit screen shows
+int ui_unit_json(int st, char *b, int n) {
+  const int i = st - 1;
+  static bluetti_live_t L;  // the link's task only
+  if (i < 0 || i >= BLUETTI_MAX_UNITS) return snprintf(b, n, "{\"ok\":false}");
+  bluetti_ble_get_live(i, &L);
+  const Unit u = units[i];
+  const int cap = effCap(i, L.model);
+  const TimeEst te = L.isCharger ? TimeEst{} : timeEstimate(i, L, cap);
+  const bool cg = L.isCharger;
+  return snprintf(b, n,
+                  "{\"ok\":true,\"st\":%d,\"model\":\"%s\",\"connected\":%s,\"soc\":%d,\"temp\":%d,\"acIn\":%d,\"acOut\":%d,\"dcIn\":%d,\"dcOut\":%d,"
+                  "\"ac\":%d,\"dc\":%d,\"hasLed\":%d,\"led\":%d,\"remWh\":%d,\"calcPct10\":%d,\"hourIn\":%d,\"hourOut\":%d,\"totIn\":%d,\"totOut\":%d,"
+                  "\"packV\":%d,\"packI\":%d,\"chg\":%d,\"capWh\":%d,\"tlOk\":%d,\"tlSt\":%d,\"tlChg\":%d,\"tlIdle\":%d,\"tlMin\":%d}",
+                  st, L.model, L.connected ? "true" : "false", L.soc, L.tempC, cg ? 0 : L.acIn, cg ? 0 : L.acOut,
+                  cg ? (L.cgAltW > 0 ? L.cgAltW : 0) + L.cgSolarW : L.dcIn, cg ? (L.cgOutW > 0 ? L.cgOutW : 0) : L.dcOut, cg ? -1 : (int)L.acOn, cg ? -1 : (int)L.dcOn,
+                  cg ? 0 : 1, L.ledMode, cg ? -1 : (int)(u.remainKWh * 1000), cg ? -1 : (int)(u.calcPct * 10), u.hourInWh, u.hourOutWh, u.totalInWh, u.totalOutWh,
+                  L.packV, L.packI, L.chgState, cap, (int)te.ok, (int)te.station, (int)te.charging, (int)te.idle, (int)(te.hours * 60));
 }
 static void hmText(float h, char *b, size_t n) {  // 6.33 -> "6:20", 41.5 -> "1d 18", huge -> ">99d"
   if (h >= 24.0f) {
@@ -1652,7 +1673,7 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   lv_obj_set_style_border_width(stbtn, 2, 0);
   char num[12];
   if (g_remote >= 0) {  // a CoreS3's unit: "C1-2"
-    snprintf(num, sizeof(num), "C%d-%d", bluetti_dpc_num(g_remote / 100), g_remote % 100);
+    snprintf(num, sizeof(num), "%s-%d", bluetti_dpc_tag(g_remote / 100), g_remote % 100);
     lbl(stbtn, num, C_CYAN, &lv_font_montserrat_48, 18, 12);
   } else {
     snprintf(num, sizeof(num), "%d", cur + 1);
@@ -2343,7 +2364,7 @@ static void remoteSwitch(int code, bool ac) {
   if (ac) bluetti_sound_ac();
   else bluetti_sound_dc();
   char t[48];
-  snprintf(t, sizeof(t), "CoreS3 %d unit %d %s %s", bluetti_dpc_num(code / 100), code % 100, ac ? "AC" : "DC", nv ? "ON" : "OFF");
+  snprintf(t, sizeof(t), "%s unit %d %s %s", bluetti_dpc_tag(code / 100), code % 100, ac ? "AC" : "DC", nv ? "ON" : "OFF");
   ui_event(-1, t, "screen");
 }
 static void remoteLed(int code) {  // off -> cool -> warm -> SOS -> off, as on the Tab5's units
@@ -2359,7 +2380,7 @@ static void remoteLed(int code) {  // off -> cool -> warm -> SOS -> off, as on t
   }
   bluetti_sound_led();
   char t[48];
-  snprintf(t, sizeof(t), "CoreS3 %d unit %d LED %d", bluetti_dpc_num(code / 100), code % 100, m);
+  snprintf(t, sizeof(t), "%s unit %d LED %d", bluetti_dpc_tag(code / 100), code % 100, m);
   ui_event(-1, t, "screen");
 }
 static void onRemoteAc(lv_event_t *e) { remoteSwitch((int)(intptr_t)lv_event_get_user_data(e), true); }
@@ -2455,7 +2476,7 @@ static void showDashboard() {
   uint32_t dcol = !curLive ? C_AMBER : (u.charging ? C_GREEN : discharging ? C_SKY : C_DIM);
   int hx = mx;
   char um[48];
-  if (remote) snprintf(um, sizeof(um), "C%d-%d  %.14s", bluetti_dpc_num(g_remote / 100), g_remote % 100, u.model);
+  if (remote) snprintf(um, sizeof(um), "%s-%d  %.14s", bluetti_dpc_tag(g_remote / 100), g_remote % 100, u.model);
   else snprintf(um, sizeof(um), "Unit %d  %.14s", cur + 1, u.model);
   lv_obj_t *uml = lbl(scr, um, C_LIGHT, &lv_font_montserrat_48, hx, hy);
   lv_obj_update_layout(uml);
@@ -2734,7 +2755,7 @@ static void showCell() {
   lv_obj_center(bl);
   clkFast(back, onCellBack, nullptr);
   lbl(scr, "CELL", C_CYAN, &lv_font_montserrat_28, 214, 82);
-  if (g_remote >= 0) snprintf(b, sizeof(b), "C%d-%d  %s", bluetti_dpc_num(g_remote / 100), g_remote % 100, L.model[0] ? L.model : "---");
+  if (g_remote >= 0) snprintf(b, sizeof(b), "%s-%d  %s", bluetti_dpc_tag(g_remote / 100), g_remote % 100, L.model[0] ? L.model : "---");
   else snprintf(b, sizeof(b), "No.%d  %s", cur + 1, L.model[0] ? L.model : "---");
   lbl(scr, b, C_LIGHT, &lv_font_montserrat_28, 310, 82);
   if (L.cellSeries > 0) {
@@ -2962,7 +2983,7 @@ static void showOverview() {
   if (bluetti_dpc_count() > 0) {  // standalone CoreS3s on this Wi-Fi
     lv_obj_t *cb = panel(scr, 800, 60, 180, 54, 0x082630, C_SKY);
     lv_obj_set_style_border_width(cb, 2, 0);
-    lv_obj_center(lbl(cb, "CORES3 >", C_SKY, &lv_font_montserrat_20, 0, 0));
+    lv_obj_center(lbl(cb, "LINKED >", C_SKY, &lv_font_montserrat_20, 0, 0));
     clk(cb, onDpcOpen, LV_EVENT_CLICKED, nullptr);
   } else {
     lbl(scr, "tap a card to switch, swipe for the other page", C_DIM, &lv_font_montserrat_14, 560, 84);
@@ -3032,7 +3053,8 @@ static void showOverview() {
       lv_obj_set_style_border_width(c, sel ? 3 : 1, 0);
       clk(c, onPickRemote, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)code);
       char t[64];
-      snprintf(t, sizeof(t), "Child %d-%d  %.16s", bluetti_dpc_num(code / 100), code % 100, ru.model);
+      if (bluetti_dpc_is_tab(code / 100)) snprintf(t, sizeof(t), "%s-%d  %.16s", bluetti_dpc_tag(code / 100), code % 100, ru.model);
+      else snprintf(t, sizeof(t), "Child %d-%d  %.16s", bluetti_dpc_num(code / 100), code % 100, ru.model);
       lbl(c, t, C_LIGHT, &lv_font_montserrat_28, 24, 20);
       lv_obj_t *vl = lbl(c, bluetti_dpc_net(code / 100) == DPC_NET_BLE ? "BT" : "WIFI", C_SKY, &lv_font_montserrat_14, 0, 0);
       lv_obj_align(vl, LV_ALIGN_TOP_RIGHT, -24, 28);
@@ -4930,6 +4952,7 @@ static void showSettings() {
         esp_restart();
       });
     }
+    row("LINK WITH OTHER TAB5s", "see and switch their units here, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
@@ -5679,7 +5702,7 @@ static void showStats() {
   lbl(scr, "STATS", C_CYAN, &lv_font_montserrat_48, 250, 56);
   char sub[40];
   const bool remote = g_remote >= 0;  // a CoreS3 child's unit: its graphs come from the CoreS3's own records
-  if (remote) snprintf(sub, sizeof(sub), "C%d-%d    %s", bluetti_dpc_num(g_remote / 100), g_remote % 100, datestr);
+  if (remote) snprintf(sub, sizeof(sub), "%s-%d    %s", bluetti_dpc_tag(g_remote / 100), g_remote % 100, datestr);
   else snprintf(sub, sizeof(sub), "Unit %d    %s", cur + 1, datestr);  // unit + the viewed date
   lbl(scr, sub, C_SKY, &lv_font_montserrat_28, 440, 66);
 
@@ -5719,7 +5742,7 @@ static void showStats() {
       binOutW[i] = v ? rs.outW[i] : 0;
     }
     if (!rs.valid)
-      lbl(scr, rs.loading ? "reading from the CoreS3..." : "no answer from the CoreS3", C_AMBER, &lv_font_montserrat_20, 440, 104);
+      lbl(scr, bluetti_dpc_is_tab(g_remote / 100) ? "its graphs are on that Tab5" : rs.loading ? "reading from the CoreS3..." : "no answer from the CoreS3", C_AMBER, &lv_font_montserrat_20, 440, 104);
   } else {
     nb = statBuckets(cur, g_statsPeriod, g_statsOffset, binIn, binOut, binSoc, binInW, binOutW);
   }
@@ -6492,6 +6515,7 @@ static void showPrius() {
 // ---- standalone CoreS3s: pairing and their units over Wi-Fi ----
 static void showDpc();
 static void showDpcPair();
+static void showPeer();
 static void onChildSetOpen(lv_event_t *e);
 static int g_dpcForget = -1;  // CoreS3 whose FORGET was tapped once (tap again to forget)
 static unsigned g_dpcSig = 0;
@@ -6512,6 +6536,68 @@ static void dpcPairTick() {
     if (bluetti_dpc_sig() != g_dpcSig && !uiBusy()) showDpcPair();
   }
 }
+// ---- two Tab5s in one place: this one can be found, and the other one is found here ----
+static void showPeer();
+static void peerTick() {
+  static int64_t at = 0;
+  const int64_t now = esp_timer_get_time();
+  static int was = -1;
+  const int sig = bluetti_peer_phase() * 100 + bluetti_dpc_near_count();
+  if (uiBusy() || (sig == was && (bluetti_peer_phase() != 1 || now - at < 3000000LL))) return;
+  at = now;
+  was = sig;
+  showPeer();
+}
+static void showPeer() {
+  g_pendingShow = showPeer;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = peerTick;
+  bluetti_peer_page(true);  // the main loop closes it when another screen is open
+  const int ph = bluetti_peer_phase();
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "LINK A TAB5", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char t[64];
+  if (ph == 2) {
+    snprintf(t, sizeof(t), "Tab5 %s asks to be linked", bluetti_peer_from());
+    lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 150);
+    lbl(scr, bluetti_peer_code(), C_CYAN, &lv_font_montserrat_48, 250, 220);
+    lbl(scr, "Is the same number on the other Tab5?", C_LIGHT, &lv_font_montserrat_28, 250, 310);
+    for (int w = 0; w < 2; w++) {
+      lv_obj_t *b = panel(scr, 250 + w * 340, 390, 310, 110, w ? 0x0C141B : 0x0A3A2A, w ? C_AMBER : C_GREEN);
+      lv_obj_set_style_border_width(b, 2, 0);
+      lv_obj_center(lbl(b, w ? "NO" : "YES", w ? C_AMBER : C_GREEN, &lv_font_montserrat_48, 0, 0));
+      clk(b, [](lv_event_t *e) { bluetti_peer_answer(lv_event_get_user_data(e) == nullptr); showPeer(); }, LV_EVENT_CLICKED, (void *)(intptr_t)w);
+    }
+  } else if (ph == 3 || ph == 4) {
+    lbl(scr, ph == 3 ? "Linked. Its units appear in ALL UNITS in a moment." : "Not linked.", ph == 3 ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 250, 150);
+  } else {
+    lbl(scr, "1. Open this page on both Tab5s\n2. Tap the other one in the list, on one of the two\n3. Compare the number and tap YES on the other", C_LIGHT, &lv_font_montserrat_28, 250, 140);
+    snprintf(t, sizeof(t), "This Tab5: %s", bluetti_peer_my_id());
+    lbl(scr, t, C_DIM, &lv_font_montserrat_28, 250, 280);
+    int shown = 0;
+    for (int i = 0; i < bluetti_dpc_near_count() && shown < 3; i++) {
+      char id[8];
+      int rssi = 0;
+      bool reg = false;
+      if (!bluetti_dpc_near_tab(i) || !bluetti_dpc_near_get(i, id, sizeof(id), &rssi, &reg)) continue;
+      lv_obj_t *p = panel(scr, 250, 340 + shown * 98, 700, 86, C_TILE, C_CYAN);
+      lv_obj_set_style_border_width(p, 2, 0);
+      snprintf(t, sizeof(t), "Tab5 %s", id);
+      lbl(p, t, C_LIGHT, &lv_font_montserrat_28, 18, 10);
+      if (reg) lbl(p, "linked before - tap to link again", C_DIM, &lv_font_montserrat_20, 18, 50);
+      snprintf(t, sizeof(t), "%d dBm", rssi);
+      lv_obj_align(lbl(p, t, C_DIM, &lv_font_montserrat_20, 0, 0), LV_ALIGN_RIGHT_MID, -18, 0);
+      clk(p, onDpcPairTap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+      shown++;
+    }
+    if (!shown) lbl(scr, "Looking for the other Tab5...", C_AMBER, &lv_font_montserrat_28, 250, 350);
+  }
+  lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onDpcPairShow, nullptr);
+}
 static void showDpcPair() {
   g_pendingShow = showDpcPair;
   g_screen = 2;
@@ -6521,32 +6607,35 @@ static void showDpcPair() {
   g_dpcSig = bluetti_dpc_sig();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "CORES3 PAIRING", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  const bool tab = bluetti_dpc_pair_tab();
+  lbl(scr, tab ? "LINK WITH A TAB5" : "CORES3 PAIRING", C_CYAN, &lv_font_montserrat_48, 250, 56);
   char t[80];
-  snprintf(t, sizeof(t), "CoreS3 %s", bluetti_dpc_pair_id());
+  snprintf(t, sizeof(t), "%s %s", tab ? "Tab5" : "CoreS3", bluetti_dpc_pair_id());
   lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 140);
   const char *msg = "";
   uint32_t col = C_LIGHT;
   switch (st) {
     case DPC_PAIR_CONNECTING: msg = "Connecting over Bluetooth..."; break;
-    case DPC_PAIR_ASKING: msg = "Press OK on the CoreS3 screen."; col = C_AMBER; break;
+    case DPC_PAIR_ASKING: msg = tab ? "Compare the number with the other Tab5 and tap YES there." : "Press OK on the CoreS3 screen."; col = C_AMBER; break;
     case DPC_PAIR_DONE:
-      snprintf(t, sizeof(t), "Registered as child %d (bluetti%d.local).", bluetti_dpc_pair_num(), bluetti_dpc_pair_num());
+      if (tab) snprintf(t, sizeof(t), "Linked. Its units appear in ALL UNITS in a moment.");
+      else snprintf(t, sizeof(t), "Registered as child %d (bluetti%d.local).", bluetti_dpc_pair_num(), bluetti_dpc_pair_num());
       msg = t;
       col = C_GREEN;
       break;
-    case DPC_PAIR_REFUSED: msg = "Refused on the CoreS3."; col = C_AMBER; break;
-    case DPC_PAIR_FAILED: msg = "Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again."; col = C_AMBER; break;
-    case DPC_PAIR_NOTREADY: msg = "The CoreS3 is not waiting. Press TAB5 on its Wi-Fi page first (WAITING), then try again."; col = C_AMBER; break;
-    case DPC_PAIR_NOROOM: msg = "No free Bluetooth link: units take them all. The CoreS3 needs one. Forget a unit in DEVICE (or switch one off), then try again."; col = C_AMBER; break;
-    case DPC_PAIR_FULL: msg = "4 CoreS3s are registered. Forget one first (CORES3 >)."; col = C_AMBER; break;
+    case DPC_PAIR_REFUSED: msg = tab ? "Refused on the other Tab5." : "Refused on the CoreS3."; col = C_AMBER; break;
+    case DPC_PAIR_FAILED: msg = tab ? "Could not reach the other Tab5. Open LINK A TAB5 there and try again." : "Could not reach the CoreS3. Press TAB5 on its Wi-Fi page and try again."; col = C_AMBER; break;
+    case DPC_PAIR_NOTREADY: msg = tab ? "The other Tab5 is not waiting. Open LINK A TAB5 there first, then try again." : "The CoreS3 is not waiting. Press TAB5 on its Wi-Fi page first (WAITING), then try again."; col = C_AMBER; break;
+    case DPC_PAIR_NOROOM: msg = "No free Bluetooth link: units take them all. One is needed. Forget a unit in DEVICE (or switch one off), then try again."; col = C_AMBER; break;
+    case DPC_PAIR_FULL: msg = "4 devices are linked. Forget one first (LINKED >)."; col = C_AMBER; break;
     default: msg = ""; break;
   }
   lv_obj_t *ml = lbl(scr, msg, col, &lv_font_montserrat_28, 250, 190);
   lv_obj_set_width(ml, 1000);
   lv_label_set_long_mode(ml, LV_LABEL_LONG_WRAP);
   (void)t;
-  lbl(scr, "The Tab5 links to it over Bluetooth and copies its Wi-Fi to it once. The CoreS3 works on its own too.", C_DIM,
+  if (tab && st == DPC_PAIR_ASKING) lbl(scr, bluetti_peer_code(), C_CYAN, &lv_font_montserrat_48, 250, 400);
+  lbl(scr, tab ? "The two Tab5s speak over Bluetooth directly, without any Wi-Fi. No password is copied." : "The Tab5 links to it over Bluetooth and copies its Wi-Fi to it once. The CoreS3 works on its own too.", C_DIM,
       &lv_font_montserrat_20, 250, 330);
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
@@ -6554,7 +6643,7 @@ static void showDpcPair() {
   if (st == DPC_PAIR_DONE) {
     lv_obj_t *go = panel(scr, 520, 640, 360, 64, 0x082630, C_CYAN);
     lv_obj_set_style_border_width(go, 2, 0);
-    lv_obj_center(lbl(go, "CORES3 UNITS >", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    lv_obj_center(lbl(go, "LINKED DEVICES >", C_CYAN, &lv_font_montserrat_28, 0, 0));
     clk(go, onDpcPairShow, LV_EVENT_CLICKED, nullptr);
   }
 }
@@ -6590,8 +6679,8 @@ static void showDpc() {
   g_dpcSig = bluetti_dpc_sig();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "CORES3 UNITS", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  lbl(scr, "standalone CoreS3s, over Bluetooth (or the same Wi-Fi)", C_DIM, &lv_font_montserrat_14, 250, 118);
+  lbl(scr, "LINKED DEVICES", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "other Tab5s and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
   const char *sm = bluetti_dpc_switch_msg();
   if (sm[0]) lbl(scr, sm, C_DIM, &lv_font_montserrat_20, 760, 74);
   lv_obj_t *box = lv_obj_create(scr);
@@ -6604,24 +6693,26 @@ static void showDpc() {
   lv_obj_set_scroll_dir(box, LV_DIR_VER);
   int nc = bluetti_dpc_count();
   if (nc == 0)
-    lbl(box, "No CoreS3 registered. On the CoreS3: Wi-Fi > TAB5, then tap it in DEVICE > NEARBY.", C_DIM,
+    lbl(box, "Nothing linked yet.\nTab5: LINK A TAB5 below, on both.\nCoreS3: Wi-Fi > TAB5 on it, then tap it in DEVICE > NEARBY.", C_DIM,
         &lv_font_montserrat_20, 0, 10);
   int y = 0;
   for (int k = 0; k < nc; k++) {
     dpc_net_t net = bluetti_dpc_net(k);
     bool on = net == DPC_NET_BLE || net == DPC_NET_WIFI;
     char h[96];
-    if (bluetti_dpc_num(k) > 0) snprintf(h, sizeof(h), "CoreS3 %d  (bluetti%d)", bluetti_dpc_num(k), bluetti_dpc_num(k));
+    const bool tab = bluetti_dpc_is_tab(k);
+    if (tab) snprintf(h, sizeof(h), "Tab5 %s  %s", bluetti_dpc_tag(k), bluetti_dpc_id(k));
+    else if (bluetti_dpc_num(k) > 0) snprintf(h, sizeof(h), "CoreS3 %d  (bluetti%d)", bluetti_dpc_num(k), bluetti_dpc_num(k));
     else snprintf(h, sizeof(h), "CoreS3 %s", bluetti_dpc_id(k));
     lbl(box, h, C_LIGHT, &lv_font_montserrat_28, 0, y + 6);
     char ns[48];
     if (net == DPC_NET_BLE) snprintf(ns, sizeof(ns), "Bluetooth");
     else if (net == DPC_NET_WIFI) snprintf(ns, sizeof(ns), "Wi-Fi %s", bluetti_dpc_ip(k));
-    else if (net == DPC_NET_REPAIR) snprintf(ns, sizeof(ns), "pair it again (DEVICE > NEARBY)");
+    else if (net == DPC_NET_REPAIR) snprintf(ns, sizeof(ns), tab ? "link it again" : "pair it again (DEVICE > NEARBY)");
     else if (net == DPC_NET_UNSEEN) snprintf(ns, sizeof(ns), "not in reach");
     else snprintf(ns, sizeof(ns), "looking...");
     lbl(box, ns, on ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 420, y + 12);
-    if (net == DPC_NET_BLE) {  // its own settings, over the link
+    if (net == DPC_NET_BLE && !tab) {  // its own settings, over the link
       lv_obj_t *sb = panel(box, 640, y, 170, 48, 0x082630, C_CYAN);
       lv_obj_center(lbl(sb, "SETTINGS >", C_CYAN, &lv_font_montserrat_20, 0, 0));
       clk(sb, onChildSetOpen, LV_EVENT_CLICKED, (void *)(intptr_t)k);
@@ -6634,7 +6725,7 @@ static void showDpc() {
     dpc_unit_t u[DPC_UNITS];
     int nu = on ? bluetti_dpc_units(k, u, DPC_UNITS) : 0;
     if (on && nu == 0) {
-      lbl(box, "no units registered on this CoreS3", C_DIM, &lv_font_montserrat_20, 20, y);
+      lbl(box, tab ? "no unit is connected to that Tab5" : "no units registered on this CoreS3", C_DIM, &lv_font_montserrat_20, 20, y);
       y += 40;
     }
     for (int j = 0; j < nu; j++) {
@@ -6672,6 +6763,10 @@ static void showDpc() {
   lv_obj_t *dv = panel(scr, 510, 650, 300, 60, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(dv, "DEVICE >", C_SKY, &lv_font_montserrat_28, 0, 0));
   clkFast(dv, onDpcDevice, nullptr);
+  lv_obj_t *lt = panel(scr, 830, 650, 420, 60, 0x082630, C_CYAN);
+  lv_obj_set_style_border_width(lt, 2, 0);
+  lv_obj_center(lbl(lt, "LINK A TAB5 >", C_CYAN, &lv_font_montserrat_28, 0, 0));
+  clk(lt, [](lv_event_t *) { showPeer(); }, LV_EVENT_CLICKED, nullptr);
 }
 
 // ---- a CoreS3 child's own settings, from the Tab5's screen ----
@@ -6986,7 +7081,7 @@ static void showDevice() {
   if (!bluetti_relay_up()) {  // standalone CoreS3s (the sub unit's ADD button takes this place when it is on)
     lv_obj_t *cb = panel(scr, 930, 62, 150, 92, 0x082630, C_SKY);
     lv_obj_set_style_border_width(cb, 2, 0);
-    lv_obj_center(lbl(cb, "CORES3 >", C_SKY, &lv_font_montserrat_20, 0, 0));
+    lv_obj_center(lbl(cb, "LINKED >", C_SKY, &lv_font_montserrat_20, 0, 0));
     clk(cb, onDpcOpen, LV_EVENT_CLICKED, nullptr);
   }
   lbl(scr, "NEARBY\n(tap to register)", C_DIM, &lv_font_montserrat_20, 770, 86);
@@ -7037,9 +7132,9 @@ static void showDevice() {
     lv_obj_t *p = panel(near, 0, shown * 100, 470, 88, C_TILE, C_SKY);
     lv_obj_set_style_border_width(p, 2, 0);
     char t[32];
-    snprintf(t, sizeof(t), "CoreS3 %s", id);
+    snprintf(t, sizeof(t), "%s %s", bluetti_dpc_near_tab(i) ? "Tab5" : "CoreS3", id);
     lbl(p, t, C_LIGHT, &lv_font_montserrat_28, 18, 10);
-    lbl(p, reg ? "registered - tap to register again" : "standalone CoreS3", C_DIM, &lv_font_montserrat_20, 18, 52);
+    lbl(p, reg ? "registered - tap to register again" : bluetti_dpc_near_tab(i) ? "another Tab5" : "standalone CoreS3", C_DIM, &lv_font_montserrat_20, 18, 52);
     snprintf(t, sizeof(t), "%d dBm", rssi);
     lv_obj_t *rl = lbl(p, t, C_DIM, &lv_font_montserrat_20, 0, 0);
     lv_obj_align(rl, LV_ALIGN_BOTTOM_RIGHT, -18, -12);
@@ -9348,7 +9443,8 @@ static void uiMain(void *) {
     }
     bluetti_power_tick(lv_display_get_inactive_time(NULL), g_slept);
     // listen hard for nearby devices only while a screen that lists them is open
-    bluetti_ble_scan_full(g_lastShow == showDevice || g_lastShow == showDpcPair || g_lastShow == showChildNear);
+    bluetti_ble_scan_full(g_lastShow == showDevice || g_lastShow == showDpcPair || g_lastShow == showChildNear || g_lastShow == showPeer);
+    bluetti_peer_page(g_lastShow == showPeer);
     bluetti_web_tick();
     bluetti_tether_pause(g_screenTick == wifiTick);  // the Wi-Fi screen has the Wi-Fi to itself
     bb_mark(BB_MAIN, 2);
@@ -9394,7 +9490,8 @@ static void uiMain(void *) {
     // actually changed (idle stations no longer trigger constant rebuilds)
     // keep the poll loop aimed at the unit on screen (so it tracks the
     // station's ~1s updates); overview/sub-screens clear it for fair rotation
-    bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) && g_remote < 0 ? cur : -1, g_screen == 3 && g_remote < 0);
+    if (const int pc = bluetti_peer_cells_wanted(); pc >= 0 && !(g_screen == 3 && g_remote < 0)) bluetti_ble_set_focus(pc, true);  // another Tab5 shows its cells
+    else bluetti_ble_set_focus((g_screen == 0 || g_screen == 3) && g_remote < 0 ? cur : -1, g_screen == 3 && g_remote < 0);
     bluetti_dpc_cells_focus(g_screen == 3 && g_remote >= 0 ? g_remote : -1);
     bluetti_dpc_detail_focus(g_screen == 0 && g_remote >= 0 ? g_remote : -1);
     bool moved = applyLive();

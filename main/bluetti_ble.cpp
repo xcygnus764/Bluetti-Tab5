@@ -3396,6 +3396,7 @@ void bluetti_ble_start(void) {
   ble_hs_cfg.sync_cb = on_sync;
   ble_hs_cfg.reset_cb = on_reset;
   bluetti_tether_setup();  // iPhone hotspot helper: only if it is switched on
+  bluetti_peer_setup();    // the service another Tab5 asks
   nimble_port_freertos_init(host_task);
   // priority 1 == the LVGL/UI task: polling never preempts the UI, so touch and
   // screen transitions stay responsive while BLE runs in the background.

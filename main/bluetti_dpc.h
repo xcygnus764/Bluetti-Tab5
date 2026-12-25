@@ -17,7 +17,7 @@
 struct ble_gap_disc_desc;
 
 #define DPC_MAX 4        // registered CoreS3s
-#define DPC_UNITS 9      // units shown per CoreS3
+#define DPC_UNITS 13     // units shown per CoreS3 (at most 8) or other Tab5
 
 // ---- nearby (from the Bluetooth scan) ----
 bool bluetti_dpc_on_adv(const struct ble_gap_disc_desc *d);  // true if it was a CoreS3's
@@ -123,4 +123,19 @@ bool bluetti_dpc_near_list(int k, dpc_near_t *out);
 // Bluetooth, blocks the caller up to timeoutMs, then read with _log_get.
 void bluetti_dpc_logs_fetch(int timeoutMs);
 int bluetti_dpc_log_get(int k, const char **p);  // bytes (0 = none), valid until the next fetch
+// ---- another Tab5 in the same place, over Bluetooth, no Wi-Fi needed (dpc_server.h) ----
+// It is one of the registered devices above: its units are shown and switched the same way.
+bool bluetti_dpc_is_tab(int k);
+const char *bluetti_dpc_tag(int k);      // "C1" / "T2"
+bool bluetti_dpc_pair_tab(void);         // the one being paired is a Tab5
+bool bluetti_dpc_near_tab(int i);        // that nearby one is a Tab5
+bool bluetti_dpc_siri_other(void);       // another linked Tab5 speaks to Siri: this one keeps quiet
+void bluetti_peer_setup(void);           // before the Bluetooth host starts
+void bluetti_peer_page(bool open);       // the LINK page is shown: this Tab5 can be found and tapped
+int bluetti_peer_phase(void);            // 0 closed, 1 can be found, 2 somebody asks, 3 linked, 4 refused
+const char *bluetti_peer_code(void);     // the six digits, the same on both
+const char *bluetti_peer_from(void);
+const char *bluetti_peer_my_id(void);
+void bluetti_peer_answer(bool yes);
+int bluetti_peer_cells_wanted(void);     // slot whose cells another Tab5 looks at, -1 none
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

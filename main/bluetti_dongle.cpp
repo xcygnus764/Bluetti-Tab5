@@ -272,6 +272,9 @@ extern const uint8_t siri8_start[] asm("_binary_siri_cmd8_bin_start");
 extern const uint8_t siri8_end[] asm("_binary_siri_cmd8_bin_end");
 extern const uint8_t siriOff_start[] asm("_binary_siri_off8_bin_start");
 extern const uint8_t siriOff_end[] asm("_binary_siri_off8_bin_end");
+extern const uint8_t siriRing_start[] asm("_binary_siri_ring8_bin_start");
+extern const uint8_t siriRing_end[] asm("_binary_siri_ring8_bin_end");
+static volatile bool s_ring = false;  // the last call was for a lost iPhone, not for its hotspot
 static volatile bool s_sayOff = false, s_selfOff = false;  // "... off" instead of "... on"; by itself: never aloud
 static ScoTalk s_sco;
 static usb_transfer_t *s_scoT[SCO_OUT + SCO_IN];
@@ -345,7 +348,8 @@ static bool sco_start(uint16_t handle) {
   if (e != ESP_OK) { evlog("siri: the sound port was not taken (%d)", e); return false; }
   s_scoIf = ifn;
   if (!set_if(ifn, (uint8_t)alt)) { evlog("siri: the sound port was not switched on"); sco_stop(); return false; }
-  if (s_sayOff) s_sco.begin(handle, siriOff_start, (int)(siriOff_end - siriOff_start), 1000);
+  if (s_ring) s_sco.begin(handle, siriRing_start, (int)(siriRing_end - siriRing_start), 1000);
+  else if (s_sayOff) s_sco.begin(handle, siriOff_start, (int)(siriOff_end - siriOff_start), 1000);
   else s_sco.begin(handle, siri8_start, (int)(siri8_end - siri8_start), 1000);
   s_scoSkip = 0;
   s_scoBusy = 0;
@@ -839,7 +843,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     tries = 0;
     ph = 1;
     at = ms;
-    if (!s_sayOff) bluetti_voice_mark();
+    if (!s_sayOff && !s_ring) bluetti_voice_mark();
   }
   if (s_hf.busy() && ph >= 1 && ph <= 3) {
     if (s_hf.audio) ph = 4;
@@ -863,7 +867,7 @@ static void siri_step(PanCore &c, int64_t ms) {
   if (ph == 5) {
     static bool told = false;
     if (!s_sco.said()) told = false;
-    else if (!told) { told = true; evlog("siri: asked over Bluetooth: hotspot %s", s_sayOff ? "off" : "on"); if (!s_sayOff) bluetti_voice_mark(); }
+    else if (!told) { told = true; evlog("siri: asked over Bluetooth: %s", s_ring ? "a timer, to find the iPhone" : s_sayOff ? "hotspot off" : "hotspot on"); if (!s_sayOff && !s_ring) bluetti_voice_mark(); }
     if (s_scoEnd || !s_hf.busy()) {
       ph = 9;
       sco_stop();
@@ -889,6 +893,7 @@ static void siri_step(PanCore &c, int64_t ms) {
 }
 void bluetti_dongle_siri(bool byItself, bool off) {
   if (s_siriUntil || s_hf.busy()) return;
+  s_ring = false;
   s_sayOff = off;
   s_selfOff = byItself && (off || (s_hfree && bluetti_voice_quiet()));  // over Bluetooth at any hour, from the speaker not at night
   s_mute = false;
@@ -898,7 +903,14 @@ void bluetti_dongle_siri(bool byItself, bool off) {
   if (!s_hfree && s_i.pan != PAN_UP) bluetti_dongle_now();
 }
 bool bluetti_dongle_siri_busy(void) { return s_siriUntil || s_hf.busy(); }
-int bluetti_dongle_siri_state(void) { return s_siriSt; }
+int bluetti_dongle_siri_state(void) { return s_ring ? 0 : s_siriSt; }
+int bluetti_dongle_ring_state(void) { return s_ring ? s_siriSt : 0; }
+void bluetti_dongle_ring(void) {
+  if (s_siriUntil || s_hf.busy()) return;
+  bluetti_dongle_siri(false, false);
+  s_ring = true;
+  s_selfOff = true;  // never from the speaker: it would only call the hotspot
+}
 
 static volatile bool s_prReq = false, s_prKnown = false;
 static volatile int s_prRes = 3;

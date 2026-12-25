@@ -9,7 +9,7 @@
 #include <string>
 #include <initializer_list>
 struct SayCmd {
-  enum Kind { NONE, OUT, OUT_ALL, SHOW, STATUS, NEXT, LIGHT, LIGHT_STEP, HOT } kind = NONE;
+  enum Kind { NONE, OUT, OUT_ALL, SHOW, STATUS, NEXT, LIGHT, LIGHT_STEP, HOT, FIND } kind = NONE;
   char dev = 0;    // 0 this Tab5's own, 'C' a CoreS3, 'T' another Tab5
   int devNo = 0;
   int unit = 0;    // 0 = the one on the screen
@@ -59,6 +59,13 @@ static inline int say_numAfter(const std::string &t, size_t p) {
 static inline SayCmd say_parse(const std::string &text) {
   SayCmd c;
   const std::string t = say_norm(text);
+  // "iPhoneどこ", "スマホが見つからない", "携帯を鳴らして"
+  if (say_has(t, {"iPhone", "iphone", "IPhone", "アイフォン", "アイホン", "スマホ", "スマートフォン", "携帯", "ケータイ"}) &&
+      say_has(t, {"どこ", "何処", "探し", "さがし", "探す", "捜", "鳴らし", "ならし", "鳴らす", "見つから", "みつから", "なくした", "無くした", "見当たら"}) &&
+      !say_has(t, {"ないで", "しない", "やめ", "止め", "とめ", "取り消", "キャンセル"})) {
+    c.kind = SayCmd::FIND;
+    return c;
+  }
   // "切らないで", "オフにしない": never guessed at
   if (say_has(t, {"ないで", "しない", "らない", "やめて", "やめろ", "取り消", "キャンセル"})) return c;
   const bool off = say_has(t, {"オフ", "おふ", "OFF", "Off", "off", "切", "きって", "止め", "とめて", "停止", "消", "落と", "おとし", "オフ"}) || say_has(t, {"けして"});

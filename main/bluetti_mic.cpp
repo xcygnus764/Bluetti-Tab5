@@ -134,7 +134,7 @@ static void ask(int from, int to) {
   field("language", "ja");
   field("response_format", "json");
   field("temperature", "0");
-  field("prompt", "1号機のACを切って。2号機のDCをオン。全部のACをオフ。明るさ5。照明を消して。残量は。テザリングをオン。");
+  field("prompt", "1号機のACを切って。2号機のDCをオン。全部のACをオフ。明るさ5。照明を消して。残量は。テザリングをオン。iPhoneはどこ。");
   h += std::string("--") + B + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
   uint8_t w[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0};
   auto u32 = [&](int o, uint32_t v) { for (int i = 0; i < 4; i++) w[o + i] = v >> (8 * i); };

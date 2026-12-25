@@ -3176,9 +3176,11 @@ static bool g_micOk = false;
 static lv_obj_t *g_micFit = nullptr;
 static lv_obj_t *g_micBar = nullptr;
 static void showVoice();
+static bool g_ringWait;
 static void micBack() {
   bluetti_mic_cancel();
   g_micStep = 0;
+  g_ringWait = false;
   if (g_micBack && g_micBack != showVoice) g_micBack();
   else showDashboard();
 }
@@ -3247,6 +3249,28 @@ static void micDo() {
   const int r = micSwitch(g_micCode, c.ac, c.on);
   micEnd(r >= 0, r == 1 ? c.ac ? c.on ? "AC ON" : "AC OFF" : c.on ? "DC ON" : "DC OFF" : r == 0 ? "is so already" : r == -1 ? "not connected" : "has no such switch");
 }
+// A lost iPhone: Siri is asked silently to set a timer, and the iPhone itself makes the sound.
+static void ringStart() {
+  bluetti_mic_cancel();
+  snprintf(g_micHead, sizeof(g_micHead), "iPhone");
+  if (!bluetti_dongle_hfree_ready()) return micEnd(false, "the dongle is not set up for Siri");
+  if (bluetti_dongle_siri_busy()) return micEnd(false, "Siri is busy, try again in a moment");
+  bluetti_dongle_ring();
+  ui_event(-1, "find the iPhone: asked for", "");
+  g_ringWait = true;
+  micEnd(true, "Calling the iPhone...");
+}
+static bool ringTick() {  // true: keeps the screen
+  if (!g_ringWait) return false;
+  g_micAt = lv_tick_get();
+  if (bluetti_dongle_siri_busy()) return true;
+  g_ringWait = false;
+  const int st = bluetti_dongle_ring_state();
+  if (st == 3) micEnd(true, "It rings now. Stop the timer on the iPhone when found");
+  else micEnd(false, st == 5 ? "the iPhone is not near" : st == 6 ? "in a call" : "did not work");
+  showVoice();
+  return true;
+}
 static void micUnderstand() {
   g_micCmd = say_parse(bluetti_mic_text());
   const SayCmd &c = g_micCmd;
@@ -3257,6 +3281,7 @@ static void micUnderstand() {
   snprintf(ev, sizeof(ev), "voice command: %s, answered in %d ms", c.kind == SayCmd::NONE ? "not understood" : "understood", bluetti_mic_ms());
   ui_event(-1, ev, "");
   switch (c.kind) {
+    case SayCmd::FIND: return ringStart();
     case SayCmd::NONE: return micEnd(false, "not understood");
     case SayCmd::OUT:
     case SayCmd::SHOW:
@@ -3307,9 +3332,11 @@ static void micTick() {
     return;
   }
   shown = -1;
+  if (ringTick()) return;
   if (lv_tick_elaps(g_micAt) > (g_micOk ? 3000u : 8000u) && !uiBusy()) micBack();
 }
 static void onMic(lv_event_t *) {
+  g_ringWait = false;
   if (bluetti_mic_state() == MIC_LISTEN) { bluetti_mic_stop(); return; }
   if (bluetti_mic_state() == MIC_SEND) return;
   if (g_lastShow != showVoice) g_micBack = g_lastShow;
@@ -3336,8 +3363,8 @@ static void showVoice() {
     lv_obj_t *tr = panel(scr, 250, 230, 920, 40, C_TILE, C_TILE_BD);
     g_micBar = panel(tr, 0, 0, 10, 38, C_GREEN, C_GREEN);
     lbl(scr, "For example:", C_DIM, &lv_font_montserrat_28, 250, 310);
-    static const char *const EX[] = {"\"Unit 1, AC off\"", "\"Unit 2, DC on\"", "\"What is left in unit 3\"", "\"Brightness 5\"", "\"Hotspot on\""};
-    for (int i = 0; i < 5; i++) lbl(scr, EX[i], C_LIGHT, &lv_font_montserrat_28, 280, 354 + i * 42);
+    static const char *const EX[] = {"\"Unit 1, AC off\"", "\"Unit 2, DC on\"", "\"What is left in unit 3\"", "\"Brightness 5\"", "\"Hotspot on\"", "\"Where is the iPhone\""};
+    for (int i = 0; i < 6; i++) lbl(scr, EX[i], C_LIGHT, &lv_font_montserrat_28, 280, 354 + i * 42);
   } else if (g_micStep == 0) {
     lbl(scr, "Understanding...", C_SKY, &lv_font_montserrat_48, 250, 150);
   } else {
@@ -3352,6 +3379,12 @@ static void showVoice() {
       lv_obj_set_width(h, 980);
       lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
     }
+  }
+  if (bluetti_dongle_hfree() && !g_ringWait && !(g_micStep == 0 && st == MIC_SEND)) {  // works without the internet too
+    lv_obj_t *fi = panel(scr, 830, 640, 400, 64, 0x082630, C_CYAN);
+    lv_obj_set_style_border_width(fi, 2, 0);
+    lv_obj_center(lbl(fi, "RING THE IPHONE", C_CYAN, &lv_font_montserrat_28, 0, 0));
+    clk(fi, [](lv_event_t *) { ringStart(); showVoice(); }, LV_EVENT_CLICKED, nullptr);
   }
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));

@@ -1007,3 +1007,8 @@ JA.update({
 "sending logs": "ログの送信", "timers": "タイマー", "events": "出来事の受け渡し", "between the cores": "コアどうしの連絡",
 })
 BIG.append("TASKS")
+JA.update({
+"RING THE IPHONE": "iPhone を鳴らす", "\"Where is the iPhone\"": "「iPhoneどこ」", "Calling the iPhone...": "iPhone を呼んでいます...",
+"It rings now. Stop the timer on the iPhone when found": "まもなく鳴ります。見つけたら iPhone のタイマーを止めてください",
+"the iPhone is not near": "iPhone が近くにいません", "Siri is busy, try again in a moment": "Siri が使用中です。少し待ってもう一度",
+})

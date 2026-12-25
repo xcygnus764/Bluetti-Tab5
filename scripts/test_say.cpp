@@ -31,6 +31,8 @@ int main() {
   is("明るさ5", K::LIGHT, 5); is("明るさを10にして", K::LIGHT, 10); is("明るさ八", K::LIGHT, 8); is("照明を消して", K::LIGHT, 0); is("消灯", K::LIGHT, 0); is("電気つけて", K::LIGHT, -1); is("ライトをつけて", K::LIGHT, -1); is("明るさ0", K::LIGHT, 0); is("明るさ50", K::NONE);
   is("もっと明るくして", K::LIGHT_STEP, 1); is("少し暗く", K::LIGHT_STEP, -1); is("1号機のライトをつけて", K::NONE);
   is("残量は？", K::STATUS); is("3号機の残りは何パーセント", K::STATUS, -1, 3); is("2号機", K::SHOW, -1, 2); is("次の号機", K::NEXT); is("次", K::NEXT);
+  for (auto x : {"iPhoneどこ", "アイフォンはどこですか？", "スマホが見つからない", "携帯を鳴らして。", "iPhone を探して"}) CK(say_parse(x).kind == K::FIND);
+  for (auto x : {"iPhoneを鳴らさないで", "スマホの電池", "ACどこ", "携帯の音を止めて", "iPhoneのテザリングをオン"}) CK(say_parse(x).kind != K::FIND);
   { SayCmd c = say_parse("テザリングをオンにして"); CK(c.kind == K::HOT && c.on); c = say_parse("インターネット共有を切って"); CK(c.kind == K::HOT && !c.on); c = say_parse("テザリング"); CK(c.kind == K::HOT && c.on); }
   std::string s;
   CK(say_json("{\"text\":\" 1号機のAC\",\"x\":1}", &s) && s == " 1号機のAC"); CK(say_json("{\"text\": \"\\u0041C\\u5207\\u3063\\u3066 \\\"a\\\"\"}", &s) && s == "AC切って \"a\""); CK(!say_json("{\"error\":1}", &s) && !say_json("{\"text\":\"abc", &s) && !say_json("{\"text\":\"\\u12", &s));

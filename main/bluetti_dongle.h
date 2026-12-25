@@ -104,6 +104,8 @@ void bluetti_dongle_siri(bool byItself = false, bool off = false);  // presses t
 bool bluetti_dongle_probe(void);
 int bluetti_dongle_probe_result(void);   // 0 running, 1 an address came: on, 2 closed every time, 3 anything else
 bool bluetti_dongle_probe_known(void);   // this pairing has got an address before: a "closed" says something
+void bluetti_dongle_ring(void);      // Siri is told to set a 15 s timer: a lost iPhone rings, also when locked or silent
+int bluetti_dongle_ring_state(void);  // as bluetti_dongle_siri_state, of the last ring; 0 = none
 bool bluetti_dongle_siri_busy(void);
 int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work, 5 the iPhone was not reached, 6 it is in a call
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)

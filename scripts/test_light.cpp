@@ -15,6 +15,7 @@ int main() {
   { Lamp a; a.held = true; a.tab(8, 1); a.tab(8, 2); CK(a.level == 0); a.tab(3, 3); CK(a.level == 3); }
   { Lamp a; a.held = true; a.tab(8, 1); a.press(5, 2); CK(a.level == 5); }
   { Lamp a; a.held = true; a.tab(0, 1); a.tab(6, 2); CK(a.level == 6); }
+  { uint8_t k[16]; CK(l_key("000102030405060708090a0b0c0d0eff", k) && k[0] == 0 && k[10] == 10 && k[15] == 255); CK(!l_key("", k) && !l_key("0001", k)); }
   printf(bad ? "%d bad\n" : "light all OK\n", bad);
   return bad != 0;
 }

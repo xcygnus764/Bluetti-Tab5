@@ -120,8 +120,9 @@ static int ask(const char *path, const char **body) {
   char msg[160], q[160], mac[17];
   s_seq++;
   snprintf(msg, sizeof(msg), "%s %u %s", s_nonce, (unsigned)s_seq, path);
-  uint8_t h[32];
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)g_key, strlen(g_key), (const uint8_t *)msg, strlen(msg), h);
+  uint8_t h[32], k[16];
+  if (!l_key(g_key, k)) return 0;
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), k, 16, (const uint8_t *)msg, strlen(msg), h);
   for (int i = 0; i < 8; i++) snprintf(mac + i * 2, 3, "%02x", h[i]);
   const int n = snprintf(q, sizeof(q), "Q %u %s %s", (unsigned)s_seq, mac, path);
   g_rxn = 0;

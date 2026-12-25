@@ -16,6 +16,16 @@ static inline bool l_parse(const char *b, int n, LampSet *o) {
   o->hz = hz;
   return true;
 }
+// The shared key as the Tab5 signs with it: the 16 bytes, not their 32 letters. false: no key
+static inline bool l_key(const char *hex, uint8_t k[16]) {
+  if (strlen(hex) != 32) return false;
+  for (int i = 0; i < 16; i++) {
+    unsigned v;
+    if (sscanf(hex + i * 2, "%2x", &v) != 1) return false;
+    k[i] = (uint8_t)v;
+  }
+  return true;
+}
 // the same curve as on the Tab5 (main/bluetti_light.cpp): 0..256 of 256
 static inline uint32_t l_duty(int level) {
   if (level <= 0) return 0;

@@ -74,3 +74,13 @@ static inline uint32_t r_duty(int level) {
   const float g = level / 10.0f;
   return (uint32_t)(6.0f + 249.0f * g * g + 0.5f);
 }
+// The shared key as the Tab5 signs with it: the 16 bytes, not their 32 letters. false: no key
+static inline bool l_key(const char *hex, uint8_t k[16]) {
+  if (strlen(hex) != 32) return false;
+  for (int i = 0; i < 16; i++) {
+    unsigned v;
+    if (sscanf(hex + i * 2, "%2x", &v) != 1) return false;
+    k[i] = (uint8_t)v;
+  }
+  return true;
+}

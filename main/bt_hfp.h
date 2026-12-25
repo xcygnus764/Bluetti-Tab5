@@ -21,12 +21,14 @@ class HfpCore {
   int result = 0;       // 0 none yet, 1 Siri was called, below 0: where it ended
   bool audio = false;   // the iPhone opened the sound link
   int siriSec = 12;     // how long Siri is kept
+  char trace[160] = "";  // the iPhone's frames: kind.line.length
 
   bool busy() const { return st != IDLE; }
   void start(int64_t ms) {
     if (st != IDLE) return;
     now = t0 = ms;
     result = 0; audio = false; chan = 0; lineN = 0; txCr = 0; owe = 0; step = 0; bvra = false; said = false; asmN = 0;
+    mscIn = mscOut = false; pend[0] = 0; again = 0; trace[0] = 0;
     go(ASK);
     if (!open(1)) end(-1);
   }
@@ -34,6 +36,8 @@ class HfpCore {
   void tick(int64_t ms) {
     now = ms;
     if (st == IDLE) return;
+    flush();
+    if (st == GREET && step == 0 && !heardAny && again < 2 && now - t0 > 1500 * (again + 1)) { again++; at("AT+BRSF=24"); }  // not heard?
     if (st == SIRI && !said && now - t0 > 300) { said = true; at("AT+BVRA=1"); }
     if (st == SIRI && now - t0 > siriSec * 1000) { leave(); return; }
     if (st == LEAVE && now - t0 > 600) { frame(chan << 1, 0x53, nullptr, 0, true); frame(0, 0x53, nullptr, 0, true); go(SHUT); return; }
@@ -69,12 +73,13 @@ class HfpCore {
       return;
     }
     if (n < 4) return;
+    tr(d[1], d[0] >> 2, d[2] >> 1);
     const int dl = d[0] >> 2;
     const uint8_t c = d[1];
     int l = d[2] >> 1, o = 3;
     if (!(d[2] & 1)) { l |= d[3] << 7; o = 4; }
     const bool uih = (c & 0xEF) == 0xEF;
-    if (uih && (c & 0x10) && dl) { txCr += d[o]; o++; }
+    if (uih && (c & 0x10) && dl) { txCr += d[o]; o++; flush(); }
     if (o + l + 1 > n) return;
     d += o;
     switch (c & 0xEF) {
@@ -88,6 +93,7 @@ class HfpCore {
           frame(0, 0xEF, m, 4, true);
           go(GREET);
           step = 0;
+          heardAny = false;
           at("AT+BRSF=24");  // voice recognition, volume
         }
         break;
@@ -101,7 +107,14 @@ class HfpCore {
  private:
   int64_t now = 0, t0 = 0;
   int chan = 0, txCr = 0, owe = 0, step = 0, lineN = 0, asmN = 0;
-  bool bvra = false, said = false;
+  bool bvra = false, said = false, mscIn = false, mscOut = false, heardAny = false;
+  int again = 0;
+  char pend[48] = "";
+  void tr(int c, int dl, int l) {
+    char b[16];
+    snprintf(b, sizeof(b), "%02X.%d.%d ", c & 0xFF, dl, l);
+    if (strlen(trace) + strlen(b) < sizeof(trace)) strcat(trace, b);
+  }
   char line[160];
   void go(St s) { st = s; t0 = now; }
   void end(int r) {
@@ -112,7 +125,7 @@ class HfpCore {
     if (sdp) shut(1);
     if (rf) shut(3);
   }
-  void leave() { at("AT+BVRA=0"); go(LEAVE); }
+  void leave() { go(LEAVE); at("AT+BVRA=0"); }
   static uint8_t fcs(const uint8_t *p, int n) {
     uint8_t f = 0xFF;
     while (n--) { f ^= *p++; for (int k = 0; k < 8; k++) f = f & 1 ? f >> 1 ^ 0xE0 : f >> 1; }
@@ -133,9 +146,16 @@ class HfpCore {
     b[w++] = f;
     send(3, b, w);
   }
-  void at(const char *s) {
-    char b[48];
-    const int n = snprintf(b, sizeof(b), "%s\r", s);
+  // Commands wait until both sides have told their line signals and the iPhone has room:
+  // what came before that was not heard (nonchan 2026-12-25, no answer to the greeting).
+  void at(const char *s) { snprintf(pend, sizeof(pend), "%s", s); flush(); }
+  void flush() {
+    if (!pend[0]) return;
+    const bool ready = (mscIn && mscOut && txCr > 0) || (st == GREET && now - t0 > 1200) || st == LEAVE;
+    if (!ready) return;
+    char b[50];
+    const int n = snprintf(b, sizeof(b), "%s\r", pend);
+    pend[0] = 0;
     if (txCr > 0) txCr--;
     frame(chan << 1, 0xEF, (const uint8_t *)b, n, true);
   }
@@ -152,9 +172,14 @@ class HfpCore {
       memcpy(r, d, n);
       r[0] = t;
       frame(0, 0xEF, r, n, true);
+      if (t == 0xE1) { mscIn = true; flush(); }
+    } else if (t == 0xE1) {
+      mscOut = true;
+      flush();
     }
   }
   void text(const uint8_t *d, int n) {
+    if (n) heardAny = true;
     if (n && ++owe >= 3) { frame(chan << 1, 0xEF, nullptr, 0, true, owe); owe = 0; }
     for (int k = 0; k < n; k++) {
       if (d[k] == '\r' || d[k] == '\n') { line[lineN] = 0; if (lineN) said_(line); lineN = 0; if (st == IDLE) return; }
@@ -162,6 +187,7 @@ class HfpCore {
     }
   }
   void said_(const char *s) {
+    if (st == GREET && log && (!strncmp(s, "+BRSF", 5) || !strcmp(s, "OK") || !strcmp(s, "ERROR"))) { char m[32]; snprintf(m, sizeof(m), "heard %.20s, step", s); log(m, step); t0 = now; }
     const bool ok = !strcmp(s, "OK"), no = !strcmp(s, "ERROR") || !strncmp(s, "+CME", 4);
     if (!strncmp(s, "+BVRA:", 6) && st == SIRI) {
       const bool on = strchr(s, '1') != nullptr;

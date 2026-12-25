@@ -709,6 +709,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     c.scoYes = false;
     s_siriSt = s_hf.result == 1 ? 3 : 4;
     evlog("siri: over, result %d, sound link %s", s_hf.result, s_hf.audio ? "came" : "did not come");
+    evlog("siri: its frames %.150s", s_hf.trace);
   }
 }
 void bluetti_dongle_siri(void) {

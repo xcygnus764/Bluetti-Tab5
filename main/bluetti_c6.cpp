@@ -37,6 +37,7 @@ enum { JOB_CHECK = 1, JOB_INSTALL = 2, JOB_PROBE = 3, JOB_BTON = 4 };
 // std.txt (the same esp-hosted with the factory Bluetooth settings: 3 links),
 // the way back for comparing (e.g. Wi-Fi speed).
 static const char *s_file = "latest.txt";
+static volatile bool s_swap = false;  // the C6 was given a new firmware, restart pending
 
 const char *bluetti_c6_version(void) { return s_ver; }
 int bluetti_c6_links(void) { return s_links; }
@@ -180,11 +181,13 @@ static void install(void) {
     s_pct = (int)((int64_t)(off + k) * 100 / size);
   }
   heap_caps_free(img);
+  s_swap = true;  // from here on the C6 restarts by itself: not a broken bus
   if (err == ESP_OK) err = esp_hosted_slave_ota_end();
   if (err != ESP_OK) {
     // otadata is only switched at the end, so the C6 keeps its old firmware
     snprintf(s_error, sizeof(s_error), "write failed (%s); the old C6 firmware stays", esp_err_to_name(err));
     ESP_LOGW(T, "%s", s_error);
+    s_swap = false;
     s_state = C6FW_ERROR;
     return restart_soon(8000);
   }
@@ -323,7 +326,9 @@ bool bluetti_c6_mem(int *freeKB, int *largestKB, int *minFreeKB) {
 extern "C" volatile int hosted_sdio_khz, hosted_sdio_real_khz;  // scripts/patch_hosted.py
 static RTC_NOINIT_ATTR uint32_t s_busBroke;
 static const uint32_t BUS_BROKE = 0xB05B40E5;
-extern "C" void hosted_link_broke(void) { s_busBroke = BUS_BROKE; }
+// Not when the C6 restarts into the firmware just written: that put the bus back to
+// 20 MHz for nothing (nonchan 2026-12-25 14:38, 2026-12-24 21:27).
+extern "C" void hosted_link_broke(void) { if (!s_swap) s_busBroke = BUS_BROKE; }
 static volatile bool s_bus40 = false;
 static char s_busNote[96] = "";  // for the log, once it runs
 static void bus_save(int mhz, int tries) {

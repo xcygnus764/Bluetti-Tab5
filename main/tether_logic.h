@@ -26,6 +26,7 @@ struct TetherIn {
   bool bt = false;        // that link is up: mostly look for the phone, home every 4th time
   int relook = 60000;  // while nothing is there: look again after this time
   int homeEvery = 4;      // with the Bluetooth link up: home is looked for every so many times
+  bool hsNow = false;     // the phone's hotspot is being switched on: only that one is looked for
   bool noHs = false;      // the net goes over Bluetooth: leave the phone's Wi-Fi alone, look for home only
 };
 enum TetherAct { TA_NONE = 0, TA_LOOK_HOME, TA_LOOK_HS, TA_JOIN_HOME, TA_JOIN_HS, TA_RELEASE };
@@ -33,6 +34,7 @@ struct TetherOut {
   TetherAct act;
   bool adv;   // level: should be advertising
   bool drop;  // let the iPhone's link go
+  bool quick = false;  // that look: only the channel the network was last on (0.3 s, all of them take 6)
 };
 enum TetherSt { TS_OFF = 0, TS_ONLINE, TS_WAIT, TS_LOOK_HOME, TS_LOOK_HS, TS_TRY_HOME, TS_TRY_HS, TS_CALL, TS_LINKED };
 
@@ -41,6 +43,10 @@ struct TetherLogic {
   int64_t offAt = 0;  // when the net went away
   int64_t t0 = 0, callAt = 0, homeBad = 0, linkAt = 0;
   int looks = 0, fails = 0, btLooks = 0;
+  // First a short round over both networks on their last channels, then the long one over all
+  // channels; later rounds are short, every third one long as well.
+  bool brief = false;
+  int rounds = 0;
   bool joinSent = false;
 
   void go(TetherSt s, int64_t now) { st = s; t0 = now; }
@@ -52,6 +58,11 @@ struct TetherLogic {
     return TA_LOOK_HS;
   }
   TetherOut step(const TetherIn &i) {
+    TetherOut o = decide(i);
+    o.quick = brief && (o.act == TA_LOOK_HOME || o.act == TA_LOOK_HS);
+    return o;
+  }
+  TetherOut decide(const TetherIn &i) {
     TetherOut o = {TA_NONE, false, false};
     if (!i.on || i.paused) {
       if (st != TS_OFF) {
@@ -90,6 +101,8 @@ struct TetherLogic {
       case TS_ONLINE:
         go(TS_WAIT, i.ms);
         offAt = i.ms;
+        brief = i.quick && !i.bt;
+        rounds = 0;
         break;
       case TS_WAIT:  // the usual reconnects get their chance first
         if (in >= (i.homeTrying ? 15000 : i.nearHome && !i.bt ? 0 : i.quick ? 0 : 15000)) o.act = look(i.ms, i.haveHome, i.noHs);
@@ -101,7 +114,9 @@ struct TetherLogic {
           // about 90 s: joining that again would undo it, so only home counts.
           if (in > 5000) { t0 = i.ms; o.act = TA_LOOK_HOME; }
         } else if (i.scan == 0 || in > 8000) {
-          if (++looks < (i.bt ? 1 : 2)) { t0 = i.ms; o.act = TA_LOOK_HOME; }
+          if (brief && !i.noHs) { go(TS_LOOK_HS, i.ms); o.act = TA_LOOK_HS; }
+          else if (brief) { brief = false; t0 = i.ms; o.act = TA_LOOK_HOME; }
+          else if (++looks < (i.bt ? 1 : 2)) { t0 = i.ms; o.act = TA_LOOK_HOME; }
           else if (i.noHs) go(TS_CALL, i.ms);
           else { go(TS_LOOK_HS, i.ms); o.act = TA_LOOK_HS; }
         }
@@ -109,7 +124,12 @@ struct TetherLogic {
       case TS_LOOK_HS:
         if (i.noHs) go(TS_CALL, i.ms);
         else if (i.scan == 1) { go(TS_TRY_HS, i.ms); o.act = TA_JOIN_HS; }
-        else if (i.scan == 0 || in > 8000) go(TS_CALL, i.ms);
+        else if (i.scan == 0 || in > 8000) {
+          const bool shortOne = brief;
+          brief = false;
+          if (shortOne && !i.hsNow && rounds++ % 3 == 0) { o.act = look(i.ms, i.haveHome, i.noHs); looks = 1; }  // now everywhere, once
+          else go(TS_CALL, i.ms);
+        }
         break;
       case TS_TRY_HOME:  // seen but not joined (weak signal in the car park)
         if (in > (i.quick ? 25000 : 60000)) { homeBad = i.ms + 600000; o.act = look(i.ms, false, i.noHs); }
@@ -121,7 +141,14 @@ struct TetherLogic {
         }
         break;
       case TS_CALL:
-        if (in >= i.relook) o.act = look(i.ms, i.haveHome && (!i.bt || i.noHs || ++btLooks % i.homeEvery == 0), i.noHs);
+        if (in >= i.relook && i.hsNow && !i.noHs) {
+          brief = i.quick && rounds++ % 4 != 3;  // mostly the channel it always had
+          go(TS_LOOK_HS, i.ms);
+          o.act = TA_LOOK_HS;
+        } else if (in >= i.relook) {
+          brief = i.quick && !i.bt;
+          o.act = look(i.ms, i.haveHome && (!i.bt || i.noHs || ++btLooks % i.homeEvery == 0), i.noHs);
+        }
         break;
       case TS_LINKED:
         if (!joinSent && in >= 7000) { joinSent = true; o.act = TA_JOIN_HS; }  // the Shortcut needs a moment, and our signal network must be down

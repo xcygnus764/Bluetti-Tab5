@@ -74,7 +74,7 @@ void bluetti_wifi_near_home(bool on);      // the home network was heard: do not
 void bluetti_wifi_auto_pref(int slot);     // the helper alone moves between the networks, this one first (-1 = usual rules)
 void bluetti_wifi_hold(bool on);           // the helper drives: the usual retries rest
 void bluetti_wifi_rest(void);              // join nothing until the next look or join
-void bluetti_wifi_look(int slot);          // is that saved network in range? (while held, or while connected)
+void bluetti_wifi_look(int slot, bool quick = false);  // quick: only on its last channel.         // is that saved network in range? (while held, or while connected)
 bool bluetti_wifi_seen(int slot, int sec);  // any search heard that saved network in the last sec seconds
 int bluetti_wifi_look_result(void);        // -1 still looking, 0 no, 1 yes
 bool bluetti_wifi_joining(void);           // the helper's join is under way

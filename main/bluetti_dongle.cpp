@@ -1253,10 +1253,25 @@ void bluetti_dongle_start(void) {
 void bluetti_dongle_boot(void) {
   load_on();
   if (!s_on && !s_leOn && !s_hfree) return;
-  // Late: should it ever crash the Tab5, there is time to switch it off.
+  // At once (the BLUETTI units wait for it). Only when the last start did not live 40 s it is
+  // late: should the dongle ever crash the Tab5, there is time to switch it off.
   xTaskCreateWithCaps([](void *) {
-    vTaskDelay(pdMS_TO_TICKS(12000));
+    auto mark = [](int v) -> int {  // v < 0: read
+      nvs_handle_t h;
+      int32_t o = 0;
+      if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return 0;
+      nvs_get_i32(h, "starting", &o);
+      if (v >= 0 && o != v) { nvs_set_i32(h, "starting", v); nvs_commit(h); }
+      nvs_close(h);
+      return (int)o;
+    };
+    const bool careful = mark(-1) == 1;
+    mark(1);
+    if (careful) evlog("dongle: the last start was cut short - 12 s later this time");
+    vTaskDelay(pdMS_TO_TICKS(careful ? 12000 : 500));
     bluetti_dongle_start();
+    vTaskDelay(pdMS_TO_TICKS(40000));
+    mark(0);
     vTaskDeleteWithCaps(nullptr);
   }, "dongle_boot", 4096, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }

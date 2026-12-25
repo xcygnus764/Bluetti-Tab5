@@ -366,6 +366,7 @@ static void do_connect(const char *ssid, const char *pass) {
   snprintf((char *)cfg.sta.ssid, sizeof(cfg.sta.ssid), "%s", ssid);
   snprintf((char *)cfg.sta.password, sizeof(cfg.sta.password), "%s", pass);
   cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+  if (s_cur >= 0 && s_cur < 2 && !strcmp(ssid, s_cs[s_cur])) cfg.sta.channel = s_slotCh[s_cur];  // begins there, goes on over the others
   snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
   s_retry = 0;
   s_evFails = 0;
@@ -748,7 +749,7 @@ void bluetti_wifi_rest(void) {
   esp_wifi_disconnect();
 }
 // Is that saved network in range? One short look for its name only.
-void bluetti_wifi_look(int slot) {
+void bluetti_wifi_look(int slot, bool quick) {
   s_look = 0;
   if (s_scanning && esp_timer_get_time() - s_scanAt > 12000000LL) {  // its end was never told: no look would ever start again
     wev("wifi: a scan got stuck - started anew");
@@ -769,6 +770,8 @@ void bluetti_wifi_look(int slot) {
   memset(&sc, 0, sizeof(sc));
   sc.ssid = (uint8_t *)s_lookSsid;
   sc.channel = look_channel(slot);
+  quick = quick && s_slotCh[slot] && !sc.channel;
+  if (quick) sc.channel = s_slotCh[slot];
   sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   // nothing hangs on the Wi-Fi (the net goes over Bluetooth): listen longer, short
   // looks miss a phone among all the Bluetooth traffic around
@@ -776,6 +779,7 @@ void bluetti_wifi_look(int slot) {
   const bool guests = s_shareUp && s_apSta > 0 && sc.channel != (bluetti_wifi_real() ? s_staCh : s_shCh);  // they wait meanwhile
   sc.scan_time.active.min = guests ? 30 : calm ? 100 : 40;
   sc.scan_time.active.max = guests ? 60 : calm ? 180 : 80;
+  if (quick) { sc.scan_time.active.min = 120; sc.scan_time.active.max = 220; }  // one channel: time to listen well
   s_ap_n = 0;
   s_look = -1;
   s_lookScan = true;

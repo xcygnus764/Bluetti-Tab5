@@ -361,7 +361,12 @@ static void keep_alive(int64_t ms) {
 static void task(void *) {
   tether_state_t shown = TET_OFF;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    // about once a second; at once when a look has ended or the net went away
+    const bool looking = bluetti_wifi_look_result() == -1, had = bluetti_wifi_real();
+    for (int k = 0; k < 10; k++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      if ((looking && bluetti_wifi_look_result() != -1) || (had && !bluetti_wifi_real())) break;
+    }
     bluetti_wifi_way_tick();
     const int64_t ms = now_ms();
     // WI-FI CHOICE "hotspot mode": the same moving between home and hotspot, with
@@ -428,7 +433,7 @@ static void task(void *) {
     TetherIn in;
     in.ms = ms;
     const bool calls = s_on && known && (wifiWay || s_started);  // may call the iPhone
-    in.on = (calls || smart) && hs >= 0 && !pairing;
+    in.on = (calls || smart) && hs >= 0 && !pairing && bluetti_wifi_available();  // at the start the radio takes a few seconds
     in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(wakes && wmode == 1) && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
     in.quick = smart;
     const bool onUsb = bluetti_dongle_usb() && bluetti_bt_net_up();
@@ -462,16 +467,16 @@ static void task(void *) {
     // dropped out. Now it is one channel, see look_channel(); nonchan 2026-12-24, 45 s to join)
     // Joining the phone's Wi-Fi next to its Bluetooth link often ends in "handshake
     // timed out" (2026-12-24: 88 times; it went well right after that link was gone).
-    if (voiceWin) in.relook = 3000;
-    static int64_t lostAt = 0;
+    if (voiceWin) { in.relook = wakes ? 1000 : 3000; in.hsNow = wakes; }
+    static int64_t lostAt = ms;  // the start counts as a loss
     static bool wasOn = false, lostPhone = false;
     if (wasOn && !online) {
       lostAt = ms;
       lostPhone = lastHs;
-      if (wakes) evlog("tether: the %s Wi-Fi is lost - looking every 3 s, then Siri", lastHs ? "phone's" : "home");
+      if (wakes) evlog("tether: the %s Wi-Fi is lost - looking for both, then Siri", lastHs ? "phone's" : "home");
     }
     wasOn = online;
-    if (wakes && !in.noHs && lostAt && ms - lostAt < 120000) in.relook = 3000;
+    if (wakes && !in.noHs && lostAt && ms - lostAt < 120000) in.relook = 2000;
     static int joinFails = 0;
     static bool wasTry = false;
     static int64_t trickAt = -10000000, trickJoin = 0;
@@ -507,7 +512,7 @@ static void task(void *) {
       static VoiceLogic vl;
       const bool hfr = bluetti_dongle_hfree_ready();  // works with the sharing switched off too
       static bool mine = false;
-      vl.wait = !hfr ? 45000 : lostPhone ? 15000 : 25000;  // it was just there: the usual return has had its chance by then
+      vl.wait = !hfr ? 45000 : lostPhone ? 8000 : 12000;  // it was just there: the usual return has had its chance by then
       vl.on = hfr;
       static OffLogic ol;
       static OffCheck oc;
@@ -585,8 +590,8 @@ static void task(void *) {
     // the net goes over Bluetooth: no more tries for the phone's Wi-Fi in the background
     if (in.on && !in.paused && in.noHs && !online && s_logic.st == TS_CALL) bluetti_wifi_rest();
     switch (o.act) {
-      case TA_LOOK_HOME: bluetti_wifi_hold(true); bluetti_wifi_look(1 - hs); break;
-      case TA_LOOK_HS: bluetti_wifi_hold(true); bluetti_wifi_look(hs); break;
+      case TA_LOOK_HOME: bluetti_wifi_hold(true); bluetti_wifi_look(1 - hs, o.quick); break;
+      case TA_LOOK_HS: bluetti_wifi_hold(true); bluetti_wifi_look(hs, o.quick); break;
       case TA_JOIN_HOME: bluetti_wifi_hold(true); bluetti_wifi_join(1 - hs); break;
       case TA_JOIN_HS: bluetti_wifi_hold(true); bluetti_wifi_join(hs); break;
       case TA_RELEASE: bluetti_wifi_hold(false); break;
@@ -621,7 +626,7 @@ static void task(void *) {
         evlog("tether: to the other saved network (button)");
         bluetti_wifi_join(1 - hs);
       } else if (onHs) {
-        if (!backLook && ms - backAt > (bluetti_share_clients() > 0 ? 10000 : 20000)) {  // one short channel each while devices are joined
+        if (!backLook && ms - backAt > 10000) {  // one short channel each while devices are joined
           backAt = ms;
           backLook = true;
           bluetti_wifi_look(1 - hs);

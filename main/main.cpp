@@ -8945,6 +8945,7 @@ static void sdLogTick() {
 
 // Temporary: where does the time of a screen change go? Runs once before the
 // radio starts and once 30 s after boot, and prints the result to the log.
+static const bool PERF_LOG = false;  // measurements for the serial log: they cost time at the start
 static void perfTest(const char *when) {
   auto now = [] { return (int)esp_timer_get_time(); };
   int t = now();
@@ -9275,7 +9276,7 @@ static void uiMain(void *) {
   tab5.brightness(briPhys(g_brightness));  // the light comes on with the opening screen already there
   applyAutoDim(true);     // apply dim/normal level for the current time
   ESP_LOGI(TAG, "dashboard built — running LVGL");
-  if (!updBoot) perfTest("quiet");  // it builds the dashboard twice: never over the update screen
+  if (PERF_LOG && !updBoot) perfTest("quiet");  // it builds the dashboard twice: never over the update screen
 
   // Display, SD and settings work: keep this image. Done before the radio starts,
   // so a one-off C6 start failure after an update restarts the new version
@@ -9311,7 +9312,7 @@ static void uiMain(void *) {
     lv_timer_handler();
     bb_mark(BB_MAIN, 7);
     static bool perfDone = false;
-    if (!perfDone && g_screen == 0 && !uiBusy() && esp_timer_get_time() > 30000000) {
+    if (PERF_LOG && !perfDone && g_screen == 0 && !uiBusy() && esp_timer_get_time() > 30000000) {
       perfDone = true;
       perfTest("radio on");
     }

@@ -401,16 +401,31 @@ static void do_connect(const char *ssid, const char *pass) {
 // How wide the Wi-Fi sends. 20 MHz as on the StickS3 relay: our dongle keeps off only
 // the 20 MHz of the channel. It did not cure the many repeats by itself (nonchan
 // 2026-12-24: 58 to 113 % with either width, also with the dongle quiet).
-static bool s_ht40 = false;
+static bool s_ht40 = false, s_ap6 = true;
 static void width(wifi_interface_t f) {
   const esp_err_t e = esp_wifi_set_bandwidth(f, s_ht40 ? WIFI_BW_HT40 : WIFI_BW_HT20);
   if (e != ESP_OK) wev("wifi: %d MHz on the %s side refused (%s)", s_ht40 ? 40 : 20, f == WIFI_IF_AP ? "sharing" : "net", esp_err_to_name(e));
 }
-bool bluetti_wifi_ht40(void) {
+// Our own net as Wi-Fi 6 too: unless told, the C6 offers b/g/n only (nonchan 2026-12-24:
+// the iPad joined with 11n, 80 % of the air used at 20 Mbps). Older devices join as before.
+static void ap_kind() {
+  const uint8_t bgn = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+  const bool six = s_ap6 && !s_ht40;  // Wi-Fi 6 of the C6 is 20 MHz wide only
+  esp_err_t e = esp_wifi_set_protocol(WIFI_IF_AP, six ? bgn | WIFI_PROTOCOL_11AX : bgn);
+  if (e != ESP_OK && six) {
+    wev("wifi: sharing: Wi-Fi 6 refused (%s), Wi-Fi 4 as before", esp_err_to_name(e));
+    esp_wifi_set_protocol(WIFI_IF_AP, bgn);
+    return;
+  }
+  uint8_t now = 0;
+  esp_wifi_get_protocol(WIFI_IF_AP, &now);
+  wev("wifi: sharing as Wi-Fi %d", now & WIFI_PROTOCOL_11AX ? 6 : 4);
+}
+int bluetti_wifi_width(void) {
   nvs_handle_t h;
   int32_t v = 0;
   if (nvs_open("share", NVS_READONLY, &h) == ESP_OK) { nvs_get_i32(h, "ht40", &v); nvs_close(h); }
-  return v == 1;
+  return v == 1 || v == 2 ? (int)v : 0;
 }
 
 static void *(*s_plainMalloc)(size_t) = nullptr;
@@ -479,7 +494,8 @@ void bluetti_wifi_begin(void) {
     ESP_LOGW(TAG, "esp_wifi_start: %d", e);
     return;
   }
-  s_ht40 = bluetti_wifi_ht40();
+  s_ht40 = bluetti_wifi_width() == 1;
+  s_ap6 = bluetti_wifi_width() == 0;
   width(WIFI_IF_STA);
   esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
   s_avail = true;
@@ -980,7 +996,7 @@ static void share_task(void *) {
         for (int i = 0; i < 30 && s_scanning; i++) vTaskDelay(pdMS_TO_TICKS(100));
         const char *at = "mode";
         e = esp_wifi_set_mode(WIFI_MODE_APSTA);
-        if (e == ESP_OK) width(WIFI_IF_AP);
+        if (e == ESP_OK) { width(WIFI_IF_AP); ap_kind(); }
         if (e == ESP_OK) { at = "settings"; e = esp_wifi_set_config(WIFI_IF_AP, &c); }
         if (e == ESP_OK) {
           at = "start";
@@ -1055,13 +1071,13 @@ void bluetti_wifi_free_note(bool f) {
   nvs_close(h);
   wev("wifi: next start with %s", f ? "the widest buffers (when sharing)" : "the usual buffers");
 }
-void bluetti_wifi_ht40_set(bool on) {
+void bluetti_wifi_width_set(int w) {
   nvs_handle_t h;
   if (nvs_open("share", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i32(h, "ht40", on ? 1 : 0);
+  nvs_set_i32(h, "ht40", w);
   nvs_commit(h);
   nvs_close(h);
-  wev("wifi: from the next start with %s", on ? "40 MHz wide (trial)" : "20 MHz wide");
+  wev("wifi: from the next start with %s", w == 1 ? "40 MHz wide, Wi-Fi 4" : w == 2 ? "20 MHz wide, Wi-Fi 4" : "20 MHz wide, Wi-Fi 6");
 }
 int bluetti_wifi_channel(void) { return bluetti_wifi_real() ? (int)s_staCh : s_shareUp ? (int)s_shCh : 0; }
 void bluetti_share_note(bool fast) {

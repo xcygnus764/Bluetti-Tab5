@@ -1353,9 +1353,15 @@ static esp_err_t h_speed(httpd_req_t *req) {
   h += "<h2>速度テスト</h2><p>この機器を Tab5 の「ネットの中継」につないで測ります。約 30 秒かかり、20〜50 MB ほど通信します。</p>"
        "<button class=b id=go onclick=run()>はじめる</button><p>1. インターネット → Tab5：<b id=a>-</b></p><p>2. Tab5 → この機器：<b id=b>-</b></p>"
        "<p>3. インターネット → この機器：<b id=c>-</b></p><p id=w></p><hr><h3>原因を調べる</h3><p>2 と 3 の速さを、Bluetooth の見張りあり・なしで交互に 4 回ずつ測ります（約 2 分、30〜80 MB ほど）。測っている間は StickS3 のリモコンがときどき効きません。</p><button class=b id=ab onclick=cmp()>くらべる</button><p>2. Tab5 → この機器</p><p>見張りあり：<b id=d0>-</b></p><p>見張りなし：<b id=d1>-</b></p><p>3. インターネット → この機器</p><p>見張りあり：<b id=e0>-</b></p><p>見張りなし：<b id=e1>-</b></p>";
-  const bool b40 = bluetti_wifi_ht40();
-  h += std::string("<hr><h3>無線チップ（C6）を調べる</h3><p>どこで詰まっているかを数字で出します（約 1 分、30〜60 MB）。</p><button class=b id=cb onclick=det()>くわしく測る</button><pre id=co style='white-space:pre-wrap'></pre><p>電波の幅：いま ") +
-       (b40 ? "40 MHz（前の設定）" : "20 MHz") + "</p><button class=b id=sw onclick=bw(" + (b40 ? "20" : "40") + ")>" + (b40 ? "20 MHz にする" : "40 MHz（前の設定）にして比べる") + "</button>";
+  const int wd = bluetti_wifi_width();
+  h += "<hr><h3>無線チップ（C6）を調べる</h3><p>どこで詰まっているかを数字で出します（約 1 分、30〜60 MB）。</p><button class=b id=cb onclick=det()>くわしく測る</button><pre id=co style='white-space:pre-wrap'></pre>"
+       "<p>Tab5 が配る電波：いま <b>";
+  h += wd == 1 ? "Wi-Fi 4・40 MHz" : wd == 2 ? "Wi-Fi 4・20 MHz（前の設定）" : "Wi-Fi 6・20 MHz（新しい設定）";
+  h += "</b></p><p id=sw>";
+  if (wd != 0) h += "<button class=b onclick=bw('ax')>Wi-Fi 6 にする</button> ";
+  if (wd != 2) h += "<button class=b onclick=bw('20')>Wi-Fi 4 にして比べる</button> ";
+  if (wd != 1) h += "<button class=b onclick=bw('40')>40 MHz にして比べる</button>";
+  h += "</p>";
   h += "<h3>空いているチャンネル</h3><p>まわりの Wi-Fi を調べて、1・6・11 のうち一番空いているものに変えます。つないでいる機器は数秒切れます。</p><button class=b id=chb onclick=chf()>探して変える</button><p id=cho></p>";
   h += "<h3>ドングルを静かにして比べる</h3><p>ドングルを挿し、スマホの Wi-Fi につながってから押してください（約 2 分半、60〜100 MB）。</p><button class=b id=sb onclick=sweep()>順に測る</button><pre id=so style='white-space:pre-wrap'></pre>";
   h += "<script>"
@@ -1389,7 +1395,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "await c6('start');const g=Math.round(await dl(BIN,3,10000));r+='　ネット → この機器　'+mb(g)+'　'+await c6('tell&what='+(w+1)+'&k='+g)+'\\n'};"
        "await one('① ふだん',0,12,1500);await one('② BT テザリングを待機',1,14,9000);await one('③ BT テザリングを切る',2,16,5000);await one('④ ③＋BLUETTI もゆっくり',3,18,5000);await one('⑤ ふだん（2 回目）',0,20,15000);"
        "o.textContent=r+'おわり';B.forEach(i=>$(i).disabled=false)}"
-       "async function bw(n){if(!confirm('Tab5 を再起動して、電波の幅を切り替えますか？'))return;$('co').textContent=await c6('bw'+n)=='ok'?'再起動しています。1 分ほどたって Wi-Fi がつながったら、もう一度「くわしく測る」を押してください':'切り替えできませんでした'}</script><p><a href='/'>戻る</a></p></body></html>";
+       "async function bw(n){if(!confirm('Tab5 を再起動して、電波の設定を切り替えますか？'))return;$('co').textContent=await c6('bw'+n)=='ok'?'再起動しています。1 分ほどたって Wi-Fi がつながったら、もう一度「くわしく測る」を押してください':'切り替えできませんでした'}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 extern "C" int bluetti_antenna(int how);  // main.cpp
@@ -1401,7 +1407,7 @@ void bluetti_web_tick(void) {  // about once a second: the page was closed in th
   bluetti_light_test(false);
   esp_wifi_set_max_tx_power(80);
 }
-// The C6 in numbers: ?do=start | tell&what=1..4&k=<kbps the device measured> | rest (dongle) | ant0 | ant2 (antenna switch held / as before) | bw40 | bw20 (restarts).
+// The C6 in numbers: ?do=start | tell&what=1..4&k=<kbps the device measured> | rest (dongle) | ant0 | ant2 (antenna switch held / as before) | bw40 | bw20 | bwax (restarts).
 // Only from our own page: the extra header keeps other sites out.
 static esp_err_t h_speedc6(httpd_req_t *req) {
   char q[64] = "", d[8] = "", v[12], x[4] = "";
@@ -1478,8 +1484,8 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
     bluetti_dongle_bye();
     esp_restart();
   }
-  if (!strcmp(d, "bw40") || !strcmp(d, "bw20")) {
-    bluetti_wifi_ht40_set(d[2] == '4');
+  if (!strcmp(d, "bw40") || !strcmp(d, "bw20") || !strcmp(d, "bwax")) {
+    bluetti_wifi_width_set(d[2] == '4' ? 1 : d[2] == '2' ? 2 : 0);
     httpd_resp_sendstr(req, "ok");
     vTaskDelay(pdMS_TO_TICKS(800));
     bluetti_dongle_bye();
@@ -1515,9 +1521,9 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
            "C6 の忙しさ %u%%（Wi-Fi %u、送り %u、受け %u、線 %u、ほか %u）\n"
            "送信バッファの空き待ち %u%%（%u 回、あきらめ %u）\n"
            "電波で送っていた時間 %s、1 回にまとめた数 %u.%u 個、送り直し %u%%\n"
-           "送信バッファ %u 個、C6 のメモリ残り %u KB（最低 %u KB）、電波 %d / %d dBm、%u MHz、%u パケット",
+           "送信バッファ %u 個、C6 のメモリ残り %u KB（最低 %u KB）、電波 %d / %d dBm、%u MHz、この機器は Wi-Fi %d、%u パケット",
            (unsigned)(s.idle > 1000 ? 0 : (1000 - s.idle) / 10), (unsigned)s.wifi / 10, (unsigned)s.recv / 10, (unsigned)s.send / 10, (unsigned)s.sdio / 10, (unsigned)s.other / 10, wt, (unsigned)s.waited, (unsigned)s.dropped, as,
-           agg10 / 10, agg10 % 10, rty, (unsigned)s.tx_num, (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (int)s.ap_rssi, (int)s.sta_rssi, (unsigned)s.ap_bw, n);
+           agg10 / 10, agg10 % 10, rty, (unsigned)s.tx_num, (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (int)s.ap_rssi, (int)s.sta_rssi, (unsigned)s.ap_bw, s.ap_phy & 8 ? 6 : 4, n);
   return httpd_resp_sendstr(req, o);
 }
 static esp_err_t h_speednet(httpd_req_t *req) {

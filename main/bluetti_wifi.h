@@ -61,8 +61,8 @@ int bluetti_wifi_slot(void);               // slot in use / being tried
 // (bluetti_tether.cpp moves between the two)
 // 5 hybrid: Wi-Fi as in 4, and the iPhone stays linked over Bluetooth (USB dongle)
 // all the time, ready to carry the net the moment the Wi-Fi is lost
-bool bluetti_wifi_ht40(void);         // trial: 40 MHz wide instead of 20 (next start)
-void bluetti_wifi_ht40_set(bool on);
+int bluetti_wifi_width(void);         // our own net: 0 = Wi-Fi 6, 20 MHz; 2 = Wi-Fi 4, 20 MHz; 1 = Wi-Fi 4, 40 MHz (next start)
+void bluetti_wifi_width_set(int w);
 int bluetti_wifi_mode(void);
 int bluetti_wifi_mode_child(void);         // the same for a CoreS3
 void bluetti_wifi_set_mode(int m);

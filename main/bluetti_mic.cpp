@@ -178,6 +178,10 @@ static void ask(int from, int to) {
   s_state = MIC_TEXT;
 }
 static bool s_rec = false;
+static bool loading() {
+  int pct = 0;
+  return bluetti_ota_state() == OTA_UPDATING || bluetti_ota_prefetch(&pct) == 1;
+}
 static bool recOn() {
   if (s_rec) return true;
   auto &t = espp::M5StackTab5::get();
@@ -237,6 +241,14 @@ static void task(void *) {
       if (!recOn()) { fail("the microphone does not start"); continue; }
       sentence(s_w, false, 0);
       r = s_w;
+      continue;
+    }
+    // A download of the program, in the background too: the microphones and the engine rest and
+    // give their fast memory back (22 KB of about 70), or the download gets slow.
+    if (loading()) {
+      if (opened) { bluetti_wake_close(); opened = 0; ui_event(-1, "wake word: rests while an update is downloaded", ""); }
+      recOff();
+      vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
     if (!s_call || !s_key[0]) { recOff(); continue; }

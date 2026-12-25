@@ -988,3 +988,4 @@ JA.update({
 "アイリスへいのんちゃ": "アイリスへいのんちゃ",
 })
 JA.update({"fit %d of %d": "合い具合 %d / %d", "TEST": "テスト"})
+JA.update({"Rests while an update is downloaded": "更新のダウンロード中は休みます"})

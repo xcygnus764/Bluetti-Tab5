@@ -3383,7 +3383,7 @@ static void showMicSetup() {
     char w[64] = "";
     if (ws == WAKE_FETCH || ws == WAKE_STORE) snprintf(w, sizeof(w), "Getting ready: %d%%", bluetti_wake_progress());
     else if (ws == WAKE_FAILED) snprintf(w, sizeof(w), "%s", bluetti_wake_error());
-    else if (call) snprintf(w, sizeof(w), "%s", bluetti_mic_hears() ? "Listening for its name" : "Starting...");
+    else if (call) snprintf(w, sizeof(w), "%s", bluetti_mic_hears() ? "Listening for its name" : bluetti_ota_prefetch(nullptr) == 1 ? "Rests while an update is downloaded" : "Starting...");
     else snprintf(w, sizeof(w), "%s", "Works without pressing SPEAK");
     lbl(scr, w, ws == WAKE_FAILED ? C_AMBER : C_DIM, &lv_font_montserrat_20, 640, 336);
     g_micFit = nullptr;

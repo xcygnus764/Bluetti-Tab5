@@ -170,7 +170,7 @@ static inline bool say_json(const char *j, std::string *out) {
 }
 // Fed with 20 ms pieces of 16 kHz sound: has somebody spoken, and is the sentence over?
 struct SayEnd {
-  float floor = 0;
+  float floor = 0, floor0 = 0;  // floor0: known beforehand
   int n = 0, loud = 0, quiet = 0, first = -1;
   bool spoke = false;
   float level = 0;
@@ -182,7 +182,7 @@ struct SayEnd {
     level = (float)sqrt(e / k);
     n++;
     if (n <= 10) return false;  // the button's own click
-    if (n == 11) floor = level;
+    if (n == 11) floor = floor0 > 0 ? floor0 : level;
     if (level < floor) floor = level;
     else floor += (level - floor) * (spoke ? 0.0005f : 0.004f);
     const float hi = floor * 3 > 120 ? floor * 3 : 120, lo = floor * 1.8f > 80 ? floor * 1.8f : 80;

@@ -7,6 +7,7 @@
 #include "bluetti_ble.h"
 #include "bluetti_ota.h"
 #include "bluetti_voice.h"
+#include "bluetti_wake.h"
 #include "bluetti_wifi.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -29,8 +30,13 @@ static char s_text[256] = "", s_err[64] = "";
 static volatile bool s_stop = false, s_cancel = false;
 static volatile int s_level = 0, s_ms = 0;
 static TaskHandle_t s_task = nullptr;
-static int16_t *s_pcm = nullptr;  // PSRAM, 16 kHz mono
-static volatile int s_n = 0;
+static int16_t *s_pcm = nullptr;  // PSRAM, 16 kHz mono: the sentence
+static int s_n = 0;
+static const uint32_t RING = 1u << 16;  // 4 s, what the microphones gave last
+static int16_t *s_ring = nullptr;
+static volatile uint32_t s_w = 0;       // written so far
+static volatile int s_call = 0;         // called by name: 0 off, 1 on, 2 eager
+static volatile bool s_req = false, s_called = false, s_byName = false, s_hears = false;
 
 static bool groq() { return !strncmp(s_key, "gsk_", 4); }
 void bluetti_mic_begin(void) {
@@ -38,6 +44,8 @@ void bluetti_mic_begin(void) {
   if (nvs_open("mic", NVS_READONLY, &h) != ESP_OK) return;
   size_t n = sizeof(s_key);
   if (nvs_get_str(h, "key", s_key, &n) != ESP_OK) s_key[0] = 0;
+  int32_t v = 0;
+  if (nvs_get_i32(h, "call", &v) == ESP_OK && v >= 0 && v <= 2) s_call = (int)v;
   nvs_close(h);
 }
 bool bluetti_mic_ready(void) { return s_key[0] != 0; }
@@ -81,17 +89,17 @@ static void onSound(const uint8_t *d, size_t bytes) {
     made = true;
   }
   const int16_t *p = (const int16_t *)d;
-  int n = s_n;
-  for (size_t i = 0; i + 1 < bytes / 2 && n < CAP; i += 2) {
+  uint32_t w = s_w;
+  for (size_t i = 0; i + 1 < bytes / 2; i += 2) {
     z[zi] = (p[i] + p[i + 1]) * 0.5f;
     zi = (zi + 1) % 24;
     if (++ph < 3) continue;
     ph = 0;
     float v = 0;
     for (int k = 0; k < 24; k++) v += c[k] * z[(zi + k) % 24];
-    s_pcm[n++] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    s_ring[w++ & (RING - 1)] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
   }
-  s_n = n;
+  s_w = w;
 }
 static void fail(const char *w) {
   snprintf(s_err, sizeof(s_err), "%s", w);
@@ -168,53 +176,150 @@ static void ask(int from, int to) {
   strcpy(s_text, x.c_str());
   s_state = MIC_TEXT;
 }
-static void task(void *) {
+static bool s_rec = false;
+static bool recOn() {
+  if (s_rec) return true;
   auto &t = espp::M5StackTab5::get();
-  for (;;) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    s_n = 0;
-    t.microphone_volume(85.0f);  // about 32 dB
-    if (!t.start_audio_recording([](const uint8_t *d, size_t l) { onSound(d, l); })) { fail("the microphone does not start"); continue; }
-    SayEnd e;
-    int at = 0;
-    const int64_t t0 = esp_timer_get_time();
-    bool over = false;
-    while (!over && !s_stop && !s_cancel && s_n < CAP - 320 && esp_timer_get_time() - t0 < (MAX_S + 2) * 1000000LL) {
-      while (!over && s_n - at >= 320) {
-        over = e.step(s_pcm + at, 320);
-        at += 320;
-        const float db = 20 * log10f(e.level < 1 ? 1 : e.level);
-        s_level = db < 30 ? 0 : db > 80 ? 100 : (int)((db - 30) * 2);
-      }
-      if (!e.spoke && at > SR * 5) break;  // nobody speaks
-      vTaskDelay(pdMS_TO_TICKS(15));
-    }
-    t.stop_audio_recording();
-    s_level = 0;
-    if (s_cancel) { s_state = MIC_IDLE; continue; }
-    if (s_n < SR / 2) { fail("the microphone gave no sound"); continue; }
-    if (!e.spoke) { fail("nothing was heard"); continue; }
-    int from = (e.first - 15) * 320, to = s_n;  // 0.3 s before the first word
-    if (from < 0) from = 0;
-    if (over) to -= 35 * 320;
-    if (to - from < SR) to = from + SR < s_n ? from + SR : s_n;
-    s_state = MIC_SEND;
-    ask(from, to);
+  t.microphone_volume(85.0f);  // about 32 dB
+  s_rec = t.start_audio_recording([](const uint8_t *d, size_t l) { onSound(d, l); });
+  return s_rec;
+}
+static void recOff() {
+  if (s_rec) espp::M5StackTab5::get().stop_audio_recording();
+  s_rec = false;
+}
+// one sentence from place r of the ring on; quietLevel: what the room sounded like before a call
+static void sentence(uint32_t r, bool called, float quietLevel) {
+  SayEnd e;
+  if (called) {  // no click, but perhaps the end of the name, and the Tab5's own short tone
+    e.n = 10 - 15;
+    e.floor0 = quietLevel;
   }
+  int at = 0;
+  s_n = 0;
+  const int64_t t0 = esp_timer_get_time();
+  bool over = false;
+  while (!over && !s_stop && !s_cancel && s_n < CAP - 320 && esp_timer_get_time() - t0 < (MAX_S + 2) * 1000000LL) {
+    while (r != s_w && s_n < CAP) s_pcm[s_n++] = s_ring[r++ & (RING - 1)];
+    while (!over && s_n - at >= 320) {
+      over = e.step(s_pcm + at, 320);
+      at += 320;
+      const float db = 20 * log10f(e.level < 1 ? 1 : e.level);
+      s_level = db < 30 ? 0 : db > 80 ? 100 : (int)((db - 30) * 2);
+    }
+    if (!e.spoke && at > SR * 5) break;  // nobody speaks
+    vTaskDelay(pdMS_TO_TICKS(15));
+  }
+  s_level = 0;
+  if (!s_call) recOff();
+  if (s_cancel) { s_state = MIC_IDLE; return; }
+  if (s_n < SR / 2) return fail("the microphone gave no sound");
+  if (!e.spoke) return fail("nothing was heard");
+  int from = called ? 0 : (e.first - 15) * 320, to = s_n;  // 0.3 s before the first word
+  if (from < 0) from = 0;
+  if (over) to -= 35 * 320;
+  if (to - from < SR) to = from + SR < s_n ? from + SR : s_n;
+  s_state = MIC_SEND;
+  ask(from, to);
+}
+static void task(void *) {
+  uint32_t r = 0;
+  int opened = 0, lost = 0;
+  float room = 0;  // the quietest level lately
+  static int16_t x[2048];
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, s_call || s_req ? pdMS_TO_TICKS(20) : portMAX_DELAY);
+    if (opened && opened != s_call) { bluetti_wake_close(); opened = 0; }
+    s_hears = false;
+    if (s_req) {
+      s_req = false;
+      if (!recOn()) { fail("the microphone does not start"); continue; }
+      sentence(s_w, false, 0);
+      r = s_w;
+      continue;
+    }
+    if (!s_call || !s_key[0]) { recOff(); continue; }
+    if (!opened) {
+      if (!bluetti_wake_open(s_call == 2)) continue;
+      opened = s_call;
+      r = s_w;
+    }
+    // not while the Tab5 itself speaks, updates, or a result is still on the screen being asked for
+    if (bluetti_voice_busy() || bluetti_ota_state() == OTA_UPDATING || s_state == MIC_LISTEN || s_state == MIC_SEND) { r = s_w; continue; }
+    if (!recOn()) { if (!(lost++ % 500)) ui_event(-1, "wake word: the microphone does not start", ""); continue; }
+    s_hears = true;
+    const int k = bluetti_wake_chunk();
+    if (k < 160 || k > 2048) continue;
+    if (s_w - r > RING - 4096) r = s_w - k;  // fell behind
+    while ((int)(s_w - r) >= k) {
+      double en = 0;
+      for (int i = 0; i < k; i++) { x[i] = s_ring[(r + i) & (RING - 1)]; en += (double)x[i] * x[i]; }
+      r += k;
+      const float lv = (float)sqrt(en / k);
+      if (room <= 0 || lv < room) room = lv;
+      else room += (lv - room) * 0.01f;
+      if (!bluetti_wake_feed(x)) continue;
+      s_stop = s_cancel = false;
+      s_err[0] = s_text[0] = 0;
+      s_ms = 0;
+      s_byName = true;
+      s_state = MIC_LISTEN;
+      s_called = true;
+      s_hears = false;
+      sentence(r, true, room);
+      r = s_w;
+      break;
+    }
+  }
+}
+static bool ensure() {
+  if (!s_pcm) s_pcm = (int16_t *)heap_caps_malloc(CAP * 2, MALLOC_CAP_SPIRAM);
+  if (!s_ring) s_ring = (int16_t *)heap_caps_calloc(RING, 2, MALLOC_CAP_SPIRAM);
+  if (!s_pcm || !s_ring) return false;
+  if (!s_task && xTaskCreateWithCaps(task, "mic", 16384, nullptr, 4, &s_task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) s_task = nullptr;
+  return s_task != nullptr;
 }
 bool bluetti_mic_start(void) {
   if (s_state == MIC_LISTEN || s_state == MIC_SEND || !s_key[0]) return false;
   s_err[0] = s_text[0] = 0;
-  s_stop = s_cancel = false;
+  s_stop = s_cancel = s_byName = s_called = false;
   s_ms = 0;
   if (bluetti_voice_busy()) { fail("the speaker is in use"); return true; }
   if (bluetti_ota_state() == OTA_UPDATING) { fail("the Tab5 is being updated"); return true; }
-  if (!s_pcm) s_pcm = (int16_t *)heap_caps_malloc(CAP * 2, MALLOC_CAP_SPIRAM);
-  if (!s_pcm) { fail("not enough memory"); return true; }
-  if (!s_task && xTaskCreateWithCaps(task, "mic", 10240, nullptr, 4, &s_task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) { s_task = nullptr; fail("not enough memory"); return true; }
+  if (!ensure()) { fail("not enough memory"); return true; }
   s_state = MIC_LISTEN;
+  s_req = true;
   xTaskNotifyGive(s_task);
   return true;
+}
+int bluetti_mic_call(void) { return s_call; }
+void bluetti_mic_set_call(int v) {
+  s_call = v;
+  nvs_handle_t h;
+  if (nvs_open("mic", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_i32(h, "call", v);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  if (v && bluetti_wake_state() == WAKE_NONE) bluetti_wake_fetch();
+  if (s_task) xTaskNotifyGive(s_task);
+}
+bool bluetti_mic_hears(void) { return s_hears; }
+bool bluetti_mic_by_name(void) { return s_byName; }
+bool bluetti_mic_called(void) {
+  if (!s_called) return false;
+  s_called = false;
+  return true;
+}
+void bluetti_mic_tick(void) {
+  bluetti_wake_tick();
+  static bool on = false;
+  const bool want = s_call && s_key[0];
+  if (want == on || esp_timer_get_time() < 25000000LL) return;  // the start has other things to do first
+  if (!want) { on = false; return; }
+  if (!bluetti_wake_load() || !ensure()) return;
+  on = true;
+  xTaskNotifyGive(s_task);
 }
 void bluetti_mic_stop(void) { s_stop = true; }
 void bluetti_mic_cancel(void) { s_cancel = true; if (s_state == MIC_TEXT || s_state == MIC_ERROR) s_state = MIC_IDLE; }

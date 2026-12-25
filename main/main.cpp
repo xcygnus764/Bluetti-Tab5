@@ -23,6 +23,7 @@
 
 #include "bluetti_dpc.h"
 #include "bluetti_mic.h"
+#include "bluetti_wake.h"
 #include "say_logic.h"
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
@@ -3292,6 +3293,7 @@ static void micTick() {
   const mic_state_t st = bluetti_mic_state();
   if (g_micStep == 0) {
     if (st == MIC_TEXT) { micUnderstand(); if (g_lastShow == showVoice) showVoice(); return; }
+    if (st == MIC_ERROR && bluetti_mic_by_name() && !strcmp(bluetti_mic_error(), "nothing was heard")) { micBack(); return; }  // a false call: no fuss
     if (st == MIC_ERROR) { g_micHead[0] = 0; micEnd(false, bluetti_mic_error()); showVoice(); return; }
     if (st != shown) { shown = st; showVoice(); return; }
     if (st == MIC_LISTEN && g_micBar) lv_obj_set_width(g_micBar, 10 + bluetti_mic_level() * 9);
@@ -3354,8 +3356,11 @@ static void showMicSetup() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   static bool had;
+  static int sig;
   had = bluetti_mic_ready();
-  g_screenTick = []() { if (had != bluetti_mic_ready() && !uiBusy()) showMicSetup(); };
+  static int (*const mk)() = []() { return bluetti_mic_ready() * 100000 + bluetti_wake_state() * 1000 + bluetti_wake_progress() * 8 + bluetti_mic_call() * 2 + bluetti_mic_hears(); };
+  sig = mk();
+  g_screenTick = []() { static uint32_t at = 0; if (sig != mk() && !uiBusy() && lv_tick_elaps(at) > 400) { at = lv_tick_get(); showMicSetup(); } };
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "VOICE COMMAND", C_CYAN, &lv_font_montserrat_48, 250, 56);
@@ -3364,6 +3369,25 @@ static void showMicSetup() {
     bluetti_mic_key_hint(k, sizeof(k));
     lbl(scr, "Ready. SPEAK is at the bottom left.", C_GREEN, &lv_font_montserrat_28, 250, 140);
     lbl(scr, k, C_DIM, &lv_font_montserrat_28, 250, 184);
+    const wake_state_t ws = bluetti_wake_state();
+    const int call = bluetti_mic_call();
+    lv_obj_t *cb = panel(scr, 640, 230, 600, 100, call ? 0x0A3A2A : 0x0C141B, call ? C_GREEN : C_PANEL_BD);
+    lv_obj_set_style_border_width(cb, 2, 0);
+    lbl(cb, "CALL BY NAME", call ? C_GREEN : C_LIGHT, &lv_font_montserrat_28, 20, 12);
+    lbl(cb, bluetti_wake_words(), C_SKY, &lv_font_montserrat_28, 20, 52);
+    lv_obj_align(lbl(cb, call == 2 ? "ON (easily)" : call ? "ON" : "OFF", call ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -20, 0);
+    clk(cb, [](lv_event_t *) { bluetti_mic_set_call((bluetti_mic_call() + 1) % 3); showMicSetup(); }, LV_EVENT_CLICKED, nullptr);
+    char w[64] = "";
+    if (ws == WAKE_FETCH || ws == WAKE_STORE) snprintf(w, sizeof(w), "Getting ready: %d%%", bluetti_wake_progress());
+    else if (ws == WAKE_FAILED) snprintf(w, sizeof(w), "%s", bluetti_wake_error());
+    else if (call) snprintf(w, sizeof(w), "%s", bluetti_mic_hears() ? "Listening for its name" : "Starting...");
+    else snprintf(w, sizeof(w), "%s", "Works without pressing SPEAK");
+    lbl(scr, w, ws == WAKE_FAILED ? C_AMBER : C_DIM, &lv_font_montserrat_20, 640, 336);
+    if (ws == WAKE_FAILED || (ws == WAKE_NONE && call)) {
+      lv_obj_t *rt = panel(scr, 1070, 160, 170, 60, 0x082630, C_CYAN);
+      lv_obj_center(lbl(rt, "RETRY", C_CYAN, &lv_font_montserrat_28, 0, 0));
+      clk(rt, [](lv_event_t *) { bluetti_wake_fetch(); showMicSetup(); }, LV_EVENT_CLICKED, nullptr);
+    }
   } else lbl(scr, "Needs a key of a speech service (Groq: free, no card)", C_AMBER, &lv_font_montserrat_28, 250, 140);
   if (bluetti_wifi_state() == BW_CONNECTED) {
     snprintf(t, sizeof(t), "http://%s/mic", bluetti_wifi_ip());
@@ -3371,7 +3395,7 @@ static void showMicSetup() {
     lbl(scr, t, C_GREEN, &lv_font_montserrat_28, 250, 294);
     if (lv_obj_t *qr = makeQr(scr, t, 7)) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 250, 344);
   } else lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 250);
-  lv_obj_t *n = lbl(scr, "The sentence after SPEAK, a few seconds, is sent to that service. Nothing is recorded otherwise, and nothing is kept on the Tab5.", C_DIM, &lv_font_montserrat_28, 640, 360);
+  lv_obj_t *n = lbl(scr, "Only the sentence after SPEAK or the name is sent to that service. The name is listened for on the Tab5 itself; other talk does not leave it and is not kept.", C_DIM, &lv_font_montserrat_28, 640, 380);
   lv_obj_set_width(n, 600);
   lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
@@ -9519,6 +9543,7 @@ static void uiMain(void *) {
   bluetti_light_begin();  // external light PWM on Port.A
   bluetti_sound_begin();  // UI beeps on the speaker
   bluetti_mic_begin();
+  bluetti_wake_begin();
   tab5.initialize_battery_monitoring();  // Tab5's own battery (INA226)
   // The charger stays off here; qc_apply() starts it below if a battery is present.
 
@@ -9715,6 +9740,15 @@ static void uiMain(void *) {
     bb_mark(BB_MAIN, 6);
     if (!updBoot) bluetti_pcapp_tick(g_sdOk);
     if (!updBoot) bluetti_web_name_tick();
+    bluetti_mic_tick();
+    if (bluetti_mic_called()) {  // by its name: as if SPEAK had been pressed
+      ui_event(-1, "voice command: called by name", "");
+      lv_display_trigger_activity(NULL);  // a dark screen comes on
+      if (g_lastShow != showVoice) g_micBack = g_lastShow;
+      g_micStep = 0;
+      bluetti_sound_tap();
+      showVoice();
+    }
     if (g_lastShow != showVoice && (bluetti_mic_state() == MIC_LISTEN || bluetti_mic_state() == MIC_SEND)) bluetti_mic_cancel();  // another screen was opened
     bluetti_dpc_tick();  // the Windows app on the card, kept up to date
     bb_mark(BB_MAIN, 7);

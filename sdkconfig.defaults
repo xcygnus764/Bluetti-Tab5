@@ -184,3 +184,6 @@ CONFIG_LWIP_TCP_SACK_OUT=y
 # An iPhone on USB-A (USB tethering): its descriptors are long, its network is in its last configuration
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=2048
 CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
+# wake word: links the WakeNet10 engine, and only the network parts it needs
+CONFIG_SR_WN_WN10_JA_AIRISU=y
+CONFIG_ESPDL_COMPILE_STRIP=y

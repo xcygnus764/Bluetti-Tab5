@@ -22,6 +22,7 @@ idf_component_register(
         "bluetti_sound.cpp"
         "bluetti_voice.cpp"
         "bluetti_mic.cpp"
+        "bluetti_wake.cpp"
         "bluetti_power.cpp"
         "bluetti_speed.cpp"
         "bluetti_backup.cpp"
@@ -42,7 +43,7 @@ idf_component_register(
     # esp_http_server + mdns: web control page + Siri API at http://bluetti.local
     # qrcode: render the shortcut install QR on /shortcuts.
     # app_update + esp_https_ota + esp_http_client: OTA firmware update over Wi-Fi.
-    REQUIRES usb espressif__usb_host_cdc_acm esp_pm app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode
+    REQUIRES usb espressif__usb_host_cdc_acm esp_pm app_update esp_https_ota esp_http_client mbedtls esp_hw_support espp__m5stack-tab5 bt espressif__esp_hosted esp_driver_ledc nvs_flash esp_timer espressif__esp_wifi_remote esp_netif esp_event esp_http_server espressif__mdns espressif__qrcode espressif__esp-sr spi_flash
 )
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler" "-u __wrap_esp_panic_handler")  # bluetti_crash.cpp

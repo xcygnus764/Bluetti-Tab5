@@ -970,3 +970,20 @@ JA.update({
 "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポァィゥェォッャュョー、。？！": "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポァィゥェォッャュョー、。？！",
 })
 for _k in ["VOICE COMMAND","Speak now","Understanding...","DO IT NOW","units of this Tab5 were switched","is so already","has no such switch","not understood","no such unit","brightness of the external light","the dongle is not set up for Siri","Siri is asked: hotspot on","Siri is asked: hotspot off","no internet","the key is not accepted","the service's limit is reached, try later","the speech service cannot be reached","the answer was not understood","the microphone does not start","the microphone gave no sound","nothing was heard","the speaker is in use","the Tab5 is being updated","not enough memory","the speech service answered %d","not connected","CANCEL","ALL UNITS"]: BIG.append(_k)
+JA.update({
+"CALL BY NAME": "名前で呼ぶ",
+"ON (easily)": "オン（反応しやすく）",
+"Getting ready: %d%%": "準備中：%d%%",
+"Listening for its name": "呼びかけを待っています",
+"Starting...": "起動中...",
+"Works without pressing SPEAK": "「話す」を押さずに使えます",
+"RETRY": "もう一度",
+"the words could not be fetched": "言葉のデータを取れませんでした",
+"download incomplete, try again": "ダウンロードが途中で切れました。もう一度",
+"no room in the flash": "保存する空きがありません",
+"the flash did not take it": "保存できませんでした",
+"the stored words are damaged": "保存したデータが壊れています",
+"the words do not start": "呼びかけの機能が動きません",
+"Only the sentence after SPEAK or the name is sent to that service. The name is listened for on the Tab5 itself; other talk does not leave it and is not kept.": "そのサービスに送るのは、「話す」か呼びかけのあとのひとことだけです。呼びかけは Tab5 の中だけで聞き分けます。ほかの会話は外に出ず、残りません。",
+"アイリスへいのんちゃ": "アイリスへいのんちゃ",
+})

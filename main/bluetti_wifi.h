@@ -25,6 +25,15 @@ bool bluetti_wifi_real(void);            // the Wi-Fi itself is connected
 void bluetti_wifi_dns(const char *btGw);  // both nets up: the Wi-Fi's name servers again, the iPhone as the second
 const char *bluetti_bt_net_ip(void);     // the address there
 bool bluetti_bt_net_up(void);            // the iPhone over Bluetooth is there, used or not
+// Two Tab5s in one place: each its own number (1-4), so that names and addresses do
+// not clash. 1 = as ever: bluetti.local, "Display Plus", 192.168.4.1. 2 = bluetti-2.local,
+// "Display Plus 2", 192.168.14.1 ... Valid from the next restart.
+int bluetti_tab_no(void);
+int bluetti_tab_no_saved(void);
+void bluetti_tab_no_set(int n);
+const char *bluetti_tab_host(void);  // without .local
+const char *bluetti_tab_name(void);  // for Bluetooth
+const char *bluetti_share_ip(void);  // the Tab5 on its own Wi-Fi
 const char *bluetti_wifi_sta_ip(void);   // the Wi-Fi's own address
 bool bluetti_net_usb_main(void);         // the phone is there over the cable and over its Wi-Fi, the cable is used
 void bluetti_wifi_way_tick(void);        // about once a second: the way out, and the devices' connections after a change

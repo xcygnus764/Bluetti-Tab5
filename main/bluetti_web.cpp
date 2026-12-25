@@ -503,7 +503,7 @@ static esp_err_t h_shortcuts(httpd_req_t *req) {
   }
   h += "<h3>自分で作る場合（「電源」ショートカットの中身）</h3><ol>"
        "<li>「テキストを音声入力」（言語：日本語）</li>"
-       "<li>「URLの内容を取得」 <code>http://bluetti.local/api/voice?text=</code>＋「音声入力されたテキスト」</li>"
+       "<li>「URLの内容を取得」 <code>http://" + std::string(s_host[0] ? s_host : "bluetti") + ".local/api/voice?text=</code>＋「音声入力されたテキスト」</li>"
        "<li>「テキストを読み上げる」（URLの内容）</li></ol>"
        "<p>「Hey Siri、電源」→ 続けて「1号機」〜「13号機」「次の号機」「残量」「AC オン」「AC オフ」「DC オン」「DC オフ」、"
        "外部照明の「明るさ0」〜「明るさ10」（0で消灯）のどれかで答えます。AC / DC は画面に表示中の号機を操作します。"
@@ -1590,11 +1590,11 @@ void bluetti_web_name_tick(void) {
   const int64_t now = esp_timer_get_time();
   if (bluetti_wifi_state() != BW_CONNECTED || !strcmp(net, bluetti_wifi_ip())) return;
   snprintf(net, sizeof(net), "%s", bluetti_wifi_ip());
-  if (strcmp(s_host, "bluetti") && now - at > 60000000LL) {
+  if (strcmp(s_host, bluetti_tab_host()) && now - at > 60000000LL) {
     at = now;
-    snprintf(s_host, sizeof(s_host), "bluetti");
+    snprintf(s_host, sizeof(s_host), "%s", bluetti_tab_host());
     mdns_hostname_set(s_host);
-    ui_event(-1, "web: another net - trying bluetti.local again", "");
+    ui_event(-1, "web: another net - trying the own name again", "");
   }
 }
 void bluetti_web_begin(void) {
@@ -1645,8 +1645,8 @@ void bluetti_web_begin(void) {
   if (!s_mdns && mdns_init() == ESP_OK) {
     // another Tab5 on this Wi-Fi may already be bluetti.local: then bluetti-2, -3 ...
     // (the name in use is shown on SIRI / WEB and given to the CoreS3 children)
-    snprintf(s_host, sizeof(s_host), "bluetti");
-    for (int n = 2; n <= 9; n++) {
+    snprintf(s_host, sizeof(s_host), "%s", bluetti_tab_host());
+    for (int n = 5; n <= 9; n++) {  // -2 to -4 belong to the Tab5s with those numbers
       esp_ip4_addr_t a = {};
       if (mdns_query_a(s_host, 1000, &a) != ESP_OK || a.addr == 0) break;
       char me[20];
@@ -1654,7 +1654,7 @@ void bluetti_web_begin(void) {
       if (!strcmp(me, bluetti_wifi_ip())) break;
       snprintf(s_host, sizeof(s_host), "bluetti-%d", n);
     }
-    if (strcmp(s_host, "bluetti")) ESP_LOGW(TAG, "bluetti.local is taken: using %s.local", s_host);
+    if (strcmp(s_host, bluetti_tab_host())) ESP_LOGW(TAG, "%s.local is taken: using %s.local", bluetti_tab_host(), s_host);
     mdns_hostname_set(s_host);
     mdns_instance_name_set("BLUETTI Tab5");
     mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);

@@ -58,7 +58,7 @@ typedef struct {
   int cgSolarDV, cgSolarCA, cgSolarW;   // 15531 V x0.1, 15532 A x0.01, 15534 W
   int cgOutDV, cgOutCA, cgOutW;         // 15535 V, 15536 A, 15538 W  (to the power station)
   int cgBatDV, cgBatW;                  // 15543 V, 15546 W           (battery port)
-  int cgAltDV, cgAltCA, cgAltW;         // 15539 V, 15540 A, 15542 W  (car / starter battery)
+  int cgAltDV, cgAltCA, cgAltW;         // 15539 V, 15540 A, 15542 W  (car / starter battery; + = from the car, - = into it)
   int cgSetDV, cgSetW;                  // 15603 charging voltage, 15620 charging power (app settings)
   int cgOn, cgSilent;                   // 15600: 1 / 0, -1 = unknown word
   int cgRev, cgRevMode, cgTopUpW;       // 15626 switch (1/0/-1), mode 1 trickle 2 pulse 4 top-up, 15631 W

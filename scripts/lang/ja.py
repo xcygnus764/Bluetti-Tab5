@@ -836,3 +836,6 @@ JA.update({"Measuring %d of %d, about 3 minutes in all": "%d / %d を測って�
 JA.update({"From a device on the Tab5's own Wi-Fi:": "Tab5 の「ネットの中継」につないだ機器から："})
 
 JA.update({"leave the phone's Wi-Fi and join the home one now": "スマホの Wi-Fi をやめて、今すぐ家の Wi-Fi につなぎます"})
+
+JA.update({"NUMBER OF THIS TAB5": "この Tab5 の番号", "with two or more Tab5s in one place: a different number on each": "Tab5 を 2 台以上使うときは、それぞれ別の番号に",
+"it becomes valid with RESTART NOW below": "下の「今すぐ再起動」で切り替わります", "RESTART NOW": "今すぐ再起動", "for the new number": "新しい番号にします"})

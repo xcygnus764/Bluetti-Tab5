@@ -27,7 +27,7 @@ extern "C" void ble_store_config_init(void);
 extern "C" void ui_event(int unit, const char *text, const char *src);
 
 static const char *T = "tether";
-#define NAME "Display Plus"
+#define NAME bluetti_tab_name()
 
 static bool s_on = false;       // the switch (NVS)
 static bool s_started = false;  // Bluetooth part registered at this start

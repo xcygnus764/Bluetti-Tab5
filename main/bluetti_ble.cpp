@@ -2078,8 +2078,10 @@ static void poll_one_charger(Link &lk) {
   v.cgOutCA = sg(15536);
   v.cgOutW = sg(15538);
   v.cgAltDV = bluetti::u16(a, 15531, 15539);
-  v.cgAltCA = sg(15540);
-  v.cgAltW = sg(15542);
+  // The registers count what flows into the charger as positive: from the car +786 while
+  // -727 went out to the station (masapp 2026-12-24). Here: positive = from the car.
+  v.cgAltCA = -sg(15540);
+  v.cgAltW = -sg(15542);
   v.cgBatDV = bluetti::u16(a, 15531, 15543);
   v.cgBatW = sg(15546);
   v.cgDplus = okDp ? ((bluetti::u16(dps, 15514, 15514) & 0x20) ? 1 : 0) : -1;

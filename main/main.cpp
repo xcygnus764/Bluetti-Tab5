@@ -1814,8 +1814,8 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   lv_obj_align(c2, LV_ALIGN_TOP_MID, 0, 126);
   clk(c, onCsOpen, LV_EVENT_CLICKED, nullptr);  // tap: the charge settings screen
   // right: outputs
-  snprintf(big, sizeof(big), "%d W", L.cgOutW);
-  snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgOutDV / 10.0f, L.cgOutCA / 100.0f);
+  snprintf(big, sizeof(big), "%d W", abs(L.cgOutW));  // reverse charging takes it from the station: the arrow turns
+  snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgOutDV / 10.0f, fabsf(L.cgOutCA / 100.0f));
   cgBox(scr, 940, 134, 337, 150, C_GREEN, "PPS (CHG)", big, sub);
   snprintf(big, sizeof(big), "%+d W", L.cgBatW);
   snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgBatDV / 10.0f, L.cgBatW > 5 ? "charging" : L.cgBatW < -5 ? "discharging" : "idle");
@@ -1823,7 +1823,7 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   // arrows: which way the power flows now
   cgArrow(scr, 562, 214, L.cgSolarW > 5 ? 1 : 0, C_AMBER);
   cgArrow(scr, 562, 356, L.cgAltW > 5 ? 1 : L.cgAltW < -5 ? -1 : 0, C_AMBER);
-  cgArrow(scr, 882, 214, L.cgOutW > 5 ? 1 : 0, C_GREEN);
+  cgArrow(scr, 882, 214, L.cgOutW > 5 ? 1 : L.cgOutW < -5 ? -1 : 0, C_GREEN);
   cgArrow(scr, 882, 356, L.cgBatW > 5 ? 1 : L.cgBatW < -5 ? -1 : 0, 0xC58CFF);
   // DC5 / DC6 raw (where the DC HUB is expected; not decoded yet)
   char hub[96];  // room for any int16 values (-Werror=format-truncation)
@@ -4111,7 +4111,7 @@ static void showSiri() {
     lbl(scr, "Open in a browser:", C_DIM, &lv_font_montserrat_28, 250, 130);
     lbl(scr, url, C_GREEN, &lv_font_montserrat_28, 250, 170);
     char host[48];
-    snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : "bluetti");
+    snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : bluetti_tab_host());
     lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
     if (bluetti_bt_net_up() && !bluetti_net_is_bt()) {  // the iPhone reaches it that way too
       snprintf(host, sizeof(host), bluetti_dongle_usb() ? "iPhone over USB:  http://%s/" : "iPhone over Bluetooth:  http://%s/", bluetti_bt_net_ip());
@@ -4119,9 +4119,10 @@ static void showSiri() {
     }
   } else if (bluetti_share_running()) {  // no net, but devices on the Tab5's own Wi-Fi reach it
     lbl(scr, "From a device on the Tab5's own Wi-Fi:", C_DIM, &lv_font_montserrat_28, 250, 130);
-    lbl(scr, "http://192.168.4.1/", C_GREEN, &lv_font_montserrat_28, 250, 170);
     char host[48];
-    snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : "bluetti");
+    snprintf(host, sizeof(host), "http://%s/", bluetti_share_ip());
+    lbl(scr, host, C_GREEN, &lv_font_montserrat_28, 250, 170);
+    snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : bluetti_tab_host());
     lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
   } else {
     lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 150);
@@ -4883,6 +4884,22 @@ static void showSettings() {
     lv_obj_align(lbl(u, g_usbSave ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     if (dg.state == DG_READY) row("BT SPEED", "tries ways to make the BT hotspot faster, keeps the best", "", C_LIGHT, [](lv_event_t *) { showBtTest(); });
     row("SPEED TEST", "how fast the net is, and where it gets slow", "", C_LIGHT, [](lv_event_t *) { showSpeed(); });
+    {
+      const int no = bluetti_tab_no_saved();
+      const bool other = no != bluetti_tab_no();
+      u = setRow(list, y, "NUMBER OF THIS TAB5", other ? "it becomes valid with RESTART NOW below" : "with two or more Tab5s in one place: a different number on each", C_LIGHT, false, [](lv_event_t *) {
+        bluetti_tab_no_set(bluetti_tab_no_saved() % 4 + 1);
+        showSettings();
+      });
+      static const char *const H[4] = {"1   bluetti.local", "2   bluetti-2.local", "3   bluetti-3.local", "4   bluetti-4.local"};
+      lv_obj_align(lbl(u, H[no - 1], other ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+      if (other) setRow(list, y, "RESTART NOW", "for the new number", C_AMBER, false, [](lv_event_t *) {
+        bluetti_ble_prepare_reboot();
+        bluetti_dongle_bye();
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+      });
+    }
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
@@ -7396,8 +7413,10 @@ static void showSpeed() {
   lv_obj_t *t = lbl(scr, "Open this address on the device that has joined the Tab5's Wi-Fi. It measures the internet to the Tab5, the Tab5 to the device, and the whole way.", C_LIGHT, &lv_font_montserrat_20, 250, 434);
   lv_obj_set_width(t, 600);
   lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
-  lbl(scr, "http://192.168.4.1/speed", C_GREEN, &lv_font_montserrat_28, 250, 540);
-  lv_obj_t *qr = makeQr(scr, "http://192.168.4.1/speed", 7);
+  char spUrl[48];
+  snprintf(spUrl, sizeof(spUrl), "http://%s/speed", bluetti_share_ip());
+  lbl(scr, spUrl, C_GREEN, &lv_font_montserrat_28, 250, 540);
+  lv_obj_t *qr = makeQr(scr, spUrl, 7);
   if (qr) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 960, 390);
   lbl(scr, "One test takes about 10 to 40 MB.", C_DIM, &lv_font_montserrat_20, 250, 640);
   lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
@@ -7732,7 +7751,11 @@ static void showDiag() {
   if (wconn) snprintf(url, sizeof(url), "http://%s/sd", bluetti_wifi_ip());
   else snprintf(url, sizeof(url), "Wi-Fi off");
   setRowR(list, y, "SD CARD FILES", "open on a phone / PC on the same Wi-Fi", url, wconn ? C_GREEN : C_DIM, nullptr);
-  setRowR(list, y, "OR", "if the address above does not open", "http://bluetti.local/sd", C_LIGHT, nullptr);
+  {
+    char sdUrl[48];
+    snprintf(sdUrl, sizeof(sdUrl), "http://%s.local/sd", bluetti_web_host()[0] ? bluetti_web_host() : bluetti_tab_host());
+    setRowR(list, y, "OR", "if the address above does not open", sdUrl, C_LIGHT, nullptr);
+  }
   if (g_diagScroll > 0) {
     lv_obj_update_layout(list);
     lv_obj_scroll_to_y(list, g_diagScroll, LV_ANIM_OFF);

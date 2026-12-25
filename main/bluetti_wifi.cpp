@@ -571,6 +571,25 @@ void bluetti_wifi_dns(const char *btGw) {
 }
 const char *bluetti_bt_net_ip(void) { return s_btIp; }
 bool bluetti_bt_net_up(void) { return s_btNet; }
+static int tab_read() {
+  nvs_handle_t h;
+  int32_t v = 1;
+  if (nvs_open("tab", NVS_READONLY, &h) == ESP_OK) { nvs_get_i32(h, "no", &v); nvs_close(h); }
+  return v >= 1 && v <= 4 ? (int)v : 1;
+}
+int bluetti_tab_no(void) { static const int n = tab_read(); return n; }
+int bluetti_tab_no_saved(void) { return tab_read(); }
+void bluetti_tab_no_set(int n) {
+  bluetti_tab_no();  // the one in use stays until the restart
+  nvs_handle_t h;
+  if (nvs_open("tab", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "no", n);
+  nvs_commit(h);
+  nvs_close(h);
+}
+const char *bluetti_tab_host(void) { static const char *const N[4] = {"bluetti", "bluetti-2", "bluetti-3", "bluetti-4"}; return N[bluetti_tab_no() - 1]; }
+const char *bluetti_tab_name(void) { static const char *const N[4] = {"Display Plus", "Display Plus 2", "Display Plus 3", "Display Plus 4"}; return N[bluetti_tab_no() - 1]; }
+const char *bluetti_share_ip(void) { static const char *const N[4] = {"192.168.4.1", "192.168.14.1", "192.168.24.1", "192.168.34.1"}; return N[bluetti_tab_no() - 1]; }
 const char *bluetti_wifi_sta_ip(void) { return s_ip; }
 bool bluetti_net_usb_main(void) {
   return s_btNet && s_state == BW_CONNECTED && strncmp(s_ip, "172.20.10.", 10) == 0 && bluetti_dongle_phone_order() == 2 && bluetti_dongle_usb();
@@ -590,7 +609,7 @@ static netif_input_fn s_apInp = nullptr;
 static err_t ap_in(struct pbuf *p, struct netif *n) {  // everything a device sends
   if (s_oldAt && p->len >= 54 && esp_timer_get_time() - s_oldAt < 300000000LL) {
     uint8_t a[54];
-    if (s_old->answer((const uint8_t *)p->payload, p->len, 0xC0A804, a)) {
+    if (s_old->answer((const uint8_t *)p->payload, p->len, 0xC0A800u | (uint32_t)(bluetti_tab_no() * 10 - 6), a)) {
       esp_netif_transmit(s_apNetif, a, sizeof(a));
       s_resets = s_resets + 1;
       pbuf_free(p);
@@ -931,6 +950,10 @@ static void share_task(void *) {
     esp_err_t e = s_apNetif ? ESP_OK : ESP_ERR_NO_MEM;
     if (e == ESP_OK) {  // the devices ask a public name server: it is reached over any of our nets
       esp_netif_dhcps_stop(s_apNetif);
+      esp_netif_ip_info_t own = {};
+      own.ip.addr = own.gw.addr = esp_ip4addr_aton(bluetti_share_ip());
+      own.netmask.addr = ESP_IP4TOADDR(255, 255, 255, 0);
+      esp_netif_set_ip_info(s_apNetif, &own);
       uint8_t offer = 1;
       esp_netif_dhcps_option(s_apNetif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
       esp_netif_dns_info_t d = {};

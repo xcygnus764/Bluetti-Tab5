@@ -22,6 +22,8 @@
 #include <unistd.h>
 
 #include "bluetti_dpc.h"
+#include "bluetti_mic.h"
+#include "say_logic.h"
 #include "bluetti_ble.h"
 #include "bluetti_relay.h"
 #include "bluetti_subfw.h"
@@ -1031,6 +1033,9 @@ static void showStats();
 static void showWifi();
 static void showSiri();
 static void showZip();
+static void onMic(lv_event_t *);
+static void showMicSetup();
+static lv_obj_t *makeQr(lv_obj_t *parent, const char *data, int scale);
 
 // event handlers
 static void remoteSwitch(int code, bool ac);
@@ -1691,13 +1696,23 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
   clk(stbtn, onStationTap, LV_EVENT_SHORT_CLICKED, nullptr);
   clk(stbtn, onStationLong, LV_EVENT_LONG_PRESSED, nullptr);
 
+  // with a key for the speech service: MIC below the four, which move together a little
+  const bool mic = bluetti_mic_ready();
+  const int nvStep = mic ? 100 : 124, nvH = mic ? 88 : 104;
+  if (mic) {
+    const bool rec = bluetti_mic_state() == MIC_LISTEN;
+    lv_obj_t *mb = panel(side, 16, 164 + 4 * nvStep, 178, nvH, rec ? 0x3A0F14 : 0x0A3A2A, rec ? 0xFF6A6A : C_GREEN);
+    lv_obj_set_style_border_width(mb, 2, 0);
+    lv_obj_center(lbl(mb, "SPEAK", rec ? 0xFF6A6A : C_GREEN, &lv_font_montserrat_28, 0, 0));
+    clkFast(mb, onMic, nullptr);
+  }
   // 4 nav buttons spread down the full sidebar height
   const char *navs[] = {"STATS", "SETUP", "LIGHT", "DEVICE"};
   for (int i = 0; i < 4; i++) {
     bool on = navActive && (i == 0);  // highlight handled by caller via showScreen
     // light look: the tabs stay blue, a bright blue with white letters
     bool lt = g_hiCon == 2;
-    lv_obj_t *nv = panel(side, 16, 164 + i * 124, 178, 104, lt ? RAW(0x5E8FE8) : 0x091320, lt ? RAW(0x3F6FCB) : 0x2B4150);
+    lv_obj_t *nv = panel(side, 16, 164 + i * nvStep, 178, nvH, lt ? RAW(0x5E8FE8) : 0x091320, lt ? RAW(0x3F6FCB) : 0x2B4150);
     bool fwBadge = (i == 1 && g_fwNew);  // new firmware published -> flag SETUP (leads to FIRMWARE)
     lv_obj_t *nl = lbl(nv, navs[i], fwBadge ? (lt ? RAW(0xFFE08A) : 0xF5B53A) : (lt ? RAW(0xFFFFFF) : 0x7FA0B2),
                        &lv_font_montserrat_28, 0, 0);
@@ -3141,8 +3156,261 @@ static void showOverview() {
   lv_obj_add_event_cb(box, onOvScroll, LV_EVENT_SCROLL, nullptr);
 }
 
+// ---- spoken commands: SPEAK in the sidebar (bluetti_mic.h, say_logic.h) ----
+static int g_lightLast = 5;  // external light: level restored by ON
+static void (*g_micBack)() = nullptr;  // the screen it was called from
+#define SUBFW_KINDS 4  // 5 with the StickS3 remote (unit-remote-sticks3/), not published yet
+static int g_micStep = 0;              // 0 listening / sending, 1 shown before it is done, 2 over
+static uint32_t g_micAt = 0;
+static SayCmd g_micCmd;
+static int g_micCode = -1;             // own unit 0.., another device's 1000 + code, -1 none
+static char g_micHead[40] = "";
+static const char *g_micMsg = "";
+static bool g_micOk = false;
+static lv_obj_t *g_micBar = nullptr, *g_micCount = nullptr;
+static void showVoice();
+static void micBack() {
+  bluetti_mic_cancel();
+  g_micStep = 0;
+  if (g_micBack && g_micBack != showVoice) g_micBack();
+  else showDashboard();
+}
+static void micEnd(bool ok, const char *msg) {
+  g_micOk = ok;
+  g_micMsg = msg;
+  g_micStep = 2;
+  g_micAt = lv_tick_get();
+  if (ok) bluetti_sound_ac();
+  else bluetti_sound_error();
+}
+static int micResolve(const SayCmd &c) {  // -1: no such unit
+  if (c.dev) {
+    char tag[8];
+    snprintf(tag, sizeof(tag), "%c%d", c.dev, c.devNo);
+    for (int k = 0; k < bluetti_dpc_count(); k++) {
+      if (strcmp(bluetti_dpc_tag(k), tag)) continue;
+      dpc_unit_t u[DPC_UNITS];
+      const int n = bluetti_dpc_units(k, u, DPC_UNITS);
+      for (int j = 0; j < n; j++) if (!c.unit || u[j].st == c.unit) return 1000 + k * 100 + u[j].st;
+    }
+    return -1;
+  }
+  if (!c.unit) return g_remote >= 0 ? 1000 + g_remote : bluetti_ble_slot_valid(cur) ? cur : -1;
+  return c.unit <= BLUETTI_MAX_UNITS && bluetti_ble_slot_valid(c.unit - 1) ? c.unit - 1 : -1;
+}
+static void micLabel(int code, char *b, int n) {
+  if (code >= 1000) snprintf(b, n, "%s-%d", bluetti_dpc_tag((code - 1000) / 100), (code - 1000) % 100);
+  else snprintf(b, n, "Unit %d", code + 1);
+}
+// 1 done, 0 is so already, -1 not connected, -2 not possible there
+static int micSwitch(int code, bool ac, bool on) {
+  if (code >= 1000) {
+    dpc_unit_t u;
+    if (!remoteUnit(code - 1000, &u) || !u.connected) return -1;
+    const int now = ac ? u.ac : u.dc;
+    if (now < 0) return -2;
+    if ((now > 0) == on) return 0;
+    if (!bluetti_dpc_switch((code - 1000) / 100, (code - 1000) % 100, ac, on)) return -1;
+    char t[48];
+    snprintf(t, sizeof(t), "%s unit %d %s %s", bluetti_dpc_tag((code - 1000) / 100), (code - 1000) % 100, ac ? "AC" : "DC", on ? "ON" : "OFF");
+    ui_event(-1, t, "voice");
+    return 1;
+  }
+  bluetti_live_t L;
+  bluetti_ble_get_live(code, &L);
+  if (!L.connected) return -1;
+  if (L.isCharger) return -2;
+  if ((ac ? L.acOn : L.dcOn) == on) return 0;
+  bluetti_ble_set_output(code, ac ? 0 : 1, on);
+  ui_event_output(code, ac ? 0 : 1, on, "voice");
+  return 1;
+}
+static void micSelect(int code) {
+  if (code >= 1000) g_remote = code - 1000;
+  else { g_remote = -1; cur = code; }
+}
+static void micDo() {
+  const SayCmd &c = g_micCmd;
+  if (c.kind == SayCmd::OUT_ALL) {
+    int n = 0;
+    for (int i = 0; i < BLUETTI_MAX_UNITS; i++) if (bluetti_ble_slot_valid(i) && micSwitch(i, c.ac, c.on) == 1) n++;
+    snprintf(g_micHead, sizeof(g_micHead), "%d", n);
+    return micEnd(true, "units of this Tab5 were switched");
+  }
+  const int r = micSwitch(g_micCode, c.ac, c.on);
+  micEnd(r >= 0, r == 1 ? c.ac ? c.on ? "AC ON" : "AC OFF" : c.on ? "DC ON" : "DC OFF" : r == 0 ? "is so already" : r == -1 ? "not connected" : "has no such switch");
+}
+static void micUnderstand() {
+  g_micCmd = say_parse(bluetti_mic_text());
+  const SayCmd &c = g_micCmd;
+  g_micHead[0] = 0;
+  g_micCode = -1;
+  ESP_LOGI(TAG, "voice: kind %d unit %d %s %d, %d ms", (int)c.kind, c.unit, c.ac ? "AC" : "DC", c.on, bluetti_mic_ms());
+  char ev[80];
+  snprintf(ev, sizeof(ev), "voice command: %s, answered in %d ms", c.kind == SayCmd::NONE ? "not understood" : "understood", bluetti_mic_ms());
+  ui_event(-1, ev, "");
+  switch (c.kind) {
+    case SayCmd::NONE: return micEnd(false, "not understood");
+    case SayCmd::OUT:
+    case SayCmd::SHOW:
+    case SayCmd::STATUS:
+      g_micCode = micResolve(c);
+      if (g_micCode < 0) return micEnd(false, "no such unit");
+      micLabel(g_micCode, g_micHead, sizeof(g_micHead));
+      if (c.kind == SayCmd::OUT) {
+        if (c.on) return micDo();
+        break;  // switching off: shown first
+      }
+      micSelect(g_micCode);
+      bluetti_mic_done();
+      g_micStep = 0;
+      bluetti_sound_ac();
+      return showDashboard();
+    case SayCmd::OUT_ALL: snprintf(g_micHead, sizeof(g_micHead), "ALL UNITS"); break;
+    case SayCmd::NEXT:
+      bluetti_mic_done();
+      g_micStep = 0;
+      ui_next_unit();
+      return showDashboard();
+    case SayCmd::LIGHT:
+    case SayCmd::LIGHT_STEP: {
+      const int now = bluetti_light_get();
+      if (now > 0) g_lightLast = now;
+      int l = c.kind == SayCmd::LIGHT ? c.level >= 0 ? c.level : now > 0 ? now : g_lightLast : now + c.level;
+      l = l < 0 ? 0 : l > 10 ? 10 : l;
+      bluetti_light_set(l);
+      if (l > 0) g_lightLast = l;
+      snprintf(g_micHead, sizeof(g_micHead), "%d", l);
+      return micEnd(true, "brightness of the external light");
+    }
+    case SayCmd::HOT:
+      if (!bluetti_dongle_hfree_ready()) return micEnd(false, "the dongle is not set up for Siri");
+      if (c.on) bluetti_dongle_siri();
+      else bluetti_tether_share_off();
+      return micEnd(true, c.on ? "Siri is asked: hotspot on" : "Siri is asked: hotspot off");
+  }
+  g_micStep = 1;
+  g_micAt = lv_tick_get();
+  bluetti_sound_tap();
+}
+static void micTick() {
+  static int shown = -1;
+  const mic_state_t st = bluetti_mic_state();
+  if (g_micStep == 0) {
+    if (st == MIC_TEXT) { micUnderstand(); if (g_lastShow == showVoice) showVoice(); return; }
+    if (st == MIC_ERROR) { g_micHead[0] = 0; micEnd(false, bluetti_mic_error()); showVoice(); return; }
+    if (st != shown) { shown = st; showVoice(); return; }
+    if (st == MIC_LISTEN && g_micBar) lv_obj_set_width(g_micBar, 10 + bluetti_mic_level() * 9);
+    if (st == MIC_IDLE) micBack();
+    return;
+  }
+  shown = -1;
+  if (g_micStep == 1) {
+    const uint32_t ms = lv_tick_elaps(g_micAt);
+    if (g_micCmd.kind == SayCmd::OUT_ALL) {  // all of them: only after a tap
+      if (ms > 20000) micBack();
+      return;
+    }
+    if (ms >= 3000) { micDo(); showVoice(); return; }
+    if (g_micCount) lv_label_set_text_fmt(g_micCount, "%d", (int)(3 - ms / 1000));
+    return;
+  }
+  if (lv_tick_elaps(g_micAt) > (g_micOk ? 3000u : 8000u) && !uiBusy()) micBack();
+}
+static void onMic(lv_event_t *) {
+  if (bluetti_mic_state() == MIC_LISTEN) { bluetti_mic_stop(); return; }
+  if (bluetti_mic_state() == MIC_SEND) return;
+  if (g_lastShow != showVoice) g_micBack = g_lastShow;
+  bluetti_mic_done();
+  g_micStep = 0;
+  if (bluetti_wifi_state() != BW_CONNECTED && !bluetti_bt_net_up()) {
+    g_micHead[0] = 0;
+    micEnd(false, "no internet");
+  } else if (!bluetti_mic_start()) return;
+  showVoice();
+}
+static void showVoice() {
+  g_pendingShow = showVoice;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = micTick;
+  g_micBar = g_micCount = nullptr;
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "VOICE COMMAND", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  const mic_state_t st = bluetti_mic_state();
+  if (g_micStep == 0 && st == MIC_LISTEN) {
+    lbl(scr, "Speak now", C_GREEN, &lv_font_montserrat_48, 250, 150);
+    lv_obj_t *tr = panel(scr, 250, 230, 920, 40, C_TILE, C_TILE_BD);
+    g_micBar = panel(tr, 0, 0, 10, 38, C_GREEN, C_GREEN);
+    lbl(scr, "For example:", C_DIM, &lv_font_montserrat_28, 250, 310);
+    static const char *const EX[] = {"\"Unit 1, AC off\"", "\"Unit 2, DC on\"", "\"What is left in unit 3\"", "\"Brightness 5\"", "\"Hotspot on\""};
+    for (int i = 0; i < 5; i++) lbl(scr, EX[i], C_LIGHT, &lv_font_montserrat_28, 280, 354 + i * 42);
+  } else if (g_micStep == 0) {
+    lbl(scr, "Understanding...", C_SKY, &lv_font_montserrat_48, 250, 150);
+  } else {
+    const char *what = g_micMsg;
+    if (g_micStep == 1) what = g_micCmd.ac ? g_micCmd.on ? "AC ON" : "AC OFF" : g_micCmd.on ? "DC ON" : "DC OFF";
+    lbl(scr, g_micHead, C_LIGHT, &lv_font_montserrat_48, 250, 150);
+    lv_obj_t *w = lbl(scr, what, g_micStep == 1 ? C_AMBER : g_micOk ? C_GREEN : C_AMBER, &lv_font_montserrat_48, 250, 220);
+    lv_obj_set_width(w, 980);
+    lv_label_set_long_mode(w, LV_LABEL_LONG_WRAP);
+    if (bluetti_mic_text()[0]) {
+      lbl(scr, "Heard:", C_DIM, &lv_font_montserrat_20, 250, 356);
+      lv_obj_t *h = lbl(scr, bluetti_mic_text(), C_DIM, &lv_font_montserrat_28, 250, 384);
+      lv_obj_set_width(h, 980);
+      lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
+    }
+    if (g_micStep == 1) {
+      if (g_micCmd.kind != SayCmd::OUT_ALL) g_micCount = lbl(scr, "3", C_AMBER, &lv_font_montserrat_48, 1150, 150);
+      for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = panel(scr, 250 + i * 380, 500, 350, 110, i ? 0x0A3A2A : 0x0C141B, i ? C_GREEN : C_AMBER);
+        lv_obj_set_style_border_width(b, 2, 0);
+        lv_obj_center(lbl(b, i ? "DO IT NOW" : "CANCEL", i ? C_GREEN : C_AMBER, &lv_font_montserrat_48, 0, 0));
+        clk(b, [](lv_event_t *e) {
+          if (g_micStep != 1) return;
+          if (lv_event_get_user_data(e)) { micDo(); showVoice(); }
+          else { bluetti_sound_tap(); micBack(); }
+        }, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+      }
+      return;
+    }
+  }
+  lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { micBack(); }, nullptr);
+}
+static void showMicSetup() {
+  g_pendingShow = showMicSetup;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  static bool had;
+  had = bluetti_mic_ready();
+  g_screenTick = []() { if (had != bluetti_mic_ready() && !uiBusy()) showMicSetup(); };
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "VOICE COMMAND", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char t[80], k[32];
+  if (had) {
+    bluetti_mic_key_hint(k, sizeof(k));
+    lbl(scr, "Ready. SPEAK is at the bottom left.", C_GREEN, &lv_font_montserrat_28, 250, 140);
+    lbl(scr, k, C_DIM, &lv_font_montserrat_28, 250, 184);
+  } else lbl(scr, "Needs a key of a speech service (Groq: free, no card)", C_AMBER, &lv_font_montserrat_28, 250, 140);
+  if (bluetti_wifi_state() == BW_CONNECTED) {
+    snprintf(t, sizeof(t), "http://%s/mic", bluetti_wifi_ip());
+    lbl(scr, "Enter it with a phone on the same Wi-Fi:", C_LIGHT, &lv_font_montserrat_28, 250, 250);
+    lbl(scr, t, C_GREEN, &lv_font_montserrat_28, 250, 294);
+    if (lv_obj_t *qr = makeQr(scr, t, 7)) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 250, 344);
+  } else lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 250);
+  lv_obj_t *n = lbl(scr, "The sentence after SPEAK, a few seconds, is sent to that service. Nothing is recorded otherwise, and nothing is kept on the Tab5.", C_DIM, &lv_font_montserrat_28, 640, 360);
+  lv_obj_set_width(n, 600);
+  lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
+  lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, [](lv_event_t *) { showSettings(); }, nullptr);
+}
+
 // ---- light screen: external Grove-MOSFET light + station built-in LED ----
-static int g_lightLast = 5;  // level restored by ON
 static void extLightEvent() {  // operation history: external light level
   char t[24];
   snprintf(t, sizeof(t), "EXT LIGHT %d", bluetti_light_get());
@@ -4952,7 +5220,8 @@ static void showSettings() {
         esp_restart();
       });
     }
-    row("LINK TAB5s / STICKS3", "other Tab5s and the StickS3 remote, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
+    row("LINK WITH OTHER TAB5s", "see and switch their units here, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
+    row("VOICE COMMAND", "speak to this Tab5: units, light, hotspot", "", C_LIGHT, [](lv_event_t *) { showMicSetup(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
@@ -6178,7 +6447,7 @@ static void onSubFwYes(lv_event_t *) {
 static void onSubFwBack(lv_event_t *) { g_subAsk = false; showSettings(); }
 static void onSubFwKind(lv_event_t *) {  // sub unit <-> standalone CoreS3 program
   g_subAsk = false;
-  bluetti_subfw_set_kind((bluetti_subfw_kind() + 1) % 5);
+  bluetti_subfw_set_kind((bluetti_subfw_kind() + 1) % SUBFW_KINDS);
   bluetti_subfw_check();
   showSubFw();
 }
@@ -6214,7 +6483,7 @@ static void showSubFw() {
   }
   if (!busy) {  // which program to write
     lv_obj_t *kb = panel(scr, 900, 50, 380, 64, 0x0C141B, C_PANEL_BD);
-    lv_obj_center(lbl(kb, c3r ? "SWITCH TO STICKS3 REMOTE" : srem ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
+    lv_obj_center(lbl(kb, c3r ? SUBFW_KINDS > 4 ? "SWITCH TO STICKS3 REMOTE" : "SWITCH TO SUB UNIT" : srem ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
     clk(kb, onSubFwKind, LV_EVENT_CLICKED, nullptr);
   }
 
@@ -6596,7 +6865,7 @@ static void showPeer() {
       clk(p, onDpcPairTap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
       shown++;
     }
-    lbl(scr, "StickS3 remote: hold its big button now", C_DIM, &lv_font_montserrat_28, 620, 280);
+    if (SUBFW_KINDS > 4) lbl(scr, "StickS3 remote: hold its big button now", C_DIM, &lv_font_montserrat_28, 620, 280);
     if (!shown) lbl(scr, "Looking for the other Tab5...", C_AMBER, &lv_font_montserrat_28, 250, 350);
   }
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
@@ -6686,7 +6955,7 @@ static void showDpc() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "LINKED DEVICES", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  lbl(scr, "other Tab5s, StickS3 remotes and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
+  lbl(scr, "other Tab5s and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
   const char *sm = bluetti_dpc_switch_msg();
   if (sm[0]) lbl(scr, sm, C_DIM, &lv_font_montserrat_20, 760, 74);
   lv_obj_t *box = lv_obj_create(scr);
@@ -9280,6 +9549,7 @@ static void uiMain(void *) {
   g_evQ = xQueueCreate(16, sizeof(UiEvent));  // operation history (EVENTS.TXT)
   bluetti_light_begin();  // external light PWM on Port.A
   bluetti_sound_begin();  // UI beeps on the speaker
+  bluetti_mic_begin();
   tab5.initialize_battery_monitoring();  // Tab5's own battery (INA226)
   // The charger stays off here; qc_apply() starts it below if a battery is present.
 
@@ -9476,6 +9746,7 @@ static void uiMain(void *) {
     bb_mark(BB_MAIN, 6);
     if (!updBoot) bluetti_pcapp_tick(g_sdOk);
     if (!updBoot) bluetti_web_name_tick();
+    if (g_lastShow != showVoice && (bluetti_mic_state() == MIC_LISTEN || bluetti_mic_state() == MIC_SEND)) bluetti_mic_cancel();  // another screen was opened
     bluetti_dpc_tick();  // the Windows app on the card, kept up to date
     bb_mark(BB_MAIN, 7);
 

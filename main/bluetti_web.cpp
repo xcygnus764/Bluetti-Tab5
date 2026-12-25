@@ -29,6 +29,7 @@
 #include "esp_log.h"
 #include "mdns.h"
 #include "bluetti_dpc.h"
+#include "bluetti_mic.h"
 #include "bluetti_logsend.h"
 #include "qrcode.h"
 
@@ -1671,6 +1672,39 @@ static esp_err_t h_voicepost(httpd_req_t *req) {
   return httpd_resp_sendstr(req, ok ? "ok" : "no");
 }
 
+// /mic: the key of the speech service for spoken commands. It goes in only: it is never shown again.
+static esp_err_t h_micpage(httpd_req_t *req) {
+  char k[32];
+  bluetti_mic_key_hint(k, sizeof(k));
+  const bool have = bluetti_mic_ready();
+  std::string h = PAGE_HEAD;
+  h += "<h2>Tab5 に話して操作</h2><p>左下の「話す」を押して「1号機のAC切って」「明るさ5」「テザリングをオン」のように話します。</p><p>キー：<b>" + (have ? escHtml(k) : std::string("未登録")) + "</b></p>";
+  h += "<h3>1. キーを作る（Groq・無料）</h3><p><a href='https://console.groq.com/keys' target=_blank>console.groq.com/keys</a> を開いて登録し、「Create API Key」で作ったキー（gsk_ で始まる文字）をコピーします。OpenAI のキー（sk- で始まる文字、有料）も使えます。</p>"
+       "<h3>2. ここに貼る</h3><p><input id=k type=password autocomplete=off style='width:100%;padding:12px;font-size:16px;box-sizing:border-box' placeholder='gsk_...'></p><button class=b onclick=\"put($('k').value)\">登録</button>";
+  if (have) h += " <button class=b onclick=\"if(confirm('キーを消しますか？'))put('')\">キーを消す</button>";
+  h += "<p id=m></p><p class=s>「話す」を押したあとの数秒の声だけを、そのサービスに送って文字にします。Tab5 には声も文字も残しません。キーはこの Tab5 の中だけに保存し、ログや設定のバックアップには入りません。キーは他の人に見せないでください。自宅やテザリングなど、自分の Wi-Fi で登録してください。</p>"
+       "<script>const $=i=>document.getElementById(i);async function put(k){let t='';try{const r=await fetch('/mic',{method:'POST',headers:{'X-DP':'1','Content-Type':'text/plain'},body:k||' '});t=await r.text()}catch(e){}"
+       "$('m').textContent=t=='ok'?(k?'登録しました。Tab5 の左下に「話す」が出ます':'消しました'):'登録できませんでした。キーの文字を確かめてください';if(t=='ok')setTimeout(()=>location.reload(),2500)}</script><p><a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+static esp_err_t h_micpost(httpd_req_t *req) {
+  char x[4] = "", b[256];
+  if (httpd_req_get_hdr_value_str(req, "X-DP", x, sizeof(x)) != ESP_OK) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "header");
+  const int n = (int)req->content_len;
+  if (n < 1 || n >= (int)sizeof(b)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "size");
+  int got = 0;
+  while (got < n) {
+    const int k = httpd_req_recv(req, b + got, n - got);
+    if (k <= 0) return ESP_FAIL;
+    got += k;
+  }
+  b[got] = 0;
+  const bool ok = bluetti_mic_set_key(b);
+  memset(b, 0, sizeof(b));
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_sendstr(req, ok ? "ok" : "no");
+}
+
 static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t *)) {
   httpd_uri_t u = {};
   u.uri = path;
@@ -1708,7 +1742,7 @@ void bluetti_web_name_tick(void) {
 void bluetti_web_begin(void) {
   if (s_httpd) return;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 44;
+  cfg.max_uri_handlers = 48;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
@@ -1747,6 +1781,8 @@ void bluetti_web_begin(void) {
   reg("/api/csv", HTTP_GET, h_apicsv);
   reg("/speed", HTTP_GET, h_speed);
   reg("/voice", HTTP_GET, h_voicepage);
+  reg("/mic", HTTP_GET, h_micpage);
+  reg("/mic", HTTP_POST, h_micpost);
   reg("/voice", HTTP_POST, h_voicepost);
   reg("/speed/net", HTTP_GET, h_speednet);
   reg("/speed/c6", HTTP_GET, h_speedc6);

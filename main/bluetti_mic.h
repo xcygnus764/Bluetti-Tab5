@@ -1,0 +1,20 @@
+// Spoken commands over the Tab5's own microphones: one sentence after the MIC button is
+// recorded, put into words by a speech service on the net (the owner's own key) and
+// handed to the screen (say_logic.h understands it). Nothing is recorded otherwise; the
+// sound is kept nowhere, neither sound nor words go into a log.
+#pragma once
+#include <stdbool.h>
+typedef enum { MIC_IDLE, MIC_LISTEN, MIC_SEND, MIC_TEXT, MIC_ERROR } mic_state_t;
+void bluetti_mic_begin(void);            // reads the key (NVS)
+bool bluetti_mic_ready(void);            // a key is there
+bool bluetti_mic_start(void);
+void bluetti_mic_stop(void);             // enough said: send it
+void bluetti_mic_cancel(void);
+mic_state_t bluetti_mic_state(void);
+int bluetti_mic_level(void);             // 0-100 while listening
+const char *bluetti_mic_text(void);      // MIC_TEXT: the words
+const char *bluetti_mic_error(void);     // MIC_ERROR
+void bluetti_mic_done(void);             // seen: back to idle
+int bluetti_mic_ms(void);                // the service took this long
+bool bluetti_mic_set_key(const char *k);  // "" = forget; false: not a key
+void bluetti_mic_key_hint(char *out, int n);  // "Groq ...ab12"

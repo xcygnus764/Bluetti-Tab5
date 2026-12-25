@@ -56,7 +56,7 @@ static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
   char url[200];
   if (s_kind == 2) snprintf(url, sizeof(url), STICK_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   else if (s_kind == 3) snprintf(url, sizeof(url), C3R_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
-  else if (s_kind) snprintf(url, sizeof(url), SOLO_BASE "%s/%s?cb=%u", bluetti_ota_channel(), leaf, (unsigned)esp_log_timestamp());
+  else if (s_kind) snprintf(url, sizeof(url), SOLO_BASE "beta/%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   else snprintf(url, sizeof(url), SUB_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   esp_http_client_config_t cfg = {};
   cfg.url = url;

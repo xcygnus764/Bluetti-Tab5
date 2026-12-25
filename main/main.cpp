@@ -6162,7 +6162,7 @@ static void showSubFw() {
   char t[96];
   if (c3r) snprintf(t, sizeof(t), "Program: relay with the USB dongle");
   else if (stick) snprintf(t, sizeof(t), "Program: Wi-Fi relay for the M5StickS3");
-  else if (solo) snprintf(t, sizeof(t), "Program: standalone CoreS3 (%s)", bluetti_ota_channel());
+  else if (solo) snprintf(t, sizeof(t), "Program: standalone CoreS3 (%s)", "beta");  // only published there so far
   else snprintf(t, sizeof(t), "Sub unit: %s", busy ? "-" : up ? "running" : "no answer");
   lbl(scr, t, up && !busy && !solo ? C_GREEN : C_DIM, &lv_font_montserrat_28, 250, 140);
   if (latest) {

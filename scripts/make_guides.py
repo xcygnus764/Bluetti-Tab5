@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2026-12-21.124622"
+FW_LINE_VER = "fw 2026-12-25.181803"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')

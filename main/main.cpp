@@ -7899,14 +7899,19 @@ static void showBtTest() {
 // SPEED TEST: the internet to the Tab5; the other two legs on the page /speed
 // ---- TASKS: what runs at the same time, hold SETUP ----
 static TaskView g_tv;
-struct TaskRowUi { lv_obj_t *name, *what, *core, *cpu, *bar, *stack; };
-static TaskRowUi g_tkRow[TV_MAX];
-static int g_tkRows = 0;
+// One label for each column with all its lines: LVGL has 64 KB for all objects, and one label
+// for each cell (45 x 6) used them up and crashed (nonchan 2026-12-26 01:40).
+enum { TK_NAME, TK_WHAT, TK_CORE, TK_CPU, TK_STACK, TK_COLS };
+static lv_obj_t *g_tkCol[TK_COLS];
+static bool g_tkRead = false;
+static uint32_t g_tkOpen = 0;
+static bool g_tkTold = false;
 static uint32_t g_tkAt = 0;
 static lv_obj_t *g_tkBox, *g_tkCpu[2], *g_tkBar[2], *g_tkMem, *g_tkNum;
 static void tkText(lv_obj_t *l, const char *t, const lv_font_t *f) {  // only what has changed is drawn again
   char b[128];
-  if (strcmp(lv_label_get_text(l), tr(t, b, sizeof(b)))) setTxt(l, t, f);
+  const char *was = lv_label_get_text(l);
+  if (!was || strcmp(was, tr(t, b, sizeof(b)))) setTxt(l, t, f);
 }
 static void tasksRead() {
   static TaskStatus_t *st = nullptr;
@@ -7941,32 +7946,44 @@ static void tasksRead() {
            (int)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024), (int)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 20),
            (int)(((heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10) & 1023) * 10 / 1024));
   tkText(g_tkMem, t, &lv_font_montserrat_20);
-  for (; g_tkRows < m; g_tkRows++) {
-    TaskRowUi &u = g_tkRow[g_tkRows];
-    const int y = g_tkRows * 34;
-    u.name = lbl(g_tkBox, "", C_LIGHT, &lv_font_montserrat_20, 0, y);
-    u.what = lbl(g_tkBox, "", C_DIM, &lv_font_montserrat_20, 210, y);
-    u.core = lbl(g_tkBox, "", C_DIM, &lv_font_montserrat_20, 600, y);
-    u.bar = panel(g_tkBox, 660, y + 5, 2, 14, C_CYAN, C_CYAN);
-    u.cpu = lbl(g_tkBox, "", C_LIGHT, &lv_font_montserrat_20, 790, y);
-    u.stack = lbl(g_tkBox, "", C_DIM, &lv_font_montserrat_20, 890, y);
+  static char *col = nullptr;
+  static const int COL = TV_MAX * 64;
+  if (!col) col = (char *)heap_caps_malloc(COL, MALLOC_CAP_SPIRAM);
+  if (!col) return;
+  for (int c = 0; c < TK_COLS; c++) {
+    int o = 0;
+    col[0] = 0;
+    for (int k = 0; k < m && o < COL - 64; k++) {
+      char tb[96];
+      const char *nl = k ? "\n" : "";
+      if (c == TK_NAME) o += snprintf(col + o, COL - o, "%s%s", nl, r[k].name);
+      else if (c == TK_WHAT) o += snprintf(col + o, COL - o, "%s%s", nl, tr(tv_what(r[k].name), tb, sizeof(tb)));
+      else if (c == TK_CORE) o += snprintf(col + o, COL - o, "%s%s", nl, r[k].core < 0 ? "0/1" : r[k].core ? "1" : "0");
+      else if (c == TK_CPU) o += snprintf(col + o, COL - o, "%s%d.%d%%", nl, r[k].pm / 10, r[k].pm % 10);
+      else o += snprintf(col + o, COL - o, "%s%d.%dK%s", nl, r[k].stack / 1024, (r[k].stack % 1024) * 10 / 1024, r[k].stack < 400 ? "  !" : "");
+    }
+    const char *was = lv_label_get_text(g_tkCol[c]);
+    if (!was || strcmp(was, col)) lv_label_set_text(g_tkCol[c], col);
   }
-  for (int i = 0; i < g_tkRows; i++) {
-    TaskRowUi &u = g_tkRow[i];
-    const bool on = i < m;
-    tkText(u.name, on ? r[i].name : "", &lv_font_montserrat_20);
-    tkText(u.what, on ? tv_what(r[i].name) : "", &lv_font_montserrat_20);
-    tkText(u.core, !on ? "" : r[i].core < 0 ? "0/1" : r[i].core ? "1" : "0", &lv_font_montserrat_20);
-    if (on) snprintf(t, sizeof(t), "%d.%d%%", r[i].pm / 10, r[i].pm % 10); else t[0] = 0;
-    tkText(u.cpu, t, &lv_font_montserrat_20);
-    lv_obj_set_width(u.bar, on && r[i].pm >= 10 ? 2 + r[i].pm * 116 / 1000 : 1);
-    if (on) snprintf(t, sizeof(t), "%d.%dK", r[i].stack / 1024, (r[i].stack % 1024) * 10 / 1024); else t[0] = 0;
-    tkText(u.stack, t, &lv_font_montserrat_20);
-    lv_obj_set_style_text_color(u.stack, TC(on && r[i].stack < 400 ? C_AMBER : C_DIM), 0);
+  g_tkRead = true;
+  if (!g_tkTold && lv_tick_elaps(g_tkOpen) > 6000) {  // once for each opening into EVENTS, so that a log tells it too
+    g_tkTold = true;
+    lv_mem_monitor_t mm;
+    lv_mem_monitor(&mm);
+    snprintf(t, sizeof(t), "tasks: %d, core 0 %d%%, core 1 %d%%, screen objects use %d%% of their memory", m, g_tv.busy[0] / 10, g_tv.busy[1] / 10, (int)mm.used_pct);
+    ui_event(-1, t, "");
+    for (int k = 0, line = 0; k < m && line < 3; line++) {  // the busiest, and who has little stack left
+      int o = snprintf(t, sizeof(t), "tasks:");
+      for (; k < m && o < 130; k++) o += snprintf(t + o, sizeof(t) - o, " %s %d.%d", r[k].name, r[k].pm / 10, r[k].pm % 10);
+      ui_event(-1, t, "");
+    }
+    int o = snprintf(t, sizeof(t), "tasks with little stack left:");
+    for (int k = 0; k < m && o < 140; k++) if (r[k].stack < 600) o += snprintf(t + o, sizeof(t) - o, " %s %d", r[k].name, r[k].stack);
+    ui_event(-1, t, "");
   }
 }
 static void tasksTick() {
-  if (uiBusy() || lv_tick_elaps(g_tkAt) < (g_tkRows ? 2000u : 1000u)) return;
+  if (uiBusy() || lv_tick_elaps(g_tkAt) < (g_tkRead ? 2000u : 1000u)) return;
   g_tkAt = lv_tick_get();
   tasksRead();
 }
@@ -7995,7 +8012,18 @@ static void showTasks() {
   lv_obj_set_style_pad_all(g_tkBox, 0, 0);
   lv_obj_set_style_radius(g_tkBox, 0, 0);
   lv_obj_set_scroll_dir(g_tkBox, LV_DIR_VER);
-  g_tkRows = 0;
+  static const int X[TK_COLS] = {0, 210, 600, 660, 890};
+  const lv_font_t *f = g_lang ? &font_jp20 : &lv_font_montserrat_20;  // the same in all columns: the lines stay level
+  for (int c = 0; c < TK_COLS; c++) {
+    g_tkCol[c] = lv_label_create(g_tkBox);
+    lv_label_set_text(g_tkCol[c], "");
+    lv_obj_set_style_text_font(g_tkCol[c], f, 0);
+    lv_obj_set_style_text_color(g_tkCol[c], TC(c == TK_NAME || c == TK_CPU ? C_LIGHT : C_DIM), 0);
+    lv_obj_set_style_text_line_space(g_tkCol[c], 34 - lv_font_get_line_height(f), 0);
+    lv_obj_set_pos(g_tkCol[c], X[c], 0);
+  }
+  g_tkRead = g_tkTold = false;
+  g_tkOpen = lv_tick_get();
   g_tv = TaskView();
   g_tkAt = lv_tick_get();
   tasksRead();

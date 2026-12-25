@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
-#define TV_MAX 72
+#define TV_MAX 96
 struct TvRow { char name[17]; uint32_t id, run; int stack; int8_t core; uint16_t pm; };  // pm: thousandths of one core
 struct TvPrev { uint32_t id, run; };
 // share of one core since the last look, the busiest first; the idle tasks give what is free

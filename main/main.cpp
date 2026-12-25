@@ -3397,7 +3397,7 @@ static void showMicSetup() {
       for (int q = 0; q < 2; q++) {
         lv_obj_t *b = panel(scr, q ? 920 : 780, 582, 60, 56, 0x082630, C_SKY);
         lv_obj_center(lbl(b, q ? "+" : "-", C_SKY, &lv_font_montserrat_28, 0, 0));
-        clk(b, [](lv_event_t *e) { bluetti_wake_set_limit(bluetti_wake_limit() + (lv_event_get_user_data(e) ? 2 : -2)); showMicSetup(); }, LV_EVENT_CLICKED, (void *)(intptr_t)q);
+        clk(b, [](lv_event_t *e) { bluetti_wake_set_limit(bluetti_wake_limit() + (lv_event_get_user_data(e) ? 1 : -1)); showMicSetup(); }, LV_EVENT_CLICKED, (void *)(intptr_t)q);
       }
       lv_obj_t *tb = panel(scr, 1070, 582, 170, 56, 0x082630, C_CYAN);
       lv_obj_center(lbl(tb, "TEST", C_CYAN, &lv_font_montserrat_28, 0, 0));

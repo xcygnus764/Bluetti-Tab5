@@ -36,9 +36,10 @@ static volatile wake_state_t s_state = WAKE_NONE;
 static volatile int s_pct = 0;
 static char s_err[48] = "";
 static uint32_t s_off = 0;
-static volatile int s_limit = 50;  // percent; the model's own is 58
+static volatile int s_limit = 54;  // percent; the model's own is 58 and always counts
 static const esp_wn_iface_t *s_wn = nullptr;
 static model_iface_data_t *s_md = nullptr;
+static int64_t s_freshTill = 0;  // the numbers right after a clean start mean nothing
 static srmodel_list_t *s_list = nullptr;
 
 static bool good(const Head &h) { return !memcmp(h.magic, "DPW1", 4) && h.size > 1000 && h.size + sizeof(Head) <= ROOM && !h.name[23] && !h.words[27]; }
@@ -57,7 +58,7 @@ void bluetti_wake_begin(void) {
   nvs_handle_t h;
   int32_t v = 0;
   if (nvs_open("mic", NVS_READONLY, &h) == ESP_OK) {
-    if (nvs_get_i32(h, "lim2", &v) == ESP_OK && v >= 20 && v <= 70) s_limit = (int)v;
+    if (nvs_get_i32(h, "lim3", &v) == ESP_OK && v >= 45 && v <= 58) s_limit = (int)v;
     nvs_close(h);
   }
   uint32_t sz = 0;
@@ -192,6 +193,7 @@ bool bluetti_wake_open(void) {
   heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
   const int took = before - (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!s_md) { fail("the words do not start"); return false; }
+  s_freshTill = esp_timer_get_time() + 2000000LL;
   char b[128];
   snprintf(b, sizeof(b), "wake word: listening (%s, %d ms to start, limit %d, its own %.2f, %d B of fast memory)", name, (int)((esp_timer_get_time() - t0) / 1000), s_limit, s_wn->get_det_threshold(s_md, 1), took);
   ui_event(-1, b, "");
@@ -236,14 +238,13 @@ static float s_gain = 1;
 bool bluetti_wake_feed(int16_t *pcm) {
   if (!s_md) return false;
   const int n = bluetti_wake_chunk();
-  // The microphones give quiet speech at a few hundred: lifted like a hand on the volume
-  // knob, quickly down, slowly up, so that speech peaks at about a third of the range.
+  // Three times as loud, always the same: a lift that followed each word bent the first sound of
+  // it (fits 49..55 of 58). Only a loud room turns it down, and that stays for a while.
   int peak = 1;
   for (int i = 0; i < n; i++) { const int a = abs(pcm[i]); if (a > peak) peak = a; }
-  static float env = 1000;
-  env = peak > env ? peak : env * 0.992f;  // half in about 3 s
-  float g = 11000.0f / (env < 700 ? 700 : env);
-  if (g < 1) g = 1;
+  static float env = 0;
+  env = peak > env ? peak : env * 0.998f;  // half in about 8 s
+  const float g = env * 3 > 28000 ? 28000 / env : 3;
   for (int i = 0; i < n; i++) {
     const float v = pcm[i] * (s_gain + (g - s_gain) * i / n);
     pcm[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -255,21 +256,43 @@ bool bluetti_wake_feed(int16_t *pcm) {
   if (us > s_usMax) s_usMax = us;
   const int sc = (int)(score() * 100 + 0.5f);
   if (sc >= s_best || t0 - s_bestAt > 3000000LL) { s_best = sc; s_bestAt = t0; }
-  // our own limit; once it has fired, the sound must first stop fitting
+  // Our own, lower limit: not in the first 2 s (at 50 it called itself again and again), and
+  // once it has fired the sound must first stop fitting.
   static bool armed = true;
-  if (sc < s_limit / 2) armed = true;
-  if (!armed || (r <= 0 && sc < s_limit)) return false;
+  static int top = 0;
+  if (sc < s_limit - 10) armed = true;
+  const bool own = armed && t0 > s_freshTill && sc >= s_limit;
+  char b[80];
+  if (sc > top) top = sc;
+  if (r <= 0 && !own) {  // a near miss goes into EVENTS once it is over
+    static int64_t at = 0;
+    if (sc < 35 && top) {
+      if (top >= 45 && t0 > s_freshTill && t0 - at > 3000000LL) {
+        at = t0;
+        snprintf(b, sizeof(b), "wake word: fit %d of %d, not called", top, s_limit);
+        ui_event(-1, b, "");
+      }
+      top = 0;
+    }
+    return false;
+  }
+  snprintf(b, sizeof(b), "wake word: fit %d, called by %s, loudness %d x%.1f", sc, r > 0 ? "the engine" : "our limit", peak, g);
+  ui_event(-1, b, "");
   armed = false;
+  top = 0;
   return true;
 }
-void bluetti_wake_clean(void) { if (s_md) s_wn->clean(s_md); }
+void bluetti_wake_clean(void) {
+  if (s_md) s_wn->clean(s_md);
+  s_freshTill = esp_timer_get_time() + 2000000LL;
+}
 int bluetti_wake_score(void) { return s_best; }
 int bluetti_wake_limit(void) { return s_limit; }
 void bluetti_wake_set_limit(int v) {
-  s_limit = v < 20 ? 20 : v > 70 ? 70 : v;
+  s_limit = v < 45 ? 45 : v > 58 ? 58 : v;
   nvs_handle_t h;
   if (nvs_open("mic", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i32(h, "lim2", s_limit);
+  nvs_set_i32(h, "lim3", s_limit);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -309,13 +332,13 @@ void bluetti_wake_selftest(void) {
         if (r > 0) hit = true;
       }
       p += len[v];
-      o += snprintf(res + o, sizeof(res) - o, "%d%s  ", (int)(best * 100 + 0.5f), best * 100 >= s_limit ? "+" : "");
+      o += snprintf(res + o, sizeof(res) - o, "%d%s  ", (int)(best * 100 + 0.5f), hit ? "+" : "");
       char b[96];
       snprintf(b, sizeof(b), "wake word test: voice %d %s: fits %.3f, needs %.3f, %s, %d us a piece", v + 1, loud ? "quiet" : "loud", best, s_wn->get_det_threshold(s_md, 1), hit ? "called" : "not called", k ? (int)(us / k) : 0);
       ui_event(-1, b, "");
       vTaskDelay(1);
     }
   }
-  s_wn->clean(s_md);
+  bluetti_wake_clean();
   strcpy(s_test, res);
 }

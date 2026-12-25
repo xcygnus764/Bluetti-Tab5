@@ -993,3 +993,17 @@ JA.update({"Rests while an update is downloaded": "更新のダウンロード�
 JA.update({"Fit now": "合い具合", "Called from": "反応する点数", "Testing...": "テスト中..."})
 JA.update({"operate it from the phone's browser": "スマホのブラウザで操作する"})
 JA.update({"write the external light program to a StickS3": "StickS3 に外部照明のプログラムを書き込む"})
+JA.update({
+"TASKS": "タスク", "%d tasks at the same time": "%d 個のタスクが同時に動いています", "Measuring...": "測定中...",
+"Core %d   %d%%": "コア %d   %d%%", "Core 0   -": "コア 0   -", "Core 1   -": "コア 1   -",
+"Memory free: fast %d KB (largest piece %d KB), large %d.%d MB": "メモリの空き：速い方 %d KB（一番大きい塊 %d KB）、大きい方 %d.%d MB",
+"Name": "名前", "What it does": "役目", "Core": "コア", "Stack left": "余裕（最小）",
+"units over the dongle / sub unit": "号機の読み取り（ドングル・子機）", "units over the Tab5's radio": "号機の読み取り（Tab5 の電波）",
+"Bluetooth dongle": "Bluetooth ドングル", "Bluetooth of the Tab5": "Tab5 の Bluetooth", "link with Tab5s / StickS3": "ほかの Tab5・stick との連携",
+"voice command": "声の操作", "listening for the name": "呼びかけの聞き分け", "speaker": "スピーカー", "microphone / speaker": "マイク・スピーカー",
+"screen": "画面", "touch": "タッチ", "light sensor (camera)": "明るさセンサー（カメラ）", "waking the hotspot": "テザリングの入り切り",
+"network": "ネットの通信", "browser pages": "ブラウザの画面", "sharing the net": "ネットの共有", "link to the C6 (radio)": "電波の部品（C6）との通信",
+"sub unit on USB": "USB の子機", "outside temperature": "外気温", "update": "更新", "writing a stick / CoreS3": "stick・CoreS3 への書き込み",
+"sending logs": "ログの送信", "timers": "タイマー", "events": "出来事の受け渡し", "between the cores": "コアどうしの連絡",
+})
+BIG.append("TASKS")

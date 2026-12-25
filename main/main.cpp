@@ -42,6 +42,7 @@
 #include "bluetti_power.h"
 #include "bluetti_speed.h"
 #include "bluetti_obd.h"
+#include "task_view.h"
 #include "bluetti_weather.h"
 #include "bluetti_remote.h"
 #include "bluetti_tether.h"
@@ -1009,6 +1010,7 @@ static void showDashboard();
 static void showOverview();
 static void showLight();
 static void showPrius();
+static void showTasks();
 static void onCellOpen(lv_event_t *);
 static void showSettings();
 static int shareSig();
@@ -1731,6 +1733,9 @@ static void sidebar(lv_obj_t *scr, bool navActive) {
         bluetti_obd_enable(true);  // the hidden PRIUS mode: on from the first hold
         showPrius();
       }, LV_EVENT_LONG_PRESSED, nullptr);
+    } else if (i == 1) {  // SETUP: tap = SETUP, hold = what runs in the Tab5
+      clk(nv, onNav, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+      lv_obj_add_event_cb(nv, [](lv_event_t *) { showTasks(); }, LV_EVENT_LONG_PRESSED, nullptr);
     } else {
       clkFast(nv, onNav, (void *)(intptr_t)i);
     }
@@ -7892,6 +7897,113 @@ static void showBtTest() {
   };
 }
 // SPEED TEST: the internet to the Tab5; the other two legs on the page /speed
+// ---- TASKS: what runs at the same time, hold SETUP ----
+static TaskView g_tv;
+struct TaskRowUi { lv_obj_t *name, *what, *core, *cpu, *bar, *stack; };
+static TaskRowUi g_tkRow[TV_MAX];
+static int g_tkRows = 0;
+static uint32_t g_tkAt = 0;
+static lv_obj_t *g_tkBox, *g_tkCpu[2], *g_tkBar[2], *g_tkMem, *g_tkNum;
+static void tkText(lv_obj_t *l, const char *t, const lv_font_t *f) {  // only what has changed is drawn again
+  char b[128];
+  if (strcmp(lv_label_get_text(l), tr(t, b, sizeof(b)))) setTxt(l, t, f);
+}
+static void tasksRead() {
+  static TaskStatus_t *st = nullptr;
+  static TvRow *r = nullptr;
+  if (!st) st = (TaskStatus_t *)heap_caps_malloc(sizeof(TaskStatus_t) * TV_MAX, MALLOC_CAP_SPIRAM);
+  if (!r) r = (TvRow *)heap_caps_malloc(sizeof(TvRow) * TV_MAX, MALLOC_CAP_SPIRAM);
+  if (!st || !r) return;
+  uint32_t total = 0;
+  const int n = (int)uxTaskGetSystemState(st, TV_MAX, &total);
+  const bool first = !g_tv.have;
+  for (int i = 0; i < n; i++) {
+    memset(&r[i], 0, sizeof(TvRow));
+    snprintf(r[i].name, sizeof(r[i].name), "%s", st[i].pcTaskName);
+    r[i].id = st[i].xTaskNumber;
+    r[i].run = st[i].ulRunTimeCounter;
+    r[i].stack = (int)st[i].usStackHighWaterMark;
+    r[i].core = st[i].xCoreID == 0 || st[i].xCoreID == 1 ? (int8_t)st[i].xCoreID : -1;
+  }
+  const int m = g_tv.step(r, n, total);
+  if (first) return;  // the first look only sets the marks
+  char t[180];
+  for (int c = 0; c < 2; c++) {
+    const int v = g_tv.busy[c] < 0 ? 0 : g_tv.busy[c];
+    snprintf(t, sizeof(t), "Core %d   %d%%", c, (v + 5) / 10);
+    tkText(g_tkCpu[c], t, &lv_font_montserrat_28);
+    lv_obj_set_width(g_tkBar[c], v * 480 / 1000 < 4 ? 4 : v * 480 / 1000);
+    lv_obj_set_style_bg_color(g_tkBar[c], TC(v > 850 ? C_AMBER : C_GREEN), 0);
+  }
+  snprintf(t, sizeof(t), "%d tasks at the same time", m);
+  tkText(g_tkNum, t, &lv_font_montserrat_20);
+  snprintf(t, sizeof(t), "Memory free: fast %d KB (largest piece %d KB), large %d.%d MB", (int)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+           (int)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024), (int)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 20),
+           (int)(((heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10) & 1023) * 10 / 1024));
+  tkText(g_tkMem, t, &lv_font_montserrat_20);
+  for (; g_tkRows < m; g_tkRows++) {
+    TaskRowUi &u = g_tkRow[g_tkRows];
+    const int y = g_tkRows * 34;
+    u.name = lbl(g_tkBox, "", C_LIGHT, &lv_font_montserrat_20, 0, y);
+    u.what = lbl(g_tkBox, "", C_DIM, &lv_font_montserrat_20, 210, y);
+    u.core = lbl(g_tkBox, "", C_DIM, &lv_font_montserrat_20, 600, y);
+    u.bar = panel(g_tkBox, 660, y + 5, 2, 14, C_CYAN, C_CYAN);
+    u.cpu = lbl(g_tkBox, "", C_LIGHT, &lv_font_montserrat_20, 790, y);
+    u.stack = lbl(g_tkBox, "", C_DIM, &lv_font_montserrat_20, 890, y);
+  }
+  for (int i = 0; i < g_tkRows; i++) {
+    TaskRowUi &u = g_tkRow[i];
+    const bool on = i < m;
+    tkText(u.name, on ? r[i].name : "", &lv_font_montserrat_20);
+    tkText(u.what, on ? tv_what(r[i].name) : "", &lv_font_montserrat_20);
+    tkText(u.core, !on ? "" : r[i].core < 0 ? "0/1" : r[i].core ? "1" : "0", &lv_font_montserrat_20);
+    if (on) snprintf(t, sizeof(t), "%d.%d%%", r[i].pm / 10, r[i].pm % 10); else t[0] = 0;
+    tkText(u.cpu, t, &lv_font_montserrat_20);
+    lv_obj_set_width(u.bar, on && r[i].pm >= 10 ? 2 + r[i].pm * 116 / 1000 : 1);
+    if (on) snprintf(t, sizeof(t), "%d.%dK", r[i].stack / 1024, (r[i].stack % 1024) * 10 / 1024); else t[0] = 0;
+    tkText(u.stack, t, &lv_font_montserrat_20);
+    lv_obj_set_style_text_color(u.stack, TC(on && r[i].stack < 400 ? C_AMBER : C_DIM), 0);
+  }
+}
+static void tasksTick() {
+  if (uiBusy() || lv_tick_elaps(g_tkAt) < (g_tkRows ? 2000u : 1000u)) return;
+  g_tkAt = lv_tick_get();
+  tasksRead();
+}
+static void showTasks() {
+  g_pendingShow = showTasks;
+  g_screen = 2;
+  lv_obj_t *scr = resetScreen();
+  g_screenTick = tasksTick;
+  statusBar(scr);
+  sidebar(scr, true);
+  lbl(scr, "TASKS", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  g_tkNum = lbl(scr, "Measuring...", C_DIM, &lv_font_montserrat_20, 560, 82);
+  for (int c = 0; c < 2; c++) {
+    g_tkCpu[c] = lbl(scr, c ? "Core 1   -" : "Core 0   -", C_LIGHT, &lv_font_montserrat_28, 250 + c * 510, 128);
+    panel(scr, 250 + c * 510, 168, 480, 16, C_TILE, C_TILE_BD);
+    g_tkBar[c] = panel(scr, 250 + c * 510, 168, 4, 16, C_GREEN, C_GREEN);
+  }
+  g_tkMem = lbl(scr, "", C_LIGHT, &lv_font_montserrat_20, 250, 198);
+  static const struct { const char *t; int x; } H[] = {{"Name", 0}, {"What it does", 210}, {"Core", 590}, {"CPU", 660}, {"Stack left", 880}};
+  for (auto &h : H) lbl(scr, h.t, C_SKY, &lv_font_montserrat_20, 250 + h.x, 236);
+  g_tkBox = lv_obj_create(scr);
+  lv_obj_set_pos(g_tkBox, 250, 270);
+  lv_obj_set_size(g_tkBox, 1010, 440);
+  lv_obj_set_style_bg_opa(g_tkBox, 0, 0);
+  lv_obj_set_style_border_width(g_tkBox, 0, 0);
+  lv_obj_set_style_pad_all(g_tkBox, 0, 0);
+  lv_obj_set_style_radius(g_tkBox, 0, 0);
+  lv_obj_set_scroll_dir(g_tkBox, LV_DIR_VER);
+  g_tkRows = 0;
+  g_tv = TaskView();
+  g_tkAt = lv_tick_get();
+  tasksRead();
+  lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
+  lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
+  clkFast(back, onBack, nullptr);
+}
+
 static void showSpeed() {
   g_pendingShow = showSpeed;
   g_screen = 2;

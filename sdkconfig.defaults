@@ -187,3 +187,8 @@ CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
 # wake word: links the WakeNet10 engine, and only the network parts it needs
 CONFIG_SR_WN_WN10_JA_AIRISU=y
 CONFIG_ESPDL_COMPILE_STRIP=y
+# The program runs from PSRAM and the cache stays on while the flash is written, so these need
+# no place in the fast memory (about 30 KB)
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y

@@ -571,7 +571,7 @@ static int64_t s_free_at[BLUETTI_MAX_UNITS];  // when the slot last lost its lin
 static const int RELAY_CH = 8;
 static int8_t s_ch2slot[RELAY_CH] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static int64_t s_ch_freed[RELAY_CH];
-static portMUX_TYPE s_ch_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_ch_mux = portMUX_INITIALIZER_UNLOCKED;
 static int relay_ch(int slot) {  // -1 = none
   for (int c = 0; c < RELAY_CH; c++)
     if (s_ch2slot[c] == slot) return c;
@@ -633,7 +633,7 @@ static volatile bool s_dgGood = false;            // a USB Bluetooth dongle is t
 static bool prefer_relay(void) { return s_prefSet ? s_prefUser : s_dgGood; }
 static int64_t s_boot_us = 0;
 static int64_t s_heard[BLUETTI_MAX_UNITS][2];     // last advert per slot: [0] Tab5, [1] CoreS3
-static portMUX_TYPE s_claim_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_claim_mux = portMUX_INITIALIZER_UNLOCKED;
 
 // Free room for one more link on that side, for slot i. Units fixed to a side
 // keep their place there even while they are not connected.
@@ -1786,7 +1786,7 @@ static bool pw_is_common(const Bytes &regs) {
   if (bluetti::pwDecode(regs, true, b) && !b.empty()) { md5_of(b.c_str(), h); if (memcmp(h, s_common_md5, 16) == 0) return true; }
   return false;
 }
-static portMUX_TYPE s_pw_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_pw_mux = portMUX_INITIALIZER_UNLOCKED;
 static bt_pw_op_t s_pw_op;
 static volatile bool s_pw_force;
 static char s_pw_cur[24], s_pw_next[12];  // cur holds up to the recovery password
@@ -2637,7 +2637,7 @@ static bool try_plain_v1(Link &lk) {
 // polled first so control and unlocking stay prompt.
 // One of these runs per radio (arg 0 = the Tab5's own C6, 1 = the CoreS3 sub unit),
 // so slow units on one radio (old AC200-type models) do not hold up the other.
-static portMUX_TYPE s_dump_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_dump_mux = portMUX_INITIALIZER_UNLOCKED;
 // How often a unit that is not shown gets read (the round time), averaged, to
 // EVENTS: one line a minute after the number of connected units changed.
 extern "C" void ui_event(int unit, const char *what, const char *src);
@@ -2686,7 +2686,7 @@ static void scan_off_check(bool good) {
 // where the Tab5's adverts are looked at too (it writes to the flash). One place is
 // enough, the stick repeats each press about 100 times.
 static struct { uint8_t mac[6], type, n, d[31]; int8_t rssi; bool full; } s_rmt;
-static portMUX_TYPE s_rmt_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_rmt_mux = portMUX_INITIALIZER_UNLOCKED;
 static struct ble_npl_event s_rmt_ev;
 static void rmt_take(struct ble_npl_event *) {
   uint8_t d[31];
@@ -2960,7 +2960,7 @@ struct OtherAdv {
 #define OTHER_MAX 12
 static OtherAdv s_other[OTHER_MAX];
 static int s_other_n = 0;
-static portMUX_TYPE s_other_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_other_mux = portMUX_INITIALIZER_UNLOCKED;
 static void other_adv(const struct ble_gap_disc_desc *d) {
   struct ble_hs_adv_fields f;
   if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) return;

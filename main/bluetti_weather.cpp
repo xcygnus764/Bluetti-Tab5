@@ -23,7 +23,7 @@ static const char *T = "weather";
 static const int64_t EVERY_US = 15LL * 60 * 1000000;  // one request per 15 min at most
 static const int64_t RETRY_US = 2LL * 60 * 1000000;   // after a failed request
 
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_has_home = false;
 static int s_lat = 0, s_lon = 0;  // 1/100000 degrees
 static char s_ssid[33] = "";      // home Wi-Fi ("" = any)

@@ -89,7 +89,7 @@ static int s_silent = 0;  // commands in a row with no answer at all
 static volatile bool s_want = false;
 static bluetti_prius_t s_pr;
 static int64_t s_pr_us = 0;  // time of the last block reading
-static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_pr_mux = portMUX_INITIALIZER_UNLOCKED;
 static const char *SD_CSV = "/sdcard/DATA/PRIUS.CSV";
 static const long SD_CSV_MAX = 16L * 1024 * 1024;
 

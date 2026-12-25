@@ -1,0 +1,16 @@
+# The program's own zeroed variables live in PSRAM: the fast memory is for Wi-Fi, Bluetooth,
+# DMA and task stacks. What must stay fast is marked DRAM_ATTR (every portMUX_TYPE: a lock).
+[scheme:display_plus_bss]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+    legacy_bss -> extern_ram
+
+[mapping:display_plus]
+archive: libmain.a
+entries:
+    * (display_plus_bss)
+    # the display / sound / I2C object of the Tab5 (1 KB) stays fast: it holds atomics and locks
+    bluetti_mic:_ZZN4espp11M5StackTab53getEvE8instance (default)
+    bluetti_sound:_ZZN4espp11M5StackTab53getEvE8instance (default)
+    main:_ZZN4espp11M5StackTab53getEvE8instance (default)

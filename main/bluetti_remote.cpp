@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdarg>
 
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -24,7 +25,7 @@ struct Remote {
   uint32_t counter;  // last accepted
 };
 static Remote s_r[MAXR];
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_pair_until = 0;
 static char s_last[64] = "";
 static int64_t s_last_us = 0;

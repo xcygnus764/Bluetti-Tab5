@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdarg>
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -42,7 +43,7 @@ static void evlog(const char *fmt, ...) {
   ui_event(-1, b, "");
 }
 
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile unsigned s_sig = 1;
 static void bump() { s_sig = s_sig + 1; }
 

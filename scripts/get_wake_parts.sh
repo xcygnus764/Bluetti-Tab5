@@ -17,6 +17,13 @@ for a,b in (('        spiffs\n        cjson\n        )','        spiffs\n       
  ('        dl_lib\n        $<TARGET_FILE:${dl_fft_lib}>','        dl_lib\n        $<TARGET_FILE:${espdl_lib}>\n        $<TARGET_FILE:${dl_fft_lib}>')):
     assert s.count(a)==1; s=s.replace(a,b)
 open(p,'w').write(s)
+# the stacks of the engine's two helpers (4 KB, there even when it is off) out of the fast memory
+p='espressif__esp-dl/dl/module/src/dl_module_base.cpp';s=open(p).read()
+for a,b in (('    StackType_t task_stacks[kWorkerCount][kWorkerStackBytes / sizeof(StackType_t)] = {};\n',''),
+ ('struct DualCoreWorkerRuntime {','EXT_RAM_BSS_ATTR alignas(16) static StackType_t s_stacks[kWorkerCount][kWorkerStackBytes / sizeof(StackType_t)];\nstruct DualCoreWorkerRuntime {'),
+ ('runtime.task_stacks[i]','s_stacks[i]')):
+    assert s.count(a)==1,a; s=s.replace(a,b)
+open(p,'w').write('#include "esp_attr.h"\n'+s)
 P
 # The list that comes with esp-sr 3.0.0 leaves out every Add and Mul routine: the network then
 # skips those sums and gives about 0.40 for any sound. Ours names them (and more Conv ones).

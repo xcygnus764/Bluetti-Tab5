@@ -16,6 +16,7 @@
 #include <cstring>
 #include <new>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -34,7 +35,7 @@
 
 extern "C" void ui_event(int unit, const char *text, const char *src);
 
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static dongle_info_t s_i;
 static volatile bool s_started = false;
 static volatile bool s_reqPair = false, s_reqForget = false;

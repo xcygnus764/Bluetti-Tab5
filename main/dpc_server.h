@@ -114,6 +114,8 @@ struct Srv {  // one device linked to us
   bool hello, want;
   char nonce[20];
   uint32_t seq;
+  int64_t heard;  // its last request
+  bool ending;    // told to go, the radio has not said so yet
   int lamp;  // what a stick was told last: Hz * 16 + level, 0 nothing
   char q[400];
 };
@@ -127,6 +129,7 @@ static char s_wState[136] = "2";        // what the caller reads: "0" + our publ
 static char s_wIn[200];                 // what it wrote
 static char s_wId[8], s_wKey[33], s_wCode[8];
 static bool s_svcOk = false, s_peerAdv = false;
+static volatile int s_stkWhy = 0, s_stkLost = 0;  // for EVENTS, written by the dpc task
 static int stkLinks();
 static bool s_wStick = false;  // the one that asks is a stick
 int bluetti_peer_sticks(void) { return s_nstk; }
@@ -165,7 +168,7 @@ static Srv *srvOf(uint16_t conn, bool make) {
         memset(&s_srv[i], 0, sizeof(Srv));
         s_srv[i].conn = conn;
         s_srv[i].k = -1;
-        s_srv[i].at = esp_timer_get_time();
+        s_srv[i].at = s_srv[i].heard = esp_timer_get_time();
         return &s_srv[i];
       }
   return nullptr;
@@ -199,6 +202,7 @@ static int srv_access(uint16_t conn, uint16_t, struct ble_gatt_access_ctxt *c, v
     }
   } else if (id == V_REQ) {
     if (Srv *s = srvOf(conn, true)) {
+      s->heard = esp_timer_get_time();
       if (!strcmp(b, "HELLO")) s->hello = true;
       else if (b[0] == 'Q' && !s->want) { memcpy(s->q, b, n + 1); s->want = true; }
     }
@@ -249,6 +253,8 @@ static int srv_gap(struct ble_gap_event *ev, void *) {
       break;
     case BLE_GAP_EVENT_ADV_COMPLETE: s_peerAdv = false; break;
     case BLE_GAP_EVENT_DISCONNECT:
+      for (int i = 0; s_srv && i < SRV_MAX; i++)
+        if (s_srv[i].conn == ev->disconnect.conn.conn_handle && s_srv[i].k >= STK_K) { s_stkWhy = ev->disconnect.reason; s_stkLost = s_stkLost + 1; }
       srvGone(ev->disconnect.conn.conn_handle);
       if (regOfConn(ev->disconnect.conn.conn_handle) >= 0) return link_gap(ev, nullptr);
       break;
@@ -265,6 +271,7 @@ static void advTick(int64_t now) {
   if (now - at < 1000000LL) return;
   at = now;
   if (!s_svcOk || !ble_hs_synced()) return;
+  if (s_peerAdv && !ble_gap_adv_active()) s_peerAdv = false;  // ended without a word: start it again
   bool want = false;
   const bool fast = s_wPhase == 1 && s_wMade;
   for (int k = 0; k < s_nreg; k++)
@@ -407,8 +414,9 @@ static int stickAnswer(char *path, char *b, int n) {
     }
     return snprintf(b, n, "ok");
   }
-  if (!strcmp(path, "/k/lamp")) {  // light-sticks3: the external light is on the stick
+  if (!strncmp(path, "/k/lamp", 7) && (path[7] == 0 || path[7] == '?')) {  // light-sticks3: the external light is on the stick
     const int l = s_lightWant >= 0 ? (int)s_lightWant : bluetti_light_get();
+    if (path[7]) evlog("stick says: %.90s", path + 8);  // after a loss: how it went on its side
     if (!bluetti_light_known()) return snprintf(b, n, "wait\n");  // just started: the level comes in a moment, unasked
     return snprintf(b, n, "L %d %d\n", l, bluetti_light_get_freq());
   }
@@ -450,7 +458,10 @@ static void adopt(int k, uint16_t conn) {  // the peer that called us: ask it ov
   g.mtu = ble_att_mtu(conn);
   if (ble_gattc_disc_svc_by_uuid(conn, &U_SVC.u, l_svc, nullptr) != 0) { g.conn = BLE_HS_CONN_HANDLE_NONE; evlog("Tab5 link: could not ask back"); }
 }
+static bool ble_gap_conn_find_ok(uint16_t c) { struct ble_gap_conn_desc d; return ble_gap_conn_find(c, &d) == 0; }
 static void srvTick(int64_t now) {
+  static int lost = 0;
+  if (lost != s_stkLost) { lost = s_stkLost; evlog("stick: link lost (reason %d)", (int)s_stkWhy); }
   static char *out = nullptr;
   EXT_RAM_BSS_ATTR static char q[400];
   if (!s_srv) return;
@@ -462,6 +473,18 @@ static void srvTick(int64_t now) {
     if (s.k < 0 && s_wPhase == 0 && now - s.at > 15000000LL && regOfConn(s.conn) < 0) {  // a stranger
       s.at = now;
       ble_gap_terminate(s.conn, BLE_ERR_REM_USER_CONN_TERM);
+      continue;
+    }
+    // A stick speaks every 10 s. Silent for 30 s: the link is dead, whatever the radio thinks.
+    // As long as it counted as linked, nothing called the stick back (nonchan 2026-12-26 00:52).
+    if (s.k >= STK_K && now - s.heard > 30000000LL) {
+      if (!s.ending) {
+        s.ending = true;
+        const int rc = ble_gap_terminate(s.conn, BLE_ERR_REM_USER_CONN_TERM);
+        evlog("stick %s: silent for 30 s, link ended (%d)", s.k - STK_K < s_nstk ? s_stk[s.k - STK_K].id : "?", rc);
+        if (rc != BLE_HS_ENOTCONN) continue;
+      }
+      if (now - s.heard > 40000000LL || !ble_gap_conn_find_ok(s.conn)) srvGone(s.conn);
       continue;
     }
     if (s.hello) {
@@ -511,6 +534,7 @@ static void srvTick(int64_t now) {
       }
     const uint16_t conn = s.conn;
     if (who < 0) {  // refused: an empty answer
+      if (s_nstk) evlog("Tab5 link: a request was refused (number %lu after %lu, %d sticks known)", seq, (unsigned long)s.seq, (int)s_nstk);
       const int l = snprintf(out, 32, "R %lu 0\n", seq);
       srvSend(conn, out, l);
       continue;

@@ -40,6 +40,11 @@ static NimBLERemoteCharacteristic *c_data, *c_state, *c_req, *c_rsp;
 static char *g_rx = nullptr;
 static volatile int g_rxn = 0;
 static const int RXCAP = 600;
+// how linking goes, small on the screen and told to the Tab5 after a loss
+static volatile char g_phase = '-';  // S looks for the Tab5, C calls it, H greets, R linked
+static volatile int g_lost = 0, g_miss = 0, g_noCall = 0, g_noHello = 0;
+static volatile char g_why = '-';    // e the radio ended it, n no answer
+static volatile uint32_t g_beat = 0;
 static void take(const LampSet &s) {
   Lock l;
   g_set = s;
@@ -99,7 +104,7 @@ static bool join(const NimBLEAddress &a) {
   if (!g_cli) {
     g_cli = NimBLEDevice::createClient();
     g_cli->setConnectTimeout(5);
-    g_cli->setConnectionParams(40, 60, 0, 500);  // 50-75 ms: leaves the Tab5's air to the units
+    g_cli->setConnectionParams(40, 60, 0, 800);  // 50-75 ms: leaves the Tab5's air to the units
   }
   if (!g_cli->connect(a)) return false;
   NimBLERemoteService *s = g_cli->getService(U_SVC);
@@ -153,7 +158,11 @@ static int ask(const char *path, const char **body) {
 }
 static bool readLamp() {
   const char *t;
-  const int n = ask("/k/lamp", &t);
+  char p[96] = "/k/lamp";
+  static int told = 0;
+  if (told != g_lost) snprintf(p, sizeof(p), "/k/lamp?lost=%d&why=%c&nosight=%d&nocall=%d&nohello=%d", (int)g_lost, (char)g_why, (int)g_miss, (int)g_noCall, (int)g_noHello);
+  const int n = ask(p, &t);
+  if (n > 0) { told = g_lost; g_miss = g_noCall = g_noHello = 0; if (g_refused) { g_refused = false; g_rev = g_rev + 1; } }
   if (n == 0) { g_refused = true; g_rev = g_rev + 1; return false; }
   if (n < 0) return false;
   if (!strncmp(t, "wait", 4)) return true;  // the Tab5 has just started
@@ -237,23 +246,36 @@ static void bleTask(void *) {
   uint32_t polled = 0;
   for (;;) {
     delay(20);
+    g_beat = millis();
     if (g_pairWant) { g_pairWant = false; g_ready = false; doPair(); continue; }
-    if (!g_key[0] || g_refused) continue;
+    if (!g_key[0]) continue;
+    if (g_refused) {  // asked again now and then: once refused must not mean for ever
+      static uint32_t again = 0;
+      if (!again) again = millis() | 1;
+      if (millis() - again < 15000) continue;
+      again = 0;
+    }
     if (!g_cli || !g_cli->isConnected()) {
-      if (g_ready) { g_ready = false; g_rev = g_rev + 1; }
-      if (!look(g_tab, f, 1, 5) || g_pairWant) continue;
-      if (!join(f[0].a)) { delay(1500); continue; }
+      if (g_ready) { g_ready = false; g_lost = g_lost + 1; if (g_why != 'n') g_why = 'e'; g_rev = g_rev + 1; }
+      g_phase = 'S';
+      if (!look(g_tab, f, 1, 5) || g_pairWant) { g_miss = g_miss + 1; continue; }
+      g_phase = 'C';
+      if (!join(f[0].a)) { g_noCall = g_noCall + 1; delay(1500); continue; }
+      g_phase = 'H';
       g_rxn = 0;
       g_rx[0] = 0;
       s_seq = 0;
       s_nonce[0] = 0;
       if (!c_rsp->subscribe(true, onRsp) || !c_req->writeValue((const uint8_t *)"HELLO", 5, true) ||
           !waitRx([]() { return sscanf(g_rx, "N %23s", s_nonce) == 1 && strchr(g_rx, '\n') != nullptr; }, 5000) || !readLamp()) {
+        g_noHello = g_noHello + 1;
         g_cli->disconnect();
         delay(1500);
         continue;
       }
       g_ready = true;
+      g_phase = 'R';
+      g_why = '-';
       g_rev = g_rev + 1;
       polled = millis();
       continue;
@@ -265,12 +287,12 @@ static void bleTask(void *) {
       const int n = ask(c, &b);
       (void)b;
       polled = millis() - 9500;  // hear soon what became of it
-      if (n < 0) g_cli->disconnect();  // the press is sent again after the next link
+      if (n < 0) { g_why = 'n'; g_cli->disconnect(); }  // the press is sent again after the next link
       continue;
     }
     if (millis() - polled >= 10000) {  // is it still there, and did a message get lost
       polled = millis();
-      if (!readLamp()) g_cli->disconnect();
+      if (!readLamp()) { g_why = 'n'; g_cli->disconnect(); }
     }
   }
 }
@@ -343,7 +365,8 @@ static void draw() {
   const bool ok = g_ready;
   cv.fillCircle(224, 14, 6, ok ? TFT_GREEN : TFT_ORANGE);
   text(JP16, TFT_LIGHTGREY, 212, 6, ok ? "Tab5" : "接続中", top_right);
-  text(&fonts::Font0, TFT_DARKGREY, 4, 32, FW_BUILD);
+  snprintf(t, sizeof(t), "%s  %c%d%c", FW_BUILD, (char)g_phase, (int)g_lost, (char)g_why);
+  text(&fonts::Font0, TFT_DARKGREY, 4, 32, t);
   const int l = lamp.level;
   if (l) snprintf(t, sizeof(t), "%d", l);
   else snprintf(t, sizeof(t), "OFF");
@@ -362,6 +385,8 @@ static void backlight() {
   if (v != now) M5.Display.setBrightness(now = v);
 }
 
+// Kept over a restart by the program itself, so that the light stays as it was.
+static RTC_NOINIT_ATTR uint32_t s_keepMagic, s_keepLevel;
 void setup() {
   auto cfg = M5.config();
   cfg.internal_mic = false;
@@ -374,6 +399,8 @@ void setup() {
   cv.createSprite(240, 135);
   g_low = esp_reset_reason() == ESP_RST_BROWNOUT;
   lamp.held = g_low;
+  if (esp_reset_reason() == ESP_RST_SW && s_keepMagic == 0x4C414D50 && s_keepLevel <= 10) lamp.set((int)s_keepLevel);
+  s_keepMagic = 0;
   g_mux = xSemaphoreCreateMutex();
   g_rx = (char *)malloc(RXCAP + 1);
   const uint64_t m = ESP.getEfuseMac();
@@ -442,6 +469,11 @@ void loop() {
     snprintf(g_cmd, sizeof(g_cmd), "/k/light?l=%d", lamp.mine);
   }
   light(lamp.level);
+  if (g_beat && millis() - g_beat > 150000) {  // the Bluetooth part hangs
+    s_keepLevel = lamp.level;
+    s_keepMagic = 0x4C414D50;
+    ESP.restart();
+  }
   // link it anew (another Tab5): both buttons 3 s
   static uint32_t both = 0;
   if (M5.BtnA.isPressed() && M5.BtnB.isPressed()) {

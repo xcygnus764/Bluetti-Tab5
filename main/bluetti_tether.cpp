@@ -274,12 +274,15 @@ static int on_gap(struct ble_gap_event *ev, void *) {
   return 0;
 }
 static bool s_fastAdv = false;
+static bool s_advMine = false;  // else the adverts are those of the link with Tab5s / StickS3s (dpc_server.h)
 static void adv(bool want, bool fast) {
   if (!s_synced) return;
   bool act = ble_gap_adv_active();
-  if (act && (!want || fast != s_fastAdv)) {
+  if (!act) s_advMine = false;
+  // Stopping the others' adverts here left a lost StickS3 without a way back.
+  if (act && s_advMine && (!want || fast != s_fastAdv)) {
     ble_gap_adv_stop();
-    act = false;
+    act = s_advMine = false;
   }
   if (!want || act || s_conn != BLE_HS_CONN_HANDLE_NONE) return;
   static const ble_uuid16_t U[] = {BLE_UUID16_INIT(0x1812)};
@@ -304,6 +307,7 @@ static void adv(bool want, bool fast) {
   uint8_t own = 0;
   ble_hs_id_infer_auto(0, &own);
   if (rc == 0) rc = ble_gap_adv_start(own, nullptr, BLE_HS_FOREVER, &p, on_gap, nullptr);
+  s_advMine = rc == 0;
   s_fastAdv = fast;
   static int lastRc = 0;
   if (rc != lastRc) {
@@ -808,7 +812,7 @@ void bluetti_tether_set_look(int i) {
   bluetti_tether_forget();  // the iPhone remembers the old kind: pair again
   if (s_started) {
     ble_svc_gap_device_appearance_set(LOOKS[i].code);
-    if (ble_gap_adv_active()) ble_gap_adv_stop();
+    if (s_advMine && ble_gap_adv_active()) ble_gap_adv_stop();
   }
   evlog("tether: shown as %s", LOOKS[i].name);
 }

@@ -10,6 +10,7 @@
 #include "bluetti_dongle.h"
 #include "bluetti_voice.h"
 #include "bluetti_tether.h"
+#include "bluetti_light.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "esp_mac.h"
@@ -63,6 +64,38 @@ struct Ecc {
   }
 };
 static Ecc s_ecc;
+// ---- StickS3 remotes: they call and ask, are never asked themselves ----
+#define STK_MAX 3
+#define STK_K 100  // Srv.k of a stick: STK_K + its place
+struct Stick { char id[8], key[33]; };
+static Stick s_stk[STK_MAX];
+static volatile int s_nstk = 0;
+static volatile bool s_stkSave = false;
+static volatile int s_lightWant = -1, s_hotWant = 0;  // done by the UI loop (flash writes)
+static void stkLoad() {
+  char b[STK_MAX * 48] = "";
+  size_t n = sizeof(b);
+  nvs_handle_t h;
+  if (nvs_open("dpc", NVS_READONLY, &h) != ESP_OK) return;
+  if (nvs_get_str(h, "stk", b, &n) != ESP_OK) b[0] = 0;
+  nvs_close(h);
+  for (char *p = b; *p && s_nstk < STK_MAX;) {
+    Stick t = {};
+    if (sscanf(p, "%6[0-9A-F]:%32[0-9a-f]", t.id, t.key) == 2 && strlen(t.key) == 32) { s_stk[s_nstk] = t; s_nstk = s_nstk + 1; }
+    char *c = strchr(p, ',');
+    if (!c) break;
+    p = c + 1;
+  }
+}
+static void stkSave() {
+  char b[STK_MAX * 48] = "";
+  for (int i = 0; i < s_nstk; i++) snprintf(b + strlen(b), sizeof(b) - strlen(b), "%s:%s,", s_stk[i].id, s_stk[i].key);
+  nvs_handle_t h;
+  if (nvs_open("dpc", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_str(h, "stk", b);
+  nvs_commit(h);
+  nvs_close(h);
+}
 static void toHex(const uint8_t *d, int n, char *o) { for (int i = 0; i < n; i++) snprintf(o + i * 2, 3, "%02x", d[i]); }
 static bool fromHex(const char *s, uint8_t *d, int n) {
   for (int i = 0; i < n; i++) {
@@ -83,7 +116,7 @@ struct Srv {  // one device linked to us
   uint32_t seq;
   char q[400];
 };
-#define SRV_MAX 4
+#define SRV_MAX 8
 static Srv *s_srv = nullptr;  // PSRAM
 static uint16_t s_hvData, s_hvState, s_hvReq, s_hvRsp;
 static volatile int s_wPhase = 0;       // the pairing page: 0 closed, 1 open, 2 somebody asks, 3 linked, 4 refused
@@ -93,6 +126,32 @@ static char s_wState[136] = "2";        // what the caller reads: "0" + our publ
 static char s_wIn[200];                 // what it wrote
 static char s_wId[8], s_wKey[33], s_wCode[8];
 static bool s_svcOk = false, s_peerAdv = false;
+static bool s_wStick = false;  // the one that asks is a stick
+int bluetti_peer_sticks(void) { return s_nstk; }
+const char *bluetti_peer_stick(int i, bool *linked) {
+  *linked = false;
+  for (int j = 0; s_srv && j < SRV_MAX; j++) if (s_srv[j].conn != BLE_HS_CONN_HANDLE_NONE && s_srv[j].k == STK_K + i) *linked = true;
+  return s_stk[i].id;
+}
+static int stkLinks() {
+  int n = 0;
+  for (int j = 0; s_srv && j < SRV_MAX; j++) if (s_srv[j].conn != BLE_HS_CONN_HANDLE_NONE && s_srv[j].k >= STK_K) n++;
+  return n;
+}
+void bluetti_peer_stick_forget(int i) {
+  if (i < 0 || i >= s_nstk) return;
+  uint16_t c[SRV_MAX];
+  int n = 0;
+  taskENTER_CRITICAL(&s_mux);
+  for (int j = 0; s_srv && j < SRV_MAX; j++) if (s_srv[j].conn != BLE_HS_CONN_HANDLE_NONE && s_srv[j].k >= STK_K) c[n++] = s_srv[j].conn;
+  for (int j = i; j + 1 < s_nstk; j++) s_stk[j] = s_stk[j + 1];
+  s_nstk = s_nstk - 1;
+  taskEXIT_CRITICAL(&s_mux);
+  while (n) ble_gap_terminate(c[--n], BLE_ERR_REM_USER_CONN_TERM);  // the others come back by themselves
+  s_stkSave = true;
+  bump();
+}
+bool bluetti_peer_is_stick(void) { return s_wStick; }
 
 static Srv *srvOf(uint16_t conn, bool make) {
   if (!s_srv) return nullptr;
@@ -110,7 +169,7 @@ static Srv *srvOf(uint16_t conn, bool make) {
 }
 static void srvGone(uint16_t conn) {
   taskENTER_CRITICAL(&s_mux);
-  if (Srv *s = srvOf(conn, false)) { memset(s, 0, sizeof(Srv)); s->conn = BLE_HS_CONN_HANDLE_NONE; s->k = -1; }
+  if (Srv *s = srvOf(conn, false)) { if (s->k >= STK_K) bump(); memset(s, 0, sizeof(Srv)); s->conn = BLE_HS_CONN_HANDLE_NONE; s->k = -1; }
   taskEXIT_CRITICAL(&s_mux);
 }
 enum { V_DATA = 1, V_STATE, V_REQ, V_RSP };
@@ -131,7 +190,7 @@ static int srv_access(uint16_t conn, uint16_t, struct ble_gatt_access_ctxt *c, v
   b[n] = 0;
   taskENTER_CRITICAL(&s_mux);
   if (id == V_DATA) {
-    if (s_wPhase == 1 && s_wMade && !s_wGot && n < (int)sizeof(s_wIn) && !strncmp(b, "DT1\n", 4)) {
+    if (s_wPhase == 1 && s_wMade && !s_wGot && n < (int)sizeof(s_wIn) && (!strncmp(b, "DT1\n", 4) || !strncmp(b, "DS1\n", 4))) {
       memcpy(s_wIn, b, n + 1);
       s_wGot = true;
     }
@@ -207,7 +266,7 @@ static void advTick(int64_t now) {
   const bool fast = s_wPhase == 1 && s_wMade;
   for (int k = 0; k < s_nreg; k++)
     if (s_reg[k].tab && hasKey(s_reg[k]) && s_reg[k].conn == BLE_HS_CONN_HANDLE_NONE && !peer_calls(myId(), s_reg[k].id)) want = true;
-  want = (want || fast) && !bluetti_ble_is_quiet();
+  want = (want || fast || stkLinks() < s_nstk) && !bluetti_ble_is_quiet();
   if (want && !s_peerAdv && ble_gap_adv_active()) {  // the iPhone helper's: there is only one
     static bool told = false;
     if (!told) evlog("Tab5 link: waiting, the iPhone helper (Bluetooth way) is advertising");
@@ -300,6 +359,69 @@ static int answer(char *path, char *b, int n) {
   }
   return snprintf(b, n, "{\"ok\":false}");
 }
+// What the stick shows, one line each: this Tab5, then every unit seen from here.
+//   T <number> <hour, -1 unknown> <on the hotspot> <Siri can be asked> <Siri's state> <external light 0-10>
+//   U <code> <label> <soc> <connected> <in W> <out W> <AC> <DC> <model>
+static int stickAll(char *b, int n) {
+  const time_t now = time(nullptr);
+  struct tm t = {};
+  localtime_r(&now, &t);
+  int o = snprintf(b, n, "T %d %d %d %d %d %d\n", bluetti_tab_no_saved(), now > 1700000000 ? t.tm_hour : -1, bluetti_tether_on_hotspot() ? 1 : 0,
+                   bluetti_dongle_hfree_ready() ? 1 : 0, bluetti_dongle_siri_state(), bluetti_light_get());
+  static bluetti_live_t L;
+  for (int i = 0; i < BLUETTI_MAX_UNITS && o < n - 96; i++) {
+    if (!bluetti_ble_slot_valid(i)) continue;
+    bluetti_ble_get_live(i, &L);
+    const bool c = L.isCharger;
+    o += snprintf(b + o, n - o, "U %d %d %d %d %d %d %d %d %s\n", i, i + 1, L.soc, L.connected ? 1 : 0,
+                  c ? (L.cgAltW > 0 ? L.cgAltW : 0) + L.cgSolarW : L.acIn + L.dcIn, c ? (L.cgOutW > 0 ? L.cgOutW : 0) : L.acOut + L.dcOut,
+                  c ? -1 : (int)L.acOn, c ? -1 : (int)L.dcOn, L.model[0] ? L.model : "-");
+  }
+  static dpc_unit_t u[DPC_UNITS];
+  for (int k = 0; k < s_nreg; k++) {
+    if (s_reg[k].net != DPC_NET_BLE && s_reg[k].net != DPC_NET_WIFI) continue;
+    const int nu = bluetti_dpc_units(k, u, DPC_UNITS);
+    for (int j = 0; j < nu && o < n - 96; j++)
+      o += snprintf(b + o, n - o, "U %d %s-%d %d %d %d %d %d %d %s\n", 1000 + k * 100 + u[j].st, bluetti_dpc_tag(k), u[j].st, u[j].soc, u[j].connected ? 1 : 0,
+                    u[j].acIn + u[j].dcIn, u[j].acOut + u[j].dcOut, u[j].ac, u[j].dc, u[j].model[0] ? u[j].model : "-");
+  }
+  return o;
+}
+static int stickAnswer(char *path, char *b, int n) {
+  if (!strncmp(path, "/k/all", 6)) return stickAll(b, n);
+  const int on = peer_arg(path, "on", 0);
+  if (!strncmp(path, "/k/ac?", 6) || !strncmp(path, "/k/dc?", 6)) {
+    const bool ac = path[3] == 'a';
+    const int c = peer_arg(path, "c", -1);
+    if (c >= 1000) return snprintf(b, n, bluetti_dpc_switch((c - 1000) / 100, (c - 1000) % 100, ac, on != 0) ? "ok" : "no");
+    if (c < 0 || c >= BLUETTI_MAX_UNITS || !bluetti_ble_slot_valid(c)) return snprintf(b, n, "no");
+    static bluetti_live_t L;
+    bluetti_ble_get_live(c, &L);
+    if (!L.connected || L.isCharger) return snprintf(b, n, "no");
+    if ((ac ? L.acOn : L.dcOn) != (on != 0)) {
+      bluetti_ble_set_output(c, ac ? 0 : 1, on != 0);
+      ui_event_output(c, ac ? 0 : 1, on != 0, "stick");
+    }
+    return snprintf(b, n, "ok");
+  }
+  if (!strncmp(path, "/k/light?", 9)) {
+    const int l = peer_arg(path, "l", 0);
+    s_lightWant = l < 0 ? 0 : l > 10 ? 10 : l;
+    return snprintf(b, n, "ok");
+  }
+  if (!strncmp(path, "/k/hot?", 7)) {
+    if (!bluetti_dongle_hfree_ready()) return snprintf(b, n, "no");
+    evlog("stick: hotspot %s asked for", on ? "on" : "off");
+    s_hotWant = on ? 1 : 2;
+    return snprintf(b, n, "ok");
+  }
+  return snprintf(b, n, "no");
+}
+static void peerUiTick() {  // from bluetti_dpc_tick
+  if (s_stkSave) { s_stkSave = false; stkSave(); }
+  if (const int l = s_lightWant; l >= 0) { s_lightWant = -1; if (l != bluetti_light_get()) { bluetti_light_set(l); evlog("stick: external light %d", l); } }
+  if (const int w = s_hotWant) { s_hotWant = 0; if (w == 1) bluetti_dongle_siri(); else bluetti_tether_share_off(); }
+}
 static bool srvSend(uint16_t conn, const char *b, int n) {
   int m = ble_att_mtu(conn) - 3;
   if (m < 20) m = 20;
@@ -361,19 +483,30 @@ static void srvTick(int64_t now) {
         for (int c = 0; c < 16; c++) d |= want[c] ^ mac[c];
         if (!d) who = k;
       }
+    if (seq > s.seq && who < 0)
+      for (int k = 0; k < s_nstk && who < 0; k++) {
+        if (s.k >= 0 && s.k != STK_K + k) continue;
+        char msg[440], want[17];
+        snprintf(msg, sizeof(msg), "%s %lu %s", s.nonce, seq, path);
+        hmac16(s_stk[k].key, msg, want);
+        int d = 0;
+        for (int c = 0; c < 16; c++) d |= want[c] ^ mac[c];
+        if (!d) who = STK_K + k;
+      }
     const uint16_t conn = s.conn;
     if (who < 0) {  // refused: an empty answer
       const int l = snprintf(out, 32, "R %lu 0\n", seq);
       srvSend(conn, out, l);
       continue;
     }
+    if (s.k != who && who >= STK_K) { evlog("stick %s linked", s_stk[who - STK_K].id); s.k = who; bump(); }
     s.k = who;
     s.seq = seq;
-    const int bn = answer(path, out + 32, RX_MAX - 64);
+    const int bn = who >= STK_K ? stickAnswer(path, out + 32, RX_MAX - 64) : answer(path, out + 32, RX_MAX - 64);
     const int hn = snprintf(q, sizeof(q), "R %lu %d\n", seq, bn);
     memcpy(out + 32 - hn, q, hn);
     srvSend(conn, out + 32 - hn, hn + bn);
-    adopt(who, conn);
+    if (who < STK_K) adopt(who, conn);
   }
 }
 
@@ -404,12 +537,13 @@ static void waitTick(int64_t now) {
   if (s_wPhase == 1 && s_wGot) {
     char id[8] = "", hex[140] = "";
     uint8_t p[65];
-    const bool ok = sscanf(s_wIn, "DT1 %6[0-9A-F] %130[0-9a-f]", id, hex) == 2 && strlen(id) == 6 && fromHex(hex, p, 65) && s_ecc.share(p, false, s_wKey, s_wCode);
+    const bool ok = sscanf(s_wIn + 3, " %6[0-9A-F] %130[0-9a-f]", id, hex) == 2 && strlen(id) == 6 && fromHex(hex, p, 65) && s_ecc.share(p, false, s_wKey, s_wCode);
     if (!ok) { s_wGot = false; evlog("Tab5 link: pairing not understood"); return; }
     memcpy(s_wId, id, sizeof(s_wId));
+    s_wStick = s_wIn[1] == 'S';
     s_wAt = now;
     s_wPhase = 2;
-    evlog("Tab5 %s asks to be linked", s_wId);
+    evlog("%s %s asks to be linked", s_wStick ? "stick" : "Tab5", s_wId);
     bump();
   }
   if (s_wPhase == 2 && now - s_wAt > 60000000LL) bluetti_peer_answer(false);
@@ -422,8 +556,20 @@ const char *bluetti_peer_my_id(void) { return myId(); }
 void bluetti_peer_answer(bool yes) {
   if (s_wPhase != 2) return;
   int k = regOf(s_wId);
-  if (yes && k < 0 && s_nreg >= DPC_MAX) yes = false;
-  if (yes) {
+  if (s_wStick) {
+    int i = 0;
+    while (i < s_nstk && strcmp(s_stk[i].id, s_wId)) i++;
+    if (i >= STK_MAX) yes = false;
+    if (yes) {
+      taskENTER_CRITICAL(&s_mux);
+      memcpy(s_stk[i].id, s_wId, sizeof(s_wId));
+      memcpy(s_stk[i].key, s_wKey, sizeof(s_wKey));
+      if (i == s_nstk) s_nstk = i + 1;
+      taskEXIT_CRITICAL(&s_mux);
+      s_stkSave = true;
+    }
+  } else if (yes && k < 0 && s_nreg >= DPC_MAX) yes = false;
+  if (yes && !s_wStick) {
     if (k >= 0 && s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_reg[k].conn, BLE_ERR_REM_USER_CONN_TERM);
     keepReg(s_wId, freeNum(k), s_wKey, true);
     s_saveWant = true;
@@ -431,7 +577,7 @@ void bluetti_peer_answer(bool yes) {
   taskENTER_CRITICAL(&s_mux);
   strcpy(s_wState, yes ? "1" : "2");
   taskEXIT_CRITICAL(&s_mux);
-  evlog("Tab5 %s: %s", s_wId, yes ? "linked" : "refused");
+  evlog("%s %s: %s", s_wStick ? "stick" : "Tab5", s_wId, yes ? "linked" : "refused");
   s_wPhase = yes ? 3 : 4;
   bump();
 }

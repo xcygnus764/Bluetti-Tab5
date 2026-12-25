@@ -910,3 +910,19 @@ JA.update({
 "Tab5 %s asks to be linked": "Tab5 %s から連携の申し込み",
 "This Tab5: %s": "この Tab5：%s",
 })
+JA.update({
+"LINK TAB5s / STICKS3": "ほかの Tab5・stick と連携",
+"other Tab5s and the StickS3 remote, without any Wi-Fi": "Bluetooth で直接つなぎます。Wi-Fi は不要",
+"other Tab5s, StickS3 remotes and standalone CoreS3s, over Bluetooth": "ほかの Tab5・stick のリモコン・単体版の CoreS3（Bluetooth で直接）",
+"StickS3 %s asks to be linked": "stick %s から連携の申し込み",
+"Is the same number on the stick?": "stick にも同じ番号が出ていますか？",
+"Linked. The units appear on the stick in a moment.": "連携しました。まもなく stick に号機が出ます。",
+"StickS3 remote: hold its big button now": "stick：大きいボタンを長押し",
+"STICKS3 REMOTE": "stick のリモコン",
+"Program: remote for the units": "プログラム：号機のリモコン",
+"SWITCH TO STICKS3 REMOTE": "stick リモコンへ切替",
+"Done. Press the stick's side button once.": "完了。stick の横のボタンを 1 回押してください。",
+"Erases the program now on the stick. Write the remote?": "stick の今のプログラムを消します。リモコンを書き込みますか？",
+"4. Then link it: SETTINGS > LINK TAB5s / STICKS3 > LINK A TAB5, and follow the stick's screen.": "4. 設定の「ほかの Tab5・stick と連携」→「Tab5 を連携する」を開き、stick の画面の案内どおりに。",
+})
+BIG.append("STICKS3 REMOTE")

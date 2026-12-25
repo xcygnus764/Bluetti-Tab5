@@ -137,5 +137,9 @@ const char *bluetti_peer_code(void);     // the six digits, the same on both
 const char *bluetti_peer_from(void);
 const char *bluetti_peer_my_id(void);
 void bluetti_peer_answer(bool yes);
+bool bluetti_peer_is_stick(void);        // the one that asks is a StickS3 remote
+int bluetti_peer_sticks(void);           // registered StickS3 remotes
+const char *bluetti_peer_stick(int i, bool *linked);
+void bluetti_peer_stick_forget(int i);
 int bluetti_peer_cells_wanted(void);     // slot whose cells another Tab5 looks at, -1 none
 unsigned bluetti_dpc_sig(void);  // changes whenever anything shown above changes

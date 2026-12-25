@@ -190,11 +190,12 @@ int bluetti_dpc_unlinked(void) {  // those this Tab5 has to call (it listens for
     if (!(s_reg[k].tab && !peer_calls(myId(), s_reg[k].id)) && hasKey(s_reg[k]) && s_reg[k].conn == BLE_HS_CONN_HANDLE_NONE) n++;
   return n;
 }
+static int stkLinks();
 int bluetti_dpc_links(void) {
   int n = 0;
   for (int k = 0; k < s_nreg; k++)
     if (s_reg[k].conn != BLE_HS_CONN_HANDLE_NONE || s_reg[k].linking) n++;
-  return n;
+  return n + stkLinks();
 }
 
 // ---------------- nearby CoreS3 adverts ----------------
@@ -1564,7 +1565,9 @@ void bluetti_dpc_forget(int k) {
   bump();
 }
 
+static void peerUiTick();
 void bluetti_dpc_tick(void) {  // UI loop: what the PSRAM-stack task may not do itself
+  peerUiTick();
   if (s_saveWant) {
     s_saveWant = false;
     saveList();
@@ -1579,6 +1582,7 @@ void bluetti_dpc_tick(void) {  // UI loop: what the PSRAM-stack task may not do 
 void bluetti_dpc_begin(void) {
   s_reg = (Reg *)heap_caps_calloc(DPC_MAX, sizeof(Reg), MALLOC_CAP_SPIRAM);
   s_body = (char *)heap_caps_malloc(RX_MAX, MALLOC_CAP_SPIRAM);
+  stkLoad();
   s_srv = (Srv *)heap_caps_calloc(SRV_MAX, sizeof(Srv), MALLOC_CAP_SPIRAM);
   if (!s_reg || !s_body || !s_srv) return;
   for (int i = 0; i < SRV_MAX; i++) { s_srv[i].conn = BLE_HS_CONN_HANDLE_NONE; s_srv[i].k = -1; }

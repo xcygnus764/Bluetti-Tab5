@@ -4952,7 +4952,7 @@ static void showSettings() {
         esp_restart();
       });
     }
-    row("LINK WITH OTHER TAB5s", "see and switch their units here, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
+    row("LINK TAB5s / STICKS3", "other Tab5s and the StickS3 remote, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
     row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
@@ -6178,7 +6178,7 @@ static void onSubFwYes(lv_event_t *) {
 static void onSubFwBack(lv_event_t *) { g_subAsk = false; showSettings(); }
 static void onSubFwKind(lv_event_t *) {  // sub unit <-> standalone CoreS3 program
   g_subAsk = false;
-  bluetti_subfw_set_kind((bluetti_subfw_kind() + 1) % 4);
+  bluetti_subfw_set_kind((bluetti_subfw_kind() + 1) % 5);
   bluetti_subfw_check();
   showSubFw();
 }
@@ -6193,14 +6193,16 @@ static void showSubFw() {
   const bool busy = bluetti_subfw_busy(), up = bluetti_relay_up(), wconn = bluetti_wifi_state() == BW_CONNECTED;
   const int latest = bluetti_subfw_latest();
   const bool solo = bluetti_subfw_kind() > 0;  // the standalone CoreS3 program, or
-  const bool stick = bluetti_subfw_kind() == 2;  // the StickS3 Wi-Fi relay
+  const bool srem = bluetti_subfw_kind() == 4;   // the StickS3 as a remote
+  const bool stick = bluetti_subfw_kind() == 2 || srem;  // the StickS3 Wi-Fi relay
   const bool c3r = bluetti_subfw_kind() == 3;    // the CoreS3 as one, with the dongle
   statusBar(scr);
   if (!busy) sidebar(scr, true);  // stay here while writing
-  lbl(scr, c3r ? "CORES3 RELAY" : stick ? "STICKS3 RELAY" : solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, c3r ? "CORES3 RELAY" : srem ? "STICKS3 REMOTE" : stick ? "STICKS3 RELAY" : solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   char t[96];
   if (c3r) snprintf(t, sizeof(t), "Program: relay with the USB dongle");
+  else if (srem) snprintf(t, sizeof(t), "Program: remote for the units");
   else if (stick) snprintf(t, sizeof(t), "Program: Wi-Fi relay for the M5StickS3");
   else if (solo) snprintf(t, sizeof(t), "Program: standalone CoreS3 (%s)", "beta");  // only published there so far
   else snprintf(t, sizeof(t), "Sub unit: %s", busy ? "-" : up ? "running" : "no answer");
@@ -6212,7 +6214,7 @@ static void showSubFw() {
   }
   if (!busy) {  // which program to write
     lv_obj_t *kb = panel(scr, 900, 50, 380, 64, 0x0C141B, C_PANEL_BD);
-    lv_obj_center(lbl(kb, c3r ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
+    lv_obj_center(lbl(kb, c3r ? "SWITCH TO STICKS3 REMOTE" : srem ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
     clk(kb, onSubFwKind, LV_EVENT_CLICKED, nullptr);
   }
 
@@ -6225,7 +6227,8 @@ static void showSubFw() {
     case SUBFW_WRITE: snprintf(t, sizeof(t), "3/4  Writing...  (do not unplug)"); break;
     case SUBFW_VERIFY: snprintf(t, sizeof(t), "4/4  Checking what was written..."); break;
     case SUBFW_DONE:
-      if (stick) snprintf(t, sizeof(t), "Done. Press the stick's side button once: it starts as a relay.");
+      if (srem) snprintf(t, sizeof(t), "Done. Press the stick's side button once.");
+      else if (stick) snprintf(t, sizeof(t), "Done. Press the stick's side button once: it starts as a relay.");
       else if (solo) snprintf(t, sizeof(t), "Done. Press the CoreS3 reset button once if it does not start.");
       else if (up) snprintf(t, sizeof(t), "Done. The sub unit is running.");
       else snprintf(t, sizeof(t), "Written. Waiting for the CoreS3 to start...");
@@ -6261,6 +6264,7 @@ static void showSubFw() {
   };
   if (g_subAsk) {
     lbl(scr, c3r ? "The BLUETTI program on this CoreS3 is replaced. Write the relay?"
+             : srem ? "Erases the program now on the stick. Write the remote?"
              : stick ? "Erases the door remote on the stick. Write the relay program?"
              : solo ? "Write the standalone program? Its settings on the CoreS3 stay."
                   : "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
@@ -6289,7 +6293,7 @@ static void showSubFw() {
       "2. Connect the CoreS3 to the Tab5 USB-A with a data cable, then press WRITE.",
       "Not found? Hold its reset button about 3 s until the green light comes on, WRITE again.",
       "3. Then unplug the cable, put the dongle on the CoreS3 and give it power."};
-  for (int i = 0; i < 4; i++) lbl(scr, c3r ? helpC[i] : stick ? helpS[i] : help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
+  for (int i = 0; i < 4; i++) lbl(scr, c3r ? helpC[i] : srem && i == 3 ? "4. Then link it: SETTINGS > LINK TAB5s / STICKS3 > LINK A TAB5, and follow the stick's screen." : stick ? helpS[i] : help[i], C_DIM, CELL_FONT, 250, 430 + i * 34);
 
   lv_obj_t *back = panel(scr, 250, 610, 240, 64, 0x0C141B, C_PANEL_BD);
   lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
@@ -6560,10 +6564,10 @@ static void showPeer() {
   lbl(scr, "LINK A TAB5", C_CYAN, &lv_font_montserrat_48, 250, 56);
   char t[64];
   if (ph == 2) {
-    snprintf(t, sizeof(t), "Tab5 %s asks to be linked", bluetti_peer_from());
+    snprintf(t, sizeof(t), bluetti_peer_is_stick() ? "StickS3 %s asks to be linked" : "Tab5 %s asks to be linked", bluetti_peer_from());
     lbl(scr, t, C_LIGHT, &lv_font_montserrat_28, 250, 150);
     lbl(scr, bluetti_peer_code(), C_CYAN, &lv_font_montserrat_48, 250, 220);
-    lbl(scr, "Is the same number on the other Tab5?", C_LIGHT, &lv_font_montserrat_28, 250, 310);
+    lbl(scr, bluetti_peer_is_stick() ? "Is the same number on the stick?" : "Is the same number on the other Tab5?", C_LIGHT, &lv_font_montserrat_28, 250, 310);
     for (int w = 0; w < 2; w++) {
       lv_obj_t *b = panel(scr, 250 + w * 340, 390, 310, 110, w ? 0x0C141B : 0x0A3A2A, w ? C_AMBER : C_GREEN);
       lv_obj_set_style_border_width(b, 2, 0);
@@ -6571,7 +6575,7 @@ static void showPeer() {
       clk(b, [](lv_event_t *e) { bluetti_peer_answer(lv_event_get_user_data(e) == nullptr); showPeer(); }, LV_EVENT_CLICKED, (void *)(intptr_t)w);
     }
   } else if (ph == 3 || ph == 4) {
-    lbl(scr, ph == 3 ? "Linked. Its units appear in ALL UNITS in a moment." : "Not linked.", ph == 3 ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 250, 150);
+    lbl(scr, ph == 3 ? bluetti_peer_is_stick() ? "Linked. The units appear on the stick in a moment." : "Linked. Its units appear in ALL UNITS in a moment." : "Not linked.", ph == 3 ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 250, 150);
   } else {
     lbl(scr, "1. Open this page on both Tab5s\n2. Tap the other one in the list, on one of the two\n3. Compare the number and tap YES on the other", C_LIGHT, &lv_font_montserrat_28, 250, 140);
     snprintf(t, sizeof(t), "This Tab5: %s", bluetti_peer_my_id());
@@ -6592,6 +6596,7 @@ static void showPeer() {
       clk(p, onDpcPairTap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
       shown++;
     }
+    lbl(scr, "StickS3 remote: hold its big button now", C_DIM, &lv_font_montserrat_28, 620, 280);
     if (!shown) lbl(scr, "Looking for the other Tab5...", C_AMBER, &lv_font_montserrat_28, 250, 350);
   }
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
@@ -6656,7 +6661,8 @@ static void onDpcSwitch(lv_event_t *e) {
 static void onDpcForget(lv_event_t *e) {
   int k = (int)(intptr_t)lv_event_get_user_data(e);
   if (g_dpcForget == k) {
-    bluetti_dpc_forget(k);
+    if (k >= 50) bluetti_peer_stick_forget(k - 50);
+    else bluetti_dpc_forget(k);
     g_dpcForget = -1;
   } else {
     g_dpcForget = k;
@@ -6680,7 +6686,7 @@ static void showDpc() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "LINKED DEVICES", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  lbl(scr, "other Tab5s and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
+  lbl(scr, "other Tab5s, StickS3 remotes and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
   const char *sm = bluetti_dpc_switch_msg();
   if (sm[0]) lbl(scr, sm, C_DIM, &lv_font_montserrat_20, 760, 74);
   lv_obj_t *box = lv_obj_create(scr);
@@ -6692,10 +6698,21 @@ static void showDpc() {
   lv_obj_set_style_radius(box, 0, 0);
   lv_obj_set_scroll_dir(box, LV_DIR_VER);
   int nc = bluetti_dpc_count();
-  if (nc == 0)
+  int y = 0;
+  for (int i = 0; i < bluetti_peer_sticks(); i++) {  // StickS3 remotes
+    bool ln = false;
+    char h[48];
+    snprintf(h, sizeof(h), "StickS3 %s", bluetti_peer_stick(i, &ln));
+    lbl(box, h, C_LIGHT, &lv_font_montserrat_28, 0, y + 6);
+    lbl(box, ln ? "Bluetooth" : "not in reach", ln ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 420, y + 12);
+    lv_obj_t *fg = panel(box, 820, y, 170, 48, 0x0C141B, g_dpcForget == 50 + i ? C_AMBER : C_PANEL_BD);
+    lv_obj_center(lbl(fg, g_dpcForget == 50 + i ? "TAP AGAIN" : "FORGET", g_dpcForget == 50 + i ? C_AMBER : C_DIM, &lv_font_montserrat_20, 0, 0));
+    clk(fg, onDpcForget, LV_EVENT_CLICKED, (void *)(intptr_t)(50 + i));
+    y += 64;
+  }
+  if (nc == 0 && !bluetti_peer_sticks())
     lbl(box, "Nothing linked yet.\nTab5: LINK A TAB5 below, on both.\nCoreS3: Wi-Fi > TAB5 on it, then tap it in DEVICE > NEARBY.", C_DIM,
         &lv_font_montserrat_20, 0, 10);
-  int y = 0;
   for (int k = 0; k < nc; k++) {
     dpc_net_t net = bluetti_dpc_net(k);
     bool on = net == DPC_NET_BLE || net == DPC_NET_WIFI;

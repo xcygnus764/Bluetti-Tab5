@@ -2733,7 +2733,7 @@ void bluetti_ble_remote_heard(const uint8_t *mac, uint8_t type, int rssi, const 
 // scan stops too while others use the net through us: scan_off_check()).
 bool bluetti_ble_wifi_free(void) { return s_wifiFree; }
 static void wifi_free_check(void) {
-  bool f = s_dgGood && !bluetti_dpc_count() && !bluetti_obd_links() && !bluetti_tether_links();
+  bool f = s_dgGood && !bluetti_dpc_count() && !bluetti_peer_sticks() && !bluetti_obd_links() && !bluetti_tether_links();
   int n = 0;
   for (int i = 0; i < BLUETTI_MAX_UNITS && f; i++) {
     if (L[i].in_use && !L[i].relay) f = false;

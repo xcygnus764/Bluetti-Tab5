@@ -187,7 +187,7 @@ class HfpCore {
     }
   }
   void said_(const char *s) {
-    if (st == GREET && log && (!strncmp(s, "+BRSF", 5) || !strcmp(s, "OK") || !strcmp(s, "ERROR"))) { char m[32]; snprintf(m, sizeof(m), "heard %.20s, step", s); log(m, step); t0 = now; }
+    if (st == GREET && log && (!strncmp(s, "+BRSF", 5) || !strcmp(s, "OK") || !strcmp(s, "ERROR"))) { char m[40]; snprintf(m, sizeof(m), "heard %.20s, step", s); log(m, step); t0 = now; }
     const bool ok = !strcmp(s, "OK"), no = !strcmp(s, "ERROR") || !strncmp(s, "+CME", 4);
     if (!strncmp(s, "+BVRA:", 6) && st == SIRI) {
       const bool on = strchr(s, '1') != nullptr;

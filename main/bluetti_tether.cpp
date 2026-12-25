@@ -497,6 +497,25 @@ static void task(void *) {
       const bool hfr = bluetti_dongle_hfree_ready();  // works with the sharing switched off too
       static bool mine = false;
       vl.wait = hfr ? 25000 : 45000;
+      static OffLogic ol;
+      static bool olInit = false, mineOff = false;
+      if (!olInit) { olInit = true; ol.due = bluetti_voice_due(); }
+      const bool offOn = hfr && bluetti_voice_home_off();
+      const bool onPhone = online && bluetti_wifi_slot() == 1, siriOn = mine && bluetti_dongle_siri_state() == 3;
+      if ((onPhone || siriOn) && !mineOff) { if (!ol.due) bluetti_voice_set_due(true); ol.used(); }
+      if (mineOff && !bluetti_dongle_siri_busy()) {
+        mineOff = false;
+        const int r = bluetti_dongle_siri_state();
+        if (r == 3) { ol.done(); bluetti_voice_set_due(false); evlog("tether: at home, the iPhone was asked to stop sharing"); }
+        else if (r == 5) ol.away(ms);
+      }
+      const bool onHome = online && bluetti_wifi_slot() == 0 && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0;
+      if (ol.step(ms, onHome && !cable, offOn && !bluetti_dongle_siri_busy() && !in.paused && bluetti_ota_state() != OTA_UPDATING)) {
+        evlog("tether: the home Wi-Fi holds: sharing off (try %d)", ol.tries);
+        mine = false;
+        mineOff = true;
+        bluetti_dongle_siri(true, true);
+      }
       if (mine) {  // how that call went
         const int r = bluetti_dongle_siri_state();
         if (r == 5) { mine = false; vl.away(ms); }
@@ -788,7 +807,7 @@ void bluetti_tether_forget(void) {
 }
 void bluetti_tether_pause(bool on) {  // called about once a second
   s_pause = on;
-  if (bluetti_wifi_mode() >= 4 || bluetti_dongle_way() || (bluetti_voice_auto() && bluetti_dongle_hfree())) start_task();
+  if (bluetti_wifi_mode() >= 4 || bluetti_dongle_way() || ((bluetti_voice_auto() || bluetti_voice_home_off()) && bluetti_dongle_hfree())) start_task();
 }
 bool bluetti_tether_on_hotspot(void) { return s_onHs; }
 void bluetti_tether_go_home(void) { s_goHome = true; }

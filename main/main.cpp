@@ -4963,6 +4963,13 @@ static void showSettings() {
         lv_obj_align(lbl(p, bluetti_voice_auto() ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
       }
     }
+    if (dg.state == DG_READY && dg.paired && bluetti_dongle_hfree()) {
+      p = setRow(list, y, "SHARING OFF AT HOME", "after 1 minute on the home Wi-Fi Siri switches it off, silently", C_LIGHT, false, [](lv_event_t *) {
+        bluetti_voice_set_home_off(!bluetti_voice_home_off());
+        showSettings();
+      });
+      lv_obj_align(lbl(p, bluetti_voice_home_off() ? "ON" : "OFF", bluetti_voice_home_off() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    }
     if (dg.state == DG_READY && dg.paired) {  // the same over the dongle, as a headset does it
       const int ss = bluetti_dongle_siri_state();
       p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, then asks for the hotspot by voice  (trial)", C_LIGHT, false, [](lv_event_t *) {
@@ -7630,7 +7637,8 @@ static void showDongle() {
     clk(tetherBtn(scr, 250, 190, 240, "PAIR IPHONE", d.pairing ? C_GREEN : C_CYAN, !d.paired), [](lv_event_t *) { bluetti_dongle_pair(); },
         LV_EVENT_CLICKED, nullptr);
     if (d.paired && hfr) {
-      clk(tetherBtn(scr, 506, 190, 330, "CALL SIRI", C_CYAN, true), [](lv_event_t *) { bluetti_dongle_siri(); }, LV_EVENT_CLICKED, nullptr);
+      clk(tetherBtn(scr, 506, 190, 330, "SHARING ON", C_GREEN, true), [](lv_event_t *) { bluetti_dongle_siri(); }, LV_EVENT_CLICKED, nullptr);
+      clk(tetherBtn(scr, 852, 190, 330, "SHARING OFF", C_AMBER, true), [](lv_event_t *) { bluetti_dongle_siri(false, true); }, LV_EVENT_CLICKED, nullptr);
       clk(tetherBtn(scr, 952, 648, 308, "FORGET (HOLD)", C_AMBER, false), [](lv_event_t *) { bluetti_dongle_forget(); }, LV_EVENT_LONG_PRESSED, nullptr);
     } else if (d.paired) {
       clk(tetherBtn(scr, 506, 190, 330, d.on ? "LINK BY ITSELF: ON" : "LINK BY ITSELF: OFF", d.on ? C_GREEN : C_GRAY, false),

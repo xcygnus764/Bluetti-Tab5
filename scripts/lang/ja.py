@@ -856,3 +856,8 @@ JA.update({
 "1. If the iPhone already lists this Tab5: Settings > Bluetooth > (i) > Forget This Device.": "1. iPhone に前の登録があれば先に消す：設定 → Bluetooth → ⓘ →「このデバイスの登録を解除」",
 "2. PAIR IPHONE, keep Settings > Bluetooth open on the iPhone, then tap the iPhone in the list here. Compare the number and press YES on both.": "2.「ペアリング」を押し、iPhone の 設定 → Bluetooth を開いたまま、この画面の一覧で iPhone を選ぶ。番号が同じなら両方で「はい」",
 })
+JA.update({
+"SHARING ON": "共有をオン", "SHARING OFF": "共有をオフ",
+"SHARING OFF AT HOME": "家に着いたら共有をオフ",
+"after 1 minute on the home Wi-Fi Siri switches it off, silently": "自宅の Wi-Fi に 1 分つながったら、Siri に無音で頼みます",
+})

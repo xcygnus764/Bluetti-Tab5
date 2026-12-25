@@ -40,3 +40,21 @@ struct VoiceLogic {
     return true;
   }
 };
+// Sharing off again at home: the phone's Wi-Fi was used (or Siri switched it on), and now the
+// home Wi-Fi has held for a minute. Once; again only when that did not work.
+struct OffLogic {
+  bool due = false;  // the sharing may be on (kept over a restart by the owner)
+  int64_t homeAt = -1, rest = 0;
+  int tries = 0, misses = 0;
+  void used() { due = true; tries = misses = 0; rest = 0; homeAt = -1; }
+  void done() { due = false; }
+  void away(int64_t ms) { if (tries) tries--; misses++; rest = ms + (misses > 10 ? 600000 : 120000); }
+  bool step(int64_t ms, bool onHome, bool enabled) {
+    if (!onHome) { homeAt = -1; return false; }
+    if (homeAt < 0) homeAt = ms;
+    if (!enabled || !due || tries >= 3 || ms < rest || ms - homeAt < 60000) return false;
+    tries++;
+    rest = ms + 120000;
+    return true;
+  }
+};

@@ -22,5 +22,10 @@ int main() {
   v = VoiceLogic(); v.wait = 25000; T(run(v, ms, 25, true) == 0 && run(v, ms, 2, true) == 1); v.away(ms); T(run(v, ms, 50, true) == 0 && run(v, ms, 12, true) == 1);  // not near: once a minute, no call used up
   for (int k = 0; k < 60; k++) { v.away(ms); run(v, ms, 61, true); } v.away(ms); T(run(v, ms, 170, true) == 0 && run(v, ms, 12, true) == 1); v.here();
   T(run(v, ms, 170, true) == 0 && run(v, ms, 15, true) == 1);
+  { OffLogic o; int64_t t = 1000; auto go = [&](int s, bool home, bool en = true) { int n = 0; for (int i = 0; i < s; i++, t += 1000) n += o.step(t, home, en); return n; };
+    T(go(600, true) == 0); o.used(); T(go(600, false) == 0); T(go(59, true) == 0 && go(5, true) == 1); o.done(); T(go(4000, true) == 0);   // once
+    o.used(); T(go(50, true) + go(1, false) + go(50, true) == 0);                                                                       // driving by
+    T(go(5000, true) == 3); o.used(); T(go(300, true, false) == 0);                                                                     // three tries; switched off
+    o = OffLogic(); o.used(); int n = 0; for (int k = 0; k < 7200; k++, t += 1000) if (o.step(t, true, true)) { n++; o.away(t); } T(n >= 18 && n <= 25); }
   puts(bad ? "FAILED" : "voice all OK"); return bad != 0;
 }

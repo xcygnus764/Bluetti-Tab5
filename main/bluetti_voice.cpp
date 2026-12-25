@@ -56,6 +56,11 @@ void bluetti_voice_mark(void) { s_at = esp_timer_get_time() / 1000; }
 static volatile int s_auto = -1;
 bool bluetti_voice_auto(void) { if (s_auto < 0) s_auto = cfg("auto", 0); return s_auto == 1; }
 void bluetti_voice_set_auto(bool on) { s_auto = on; put("auto", on); ui_event(-1, on ? "voice: calls Siri by itself: on" : "voice: calls Siri by itself: off", ""); }
+static volatile int s_homeOff = -1;
+bool bluetti_voice_home_off(void) { if (s_homeOff < 0) s_homeOff = cfg("homeoff", 0); return s_homeOff == 1; }
+void bluetti_voice_set_home_off(bool on) { s_homeOff = on; put("homeoff", on); ui_event(-1, on ? "voice: sharing off at home: on" : "voice: sharing off at home: off", ""); }
+bool bluetti_voice_due(void) { return cfg("due", 0) == 1; }
+void bluetti_voice_set_due(bool on) { put("due", on); }
 int bluetti_voice_vol(void) { const int v = cfg("vol", 90); return v < 30 ? 30 : v > 100 ? 100 : v; }
 void bluetti_voice_set_vol(int p) { put("vol", p < 30 ? 30 : p > 100 ? 100 : p); }
 void bluetti_voice_hours(int *a, int *b) { *a = cfg("from", 22) % 24; *b = cfg("to", 7) % 24; }
@@ -71,28 +76,33 @@ bool bluetti_voice_quiet(void) {
 // "インターネット共有をオンにして", 16 kHz mu-law, HTS Voice "Mei" (see ota/voice/README.md)
 extern const uint8_t siri_cmd_start[] asm("_binary_siri_cmd_bin_start");
 extern const uint8_t siri_cmd_end[] asm("_binary_siri_cmd_bin_end");
-static void ask(void *) {
+extern const uint8_t siri_off_start[] asm("_binary_siri_off8_bin_start");  // "... オフにして", 8 kHz
+extern const uint8_t siri_off_end[] asm("_binary_siri_off8_bin_end");
+static void ask(void *arg) {
+  const bool off = arg != nullptr;
+  const uint8_t *src = off ? siri_off_start : siri_cmd_start;
+  const int up = off ? 6 : 3;
   bluetti_power_job(true);
-  const size_t n = siri_cmd_end - siri_cmd_start;
+  const size_t n = off ? siri_off_end - siri_off_start : siri_cmd_end - siri_cmd_start;
   bool ok = false;
-  if (int16_t *b = (int16_t *)heap_caps_malloc(n * 6, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) {
-    for (size_t i = 0; i < n; i++) {  // three for one, on a straight line
-      const int x = ulaw16(siri_cmd_start[i]), y = i + 1 < n ? ulaw16(siri_cmd_start[i + 1]) : 0;
-      for (int k = 0; k < 3; k++) b[i * 3 + k] = (int16_t)(x + (y - x) * k / 3);
+  if (int16_t *b = (int16_t *)heap_caps_malloc(n * up * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) {
+    for (size_t i = 0; i < n; i++) {  // 48 kHz, on a straight line between them
+      const int x = ulaw16(src[i]), y = i + 1 < n ? ulaw16(src[i + 1]) : 0;
+      for (int k = 0; k < up; k++) b[i * up + k] = (int16_t)(x + (y - x) * k / up);
     }
-    ok = bluetti_sound_voice(b, n * 3, bluetti_voice_vol());
+    ok = bluetti_sound_voice(b, n * up, bluetti_voice_vol());
     heap_caps_free(b);
   }
   bluetti_power_job(false);
-  ui_event(-1, ok ? "voice: asked Siri for the hotspot (machine voice)" : "voice: could not be played", "");
-  s_at = esp_timer_get_time() / 1000;
+  ui_event(-1, !ok ? "voice: could not be played" : off ? "voice: asked Siri to switch the hotspot off (machine voice)" : "voice: asked Siri for the hotspot (machine voice)", "");
+  if (!off) s_at = esp_timer_get_time() / 1000;
   s_busy = false;
   vTaskDeleteWithCaps(nullptr);
 }
-bool bluetti_voice_ask(void) {
+bool bluetti_voice_ask(bool off) {
   if (s_busy) return false;
   s_busy = true;
-  if (xTaskCreateWithCaps(ask, "voice", 6144, nullptr, 3, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) { s_busy = false; return false; }
+  if (xTaskCreateWithCaps(ask, "voice", 6144, off ? (void *)1 : nullptr, 3, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) { s_busy = false; return false; }
   return true;
 }
 static void play(void *) {

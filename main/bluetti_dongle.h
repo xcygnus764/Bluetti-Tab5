@@ -98,7 +98,8 @@ void bluetti_dongle_forget(void);
 bool bluetti_dongle_hfree(void);         // the dongle is a hands-free device for the iPhone: links only to call Siri, no net
 void bluetti_dongle_set_hfree(bool on);
 bool bluetti_dongle_hfree_ready(void);   // ... and in use, with a phone paired
-void bluetti_dongle_siri(bool byItself = false);  // presses the Siri button of a headset on the iPhone linked over Bluetooth
+void bluetti_dongle_siri(bool byItself = false, bool off = false);  // presses the Siri button of a headset on the iPhone linked over Bluetooth
+bool bluetti_dongle_siri_busy(void);
 int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work, 5 the iPhone was not reached, 6 it is in a call
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)
 void bluetti_dongle_info(dongle_info_t *out);

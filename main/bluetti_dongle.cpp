@@ -269,6 +269,9 @@ static void send_cmd(uint16_t op, const uint8_t *p, int n) {
 #define SCO_IN 4
 extern const uint8_t siri8_start[] asm("_binary_siri_cmd8_bin_start");
 extern const uint8_t siri8_end[] asm("_binary_siri_cmd8_bin_end");
+extern const uint8_t siriOff_start[] asm("_binary_siri_off8_bin_start");
+extern const uint8_t siriOff_end[] asm("_binary_siri_off8_bin_end");
+static volatile bool s_sayOff = false, s_selfOff = false;  // "... off" instead of "... on"; by itself: never aloud
 static ScoTalk s_sco;
 static usb_transfer_t *s_scoT[SCO_OUT + SCO_IN];
 static volatile int s_scoBusy = 0;
@@ -341,7 +344,8 @@ static bool sco_start(uint16_t handle) {
   if (e != ESP_OK) { evlog("siri: the sound port was not taken (%d)", e); return false; }
   s_scoIf = ifn;
   if (!set_if(ifn, (uint8_t)alt)) { evlog("siri: the sound port was not switched on"); sco_stop(); return false; }
-  s_sco.begin(handle, siri8_start, (int)(siri8_end - siri8_start), 1000);
+  if (s_sayOff) s_sco.begin(handle, siriOff_start, (int)(siriOff_end - siriOff_start), 1000);
+  else s_sco.begin(handle, siri8_start, (int)(siri8_end - siri8_start), 1000);
   s_scoSkip = 0;
   s_scoBusy = 0;
   s_scoOn = true;
@@ -796,6 +800,11 @@ static volatile int64_t s_siriUntil = 0;  // asked for: waits that long for the 
 static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 on it, 3 called, 4 did not work
 static volatile int s_scoErr = 0;
 static volatile bool s_scoEnd = false;
+static bool s_mute = false;  // it could not be asked at all
+static void siri_aloud() {
+  if (s_selfOff) { s_mute = true; evlog("siri: no sound link, not asked aloud"); }
+  else bluetti_voice_ask(s_sayOff);
+}
 static void siri_step(PanCore &c, int64_t ms) {
   static bool was = false;
   static int ph = 0, tries = 0;  // ph: 0 nothing, 1 the iPhone may open the sound link, 2 and 3 we ask for it, 4 it is there, 5 we talk, 9 no more to do
@@ -829,7 +838,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     tries = 0;
     ph = 1;
     at = ms;
-    bluetti_voice_mark();
+    if (!s_sayOff) bluetti_voice_mark();
   }
   if (s_hf.busy() && ph >= 1 && ph <= 3) {
     if (s_hf.audio) ph = 4;
@@ -842,18 +851,18 @@ static void siri_step(PanCore &c, int64_t ms) {
         ph++;
       } else {  // it listens with its own microphone: the speaker
         ph = 9;
-        bluetti_voice_ask();
+        siri_aloud();
       }
     }
   }
   if (ph == 4) {
     ph = 5;
-    if (c.scoHandle() == 0xFFFF || !sco_start(c.scoHandle())) { ph = 9; c.scoShut(); bluetti_voice_ask(); }
+    if (c.scoHandle() == 0xFFFF || !sco_start(c.scoHandle())) { ph = 9; c.scoShut(); siri_aloud(); }
   }
   if (ph == 5) {
     static bool told = false;
     if (!s_sco.said()) told = false;
-    else if (!told) { told = true; evlog("siri: asked for the hotspot over Bluetooth"); bluetti_voice_mark(); }
+    else if (!told) { told = true; evlog("siri: asked over Bluetooth: hotspot %s", s_sayOff ? "off" : "on"); if (!s_sayOff) bluetti_voice_mark(); }
     if (s_scoEnd || !s_hf.busy()) {
       ph = 9;
       sco_stop();
@@ -866,7 +875,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     ph = 0;
     c.scoShut();
     c.scoYes = false;
-    s_siriSt = s_hf.result == 1 ? 3 : s_hf.result == 2 ? 0 : s_hf.result == -12 ? 6 : 4;
+    s_siriSt = s_hf.result == 1 && !s_mute ? 3 : s_hf.result == 2 ? 0 : s_hf.result == -12 ? 6 : 4;
     evlog("siri: over, result %d, sound link %s", s_hf.result, s_hf.audio ? "came" : "did not come");
     const char *t = s_hf.trace;
     for (int k = 0, l = (int)strlen(t); k < l; k += 110) evlog("siri: frames %.110s", t + k);
@@ -877,13 +886,17 @@ static void siri_step(PanCore &c, int64_t ms) {
     } else tries = 0;
   }
 }
-void bluetti_dongle_siri(bool byItself) {
+void bluetti_dongle_siri(bool byItself, bool off) {
   if (s_siriUntil || s_hf.busy()) return;
+  s_sayOff = off;
+  s_selfOff = off && byItself;
+  s_mute = false;
   s_siriSt = 1;
   s_hello = false;
   s_siriUntil = esp_timer_get_time() / 1000 + (byItself && s_hfree ? 15000 : 40000);
   if (!s_hfree && s_i.pan != PAN_UP) bluetti_dongle_now();
 }
+bool bluetti_dongle_siri_busy(void) { return s_siriUntil || s_hf.busy(); }
 int bluetti_dongle_siri_state(void) { return s_siriSt; }
 
 static void run_link() {

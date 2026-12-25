@@ -254,7 +254,7 @@ EASY = [
    ['電池（別売り）', 'NP-F550（2S リチウムイオン、7.4V / 2000mAh・14.8Wh、着脱式）。本体のみを買った場合は別途購入が必要。NP-F550 は一般的なカメラ用互換電池として入手できます。USB 給電だけでも動きます。'],
    ['USB-C ケーブル', 'データ通信対応のもの。充電専用ケーブルでは書き込めません。'],
    ['PC（Chrome / Edge）', 'Windows / Mac。ブラウザで書き込みます。最初の書き込みのときだけで、以降は Wi-Fi の OTA で PC 不要。'],
-   ['BLUETTI ポータブル電源', '動作確認済み：AORA300（Elite 300）・AORA10・AORA100・AORA100mini・AC2A・AC60・AC60P・AC200L・AC240・AC50B・Pioneer Na、走行充電器 Charger 1・Charger 2（充電電圧・最大 W・逆充電の設定も可）。AC180 はおそらく対応（未確認）。暗号化前の旧世代機にも自動対応（他機種は未確認）。'],
+   ['BLUETTI ポータブル電源', '動作確認済み：AORA300（Elite 300）・AORA10・AORA100・AORA100mini・AC2A・AC60・AC60P・AC180・AC200L・AC240・AC50B・Pioneer Na、走行充電器 Charger 1・Charger 2（充電電圧・最大 W・逆充電の設定も可）。暗号化前の旧世代機にも自動対応（他機種は未確認）。'],
    ['microSD カード（任意）', '32GB 以下・FAT32。設定のバックアップと記録用。なくても動きます。'],
  ], [42, 132]),
 
@@ -505,7 +505,7 @@ ADVANCED = [
  ('h', '1. できること'),
  ('b', [
    'BLUETTI のポータブル電源に Bluetooth で直接つなぎます。スマホ・Wi-Fi・インターネットは不要です。',
-   'AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na と走行充電器 Charger 1・Charger 2 に対応し（AC180 は未確認、FridgePower は非対応）、暗号化前の旧世代機にも自動で対応します。',
+   'AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC180・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na と走行充電器 Charger 1・Charger 2 に対応し（FridgePower は非対応）、暗号化前の旧世代機にも自動で対応します。',
    '残量（%）、AC と DC の入力・出力（W）、残り電力量（Wh）を大きく表示します。',
    'AC 出力と DC 出力をタッチでオン／オフできます（DC のオフは誤操作防止のため5秒長押し）。',
    '最大 10号機 まで同時接続します（C6 純正ファームで3台、C6 改良ファーム 2.13.50 で5台、CoreS3 子機でさらに5台。18章）。',
@@ -527,7 +527,7 @@ ADVANCED = [
    ['電池（別売り）', 'NP-F550（2S リチウムイオン、7.4V / 2000mAh・14.8Wh、着脱式）。本体のみを買った場合は別途購入が必要。NP-F550 は一般的なカメラ用互換電池として入手できます。USB 給電だけでも動きます。'],
    ['USB-C ケーブル', 'データ通信対応のもの。'],
    ['PC（Windows / Linux）', 'ESP-IDF v5.4.5 が動く環境。初回にツール類をダウンロードします。'],
-   ['BLUETTI ポータブル電源', '動作確認済み：AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na、走行充電器 Charger 1・Charger 2。AC180 はおそらく対応（未確認）。FridgePower は非対応。○△× の表は README を参照。'],
+   ['BLUETTI ポータブル電源', '動作確認済み：AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC180・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na、走行充電器 Charger 1・Charger 2。FridgePower は非対応。○△× の表は README を参照。'],
  ], [42, 132]),
 
  ('h', '3. 開発環境（ESP-IDF）'),

@@ -868,3 +868,10 @@ JA.update({
 "Wi-Fi, waking the iPhone's hotspot, Siri": "Wi-Fi、iPhone のテザリングを起こす、Siri",
 "home, iPhone, waking its hotspot, which one to use": "自宅、iPhone、テザリングを起こす、切り替え",
 })
+JA.update({
+"HANDS-FREE & SIRI": "ハンズフリーと Siri",
+"Siri switches the iPhone's hotspot on and off": "iPhone のテザリングを Siri でオン・オフします",
+"PAIRING": "iPhone とのペアリング",
+"once: the iPhone gets to know the Tab5 as hands-free": "最初に 1 回だけ。Tab5 をハンズフリー機器として登録します",
+"Siri is asked over Bluetooth, now": "今すぐ Bluetooth で Siri に頼みます",
+})

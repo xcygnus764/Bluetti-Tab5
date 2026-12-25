@@ -4746,8 +4746,8 @@ static void onLangToggle(lv_event_t *) {
 // SETTINGS is a short list of topics; each opens the list of its own rows. All of
 // it is one screen with a page number, so a row that calls showSettings() after a
 // change, or a sub-screen's BACK, lands on the list it was opened from.
-enum { SP_TOP, SP_SCREEN, SP_NET, SP_UNITS, SP_STORE, SP_POWER, SP_WIFIMODE, SP_WIFI, SP_DONGLE, SP_N };
-static const char *const SP_NAME[SP_N] = {"SETTINGS", "SCREEN & SOUND", "NETWORK", "BLUETTI", "CLOCK & STORAGE", "POWER & SUPPORT", "WI-FI CHOICE", "WI-FI & HOTSPOT", "USE OF THE DONGLE"};
+enum { SP_TOP, SP_SCREEN, SP_NET, SP_UNITS, SP_STORE, SP_POWER, SP_WIFIMODE, SP_WIFI, SP_DONGLE, SP_HANDS, SP_N };
+static const char *const SP_NAME[SP_N] = {"SETTINGS", "SCREEN & SOUND", "NETWORK", "BLUETTI", "CLOCK & STORAGE", "POWER & SUPPORT", "WI-FI CHOICE", "WI-FI & HOTSPOT", "USE OF THE DONGLE", "HANDS-FREE & SIRI"};
 static int g_setPageY[SP_N] = {0};
 static void setGo(int page) {
   g_setPageY[g_setPage] = g_setScrollY;
@@ -4788,7 +4788,7 @@ static void showSettings() {
   if (page != SP_TOP) {
     lv_obj_t *back = panel(scr, 1010, 56, 240, 60, 0x0C141B, C_PANEL_BD);
     lv_obj_center(lbl(back, "< BACK", C_SKY, &lv_font_montserrat_28, 0, 0));
-    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE ? SP_WIFI : g_setPage == SP_WIFI || g_setPage == SP_DONGLE ? SP_NET : SP_TOP); }, nullptr);
+    clkFast(back, [](lv_event_t *) { setGo(g_setPage == SP_WIFIMODE || g_setPage == SP_HANDS ? SP_WIFI : g_setPage == SP_WIFI || g_setPage == SP_DONGLE ? SP_NET : SP_TOP); }, nullptr);
   }
   static int s_sig;
   s_sig = setSig();
@@ -4938,18 +4938,12 @@ static void showSettings() {
     bluetti_dongle_info(&dg);
     const bool cable = dg.state == DG_PHONE;
     const bool ok = dg.state == DG_READY || cable;  // no dongle: shown, but it cannot be opened
-    const bool hfr = ok && !cable && bluetti_dongle_hfree();
-    lv_obj_t *p = setRow(list, y, cable ? "USB HOTSPOT" : hfr ? "HANDS-FREE" : "BT HOTSPOT", cable ? "the iPhone's net over the cable on USB-A" : hfr ? "pairing with the iPhone, to call Siri" : ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
-                         !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
-    lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : hfr ? dg.paired && !dg.keyLost ? "paired" : "not paired" : bluetti_dongle_is_on() ? "ON" : "OFF",
-                     ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
-    if (dg.state == DG_READY || bluetti_dongle_hfree()) {
-      p = setRow(list, y, "DONGLE AS HANDS-FREE", "only wakes the iPhone's hotspot by Siri, no net over Bluetooth", C_LIGHT, false, [](lv_event_t *) {
-        bluetti_dongle_set_hfree(!bluetti_dongle_hfree());
-        if (bluetti_dongle_hfree() && bluetti_wifi_mode() >= 2) bluetti_wifi_set_mode(5);  // "automatic"
-        showSettings();
-      });
-      lv_obj_align(lbl(p, bluetti_dongle_hfree() ? "ON" : "OFF", bluetti_dongle_hfree() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    lv_obj_t *p = nullptr;
+    if (cable || !bluetti_dongle_hfree()) {
+      p = setRow(list, y, cable ? "USB HOTSPOT" : "BT HOTSPOT", cable ? "the iPhone's net over the cable on USB-A" : ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
+                 !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
+      lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : bluetti_dongle_is_on() ? "ON" : "OFF",
+                       ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
     }
     if (bluetti_tether_on_hotspot())  // on the phone's Wi-Fi, home saved: without waiting for the search
       setRow(list, y, "TO HOME", "leave the phone's Wi-Fi and join the home one now", C_GREEN, false, [](lv_event_t *) { bluetti_tether_go_home(); showSettings(); });
@@ -4962,38 +4956,65 @@ static void showSettings() {
     }
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
     lv_obj_align(lbl(p, bluetti_dongle_hfree() && bluetti_wifi_mode() >= 2 ? "automatic" : WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
-    {  // the owner's recorded "Hey Siri ..." wakes the hotspot
-      const bool have = bluetti_voice_have();
+    const bool hands = bluetti_dongle_hfree();
+    p = setRow(list, y, "HANDS-FREE & SIRI", "Siri switches the iPhone's hotspot on and off", hands ? C_GREEN : C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_HANDS);
+    lv_obj_align(lbl(p, !hands ? bluetti_voice_auto() ? "ON" : "OFF" : dg.state != DG_READY ? "no dongle" : dg.paired && !dg.keyLost ? "ON" : "not paired",
+                     hands && (dg.state != DG_READY || !dg.paired || dg.keyLost) ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    const bool on = bluetti_share_running();
+    if (on || !bluetti_dongle_hfree()) {
+    p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
+    lv_obj_align(lbl(p, on ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    }
+  } else if (page == SP_HANDS) {  // the iPhone's hotspot switched on and off by Siri
+    bluetti_dongle_start();
+    dongle_info_t dg;
+    bluetti_dongle_info(&dg);
+    lv_obj_t *p = nullptr;
+    const bool hands = bluetti_dongle_hfree(), ready = dg.state == DG_READY, have = bluetti_voice_have();
+    if (ready || hands) {
+      p = setRow(list, y, "DONGLE AS HANDS-FREE", "only wakes the iPhone's hotspot by Siri, no net over Bluetooth", C_LIGHT, false, [](lv_event_t *) {
+        bluetti_dongle_set_hfree(!bluetti_dongle_hfree());
+        if (bluetti_dongle_hfree() && bluetti_wifi_mode() >= 2) bluetti_wifi_set_mode(5);  // "automatic"
+        showSettings();
+      });
+      lv_obj_align(lbl(p, bluetti_dongle_hfree() ? "ON" : "OFF", bluetti_dongle_hfree() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    }
+    if (hands) {
+      const bool paired = dg.paired && !dg.keyLost;
+      p = setRow(list, y, "PAIRING", ready ? "once: the iPhone gets to know the Tab5 as hands-free" : "plug the Bluetooth dongle into USB-A to use this", !ready ? C_GRAYTX : paired ? C_LIGHT : C_AMBER, ready,
+                 ready ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
+      lv_obj_align(lbl(p, !ready ? dg.state == DG_ASKING ? "checking..." : "no dongle" : paired ? "paired" : "not paired", ready && paired ? C_SKY : C_AMBER, &lv_font_montserrat_28, 0, 0),
+                   LV_ALIGN_RIGHT_MID, ready ? -70 : -24, 0);
+    } else {
       p = setRow(list, y, "CALL SIRI", have ? "plays your recording to the iPhone, then looks for its Wi-Fi" : "first put your recording in: bluetti.local/voice", have ? C_LIGHT : C_GRAYTX, false, have ? (lv_event_cb_t)[](lv_event_t *) {
         if (!bluetti_voice_play("button")) bluetti_sound_error();
       } : nullptr);
-      if (have || (dg.state == DG_READY && dg.paired)) {
+    }
+    if (hands || have || (ready && dg.paired)) {
         p = setRow(list, y, "CALL SIRI BY ITSELF", bluetti_dongle_hfree() ? "when there is no net, day and night, silently" : "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
           bluetti_voice_set_auto(!bluetti_voice_auto());
           showSettings();
         });
         lv_obj_align(lbl(p, bluetti_voice_auto() ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
-      }
     }
-    if (dg.state == DG_READY && dg.paired && bluetti_dongle_hfree()) {
+    if (hands) {
       p = setRow(list, y, "SHARING OFF AT HOME", "after 1 minute on the home Wi-Fi Siri switches it off, silently", C_LIGHT, false, [](lv_event_t *) {
         bluetti_voice_set_home_off(!bluetti_voice_home_off());
         showSettings();
       });
       lv_obj_align(lbl(p, bluetti_voice_home_off() ? "ON" : "OFF", bluetti_voice_home_off() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
-    if (dg.state == DG_READY && dg.paired) {  // the same over the dongle, as a headset does it
+    if (ready && dg.paired) {  // now, by hand
       const int ss = bluetti_dongle_siri_state();
-      p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, then asks for the hotspot by voice  (trial)", C_LIGHT, false, [](lv_event_t *) {
+      p = setRow(list, y, "SHARING ON", "Siri is asked over Bluetooth, now", C_LIGHT, false, [](lv_event_t *) {
         bluetti_dongle_siri();
         showSettings();
       });
       lv_obj_align(lbl(p, ss == 1 || ss == 2 ? "..." : ss == 3 ? "called" : ss == 4 ? "did not work" : ss == 5 ? "not near" : ss == 6 ? "in a call" : "", ss >= 4 ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
-    }
-    const bool on = bluetti_share_running();
-    if (on || !bluetti_dongle_hfree()) {
-    p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
-    lv_obj_align(lbl(p, on ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+      if (hands) setRow(list, y, "SHARING OFF", "Siri is asked over Bluetooth, now", C_LIGHT, false, [](lv_event_t *) {
+        bluetti_dongle_siri(false, true);
+        showSettings();
+      });
     }
   } else if (page == SP_DONGLE) {
     static const char *const WHAT[4] = {"", "the iPhone's net over Bluetooth. BLUETTI units stay on the Tab5", "for many BLUETTI units: up to 8 more links. No BT hotspot",

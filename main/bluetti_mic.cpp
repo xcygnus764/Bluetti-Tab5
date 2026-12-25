@@ -36,6 +36,7 @@ static const uint32_t RING = 1u << 16;  // 4 s, what the microphones gave last
 static int16_t *s_ring = nullptr;
 static volatile uint32_t s_w = 0;       // written so far
 static volatile int s_call = 0;         // called by name: 0 off, 1 on, 2 eager
+static volatile bool s_tst = false;
 static volatile bool s_req = false, s_called = false, s_byName = false, s_hears = false;
 
 static bool groq() { return !strncmp(s_key, "gsk_", 4); }
@@ -224,7 +225,7 @@ static void sentence(uint32_t r, bool called, float quietLevel) {
 }
 static void task(void *) {
   uint32_t r = 0;
-  int opened = 0, lost = 0;
+  int opened = 0, lost = 0, lagged = 0, loudest = 0;
   float room = 0;  // the quietest level lately
   static int16_t x[2048];
   for (;;) {
@@ -244,18 +245,37 @@ static void task(void *) {
       opened = s_call;
       r = s_w;
     }
+    if (s_tst) {
+      s_tst = false;
+      bluetti_wake_selftest();
+      r = s_w;
+    }
     // not while the Tab5 itself speaks, updates, or a result is still on the screen being asked for
     if (bluetti_voice_busy() || bluetti_ota_state() == OTA_UPDATING || s_state == MIC_LISTEN || s_state == MIC_SEND) { r = s_w; continue; }
-    if (!recOn()) { if (!(lost++ % 500)) ui_event(-1, "wake word: the microphone does not start", ""); continue; }
+    if (!recOn()) { if (!(lost++ % 3000)) ui_event(-1, "wake word: the microphone does not start", ""); continue; }
     s_hears = true;
     const int k = bluetti_wake_chunk();
     if (k < 160 || k > 2048) continue;
-    if (s_w - r > RING - 4096) r = s_w - k;  // fell behind
+    if (s_w - r > RING - 4096) { r = s_w - k; lagged++; }  // fell behind
+    {  // now and then into EVENTS: what it hears and how well it fits
+      static int64_t at = 0;
+      static int best = 0;
+      const int64_t now = esp_timer_get_time();
+      if (bluetti_wake_score() > best) best = bluetti_wake_score();
+      if (now - at > 60000000LL) {
+        char b[96];
+        snprintf(b, sizeof(b), "wake word: best fit %d of %d, room %d, loudest %d, behind %d times", best, bluetti_wake_limit(), (int)room, loudest, lagged);
+        if (at && (best >= 15 || lagged)) ui_event(-1, b, "");
+        at = now;
+        best = loudest = lagged = 0;
+      }
+    }
     while ((int)(s_w - r) >= k) {
       double en = 0;
       for (int i = 0; i < k; i++) { x[i] = s_ring[(r + i) & (RING - 1)]; en += (double)x[i] * x[i]; }
       r += k;
       const float lv = (float)sqrt(en / k);
+      if (lv > loudest) loudest = (int)lv;
       if (room <= 0 || lv < room) room = lv;
       else room += (lv - room) * 0.01f;
       if (!bluetti_wake_feed(x)) continue;
@@ -267,6 +287,7 @@ static void task(void *) {
       s_called = true;
       s_hears = false;
       sentence(r, true, room);
+      bluetti_wake_clean();
       r = s_w;
       break;
     }
@@ -304,6 +325,7 @@ void bluetti_mic_set_call(int v) {
   if (v && bluetti_wake_state() == WAKE_NONE) bluetti_wake_fetch();
   if (s_task) xTaskNotifyGive(s_task);
 }
+void bluetti_mic_selftest(void) { s_tst = true; }
 bool bluetti_mic_hears(void) { return s_hears; }
 bool bluetti_mic_by_name(void) { return s_byName; }
 bool bluetti_mic_called(void) {

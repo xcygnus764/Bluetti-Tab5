@@ -30,7 +30,7 @@ idf_component_register(
         "bluetti_pcapp.cpp"
         "bluetti_dpc.cpp"
         "bluetti_crash.cpp"
-    EMBED_FILES "donate.bin" "support.bin" "siri_cmd.bin" "siri_cmd8.bin" "siri_off8.bin"   # RGB565: opening screen 800x384 + support-chat QR 640x480
+    EMBED_FILES "donate.bin" "support.bin" "siri_cmd.bin" "siri_cmd8.bin" "siri_off8.bin" "wake_test.bin"   # RGB565: opening screen 800x384 + support-chat QR 640x480
     INCLUDE_DIRS "."
     # mbedtls: AES/MD5/SHA256/ECP/ECDSA/ECDH for the BLUETTI handshake.
     # esp_hw_support: esp_fill_random().

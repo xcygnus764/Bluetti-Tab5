@@ -18,3 +18,9 @@ bool bluetti_wake_open(bool eager);
 void bluetti_wake_close(void);
 int bluetti_wake_chunk(void);              // samples at 16 kHz per call
 bool bluetti_wake_feed(int16_t *pcm);      // true: called
+void bluetti_wake_clean(void);             // forget what was heard
+void bluetti_wake_selftest(void);          // a machine voice says the word, straight into the engine: results in EVENTS
+// how well the sound fits the word, percent: the best of the last seconds, and what is needed
+int bluetti_wake_score(void);
+int bluetti_wake_limit(void);
+const char *bluetti_wake_test_text(void);  // "" = not run

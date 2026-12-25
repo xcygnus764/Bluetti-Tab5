@@ -3168,6 +3168,7 @@ static int g_micCode = -1;             // own unit 0.., another device's 1000 + 
 static char g_micHead[40] = "";
 static const char *g_micMsg = "";
 static bool g_micOk = false;
+static lv_obj_t *g_micFit = nullptr;
 static lv_obj_t *g_micBar = nullptr;
 static void showVoice();
 static void micBack() {
@@ -3358,9 +3359,11 @@ static void showMicSetup() {
   static bool had;
   static int sig;
   had = bluetti_mic_ready();
-  static int (*const mk)() = []() { return bluetti_mic_ready() * 100000 + bluetti_wake_state() * 1000 + bluetti_wake_progress() * 8 + bluetti_mic_call() * 2 + bluetti_mic_hears(); };
+  static int (*const mk)() = []() { return bluetti_mic_ready() * 100000 + bluetti_wake_state() * 1000 + bluetti_wake_progress() * 8 + bluetti_mic_call() * 2 + bluetti_mic_hears() + (int)strlen(bluetti_wake_test_text()) * 1000000; };
   sig = mk();
-  g_screenTick = []() { static uint32_t at = 0; if (sig != mk() && !uiBusy() && lv_tick_elaps(at) > 400) { at = lv_tick_get(); showMicSetup(); } };
+  g_screenTick = []() { static uint32_t at = 0; static uint32_t fa = 0;
+    if (g_micFit && lv_tick_elaps(fa) > 200) { fa = lv_tick_get(); lv_label_set_text_fmt(g_micFit, g_lang == 1 ? "合い具合 %d / %d" : "fit %d of %d", bluetti_wake_score(), bluetti_wake_limit()); }
+    if (sig != mk() && !uiBusy() && lv_tick_elaps(at) > 400) { at = lv_tick_get(); showMicSetup(); } };
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "VOICE COMMAND", C_CYAN, &lv_font_montserrat_48, 250, 56);
@@ -3383,6 +3386,14 @@ static void showMicSetup() {
     else if (call) snprintf(w, sizeof(w), "%s", bluetti_mic_hears() ? "Listening for its name" : "Starting...");
     else snprintf(w, sizeof(w), "%s", "Works without pressing SPEAK");
     lbl(scr, w, ws == WAKE_FAILED ? C_AMBER : C_DIM, &lv_font_montserrat_20, 640, 336);
+    g_micFit = nullptr;
+    if (call && ws == WAKE_READY) {
+      g_micFit = lbl(scr, "", C_LIGHT, &lv_font_montserrat_28, 640, 560);
+      lv_obj_t *tb = panel(scr, 1070, 550, 170, 60, 0x082630, C_CYAN);
+      lv_obj_center(lbl(tb, "TEST", C_CYAN, &lv_font_montserrat_28, 0, 0));
+      clk(tb, [](lv_event_t *) { bluetti_mic_selftest(); }, LV_EVENT_CLICKED, nullptr);
+      if (bluetti_wake_test_text()[0]) lbl(scr, bluetti_wake_test_text(), C_SKY, &lv_font_montserrat_28, 640, 640);
+    }
     if (ws == WAKE_FAILED || (ws == WAKE_NONE && call)) {
       lv_obj_t *rt = panel(scr, 1070, 160, 170, 60, 0x082630, C_CYAN);
       lv_obj_center(lbl(rt, "RETRY", C_CYAN, &lv_font_montserrat_28, 0, 0));
@@ -9740,7 +9751,7 @@ static void uiMain(void *) {
     bb_mark(BB_MAIN, 6);
     if (!updBoot) bluetti_pcapp_tick(g_sdOk);
     if (!updBoot) bluetti_web_name_tick();
-    bluetti_mic_tick();
+    if (!updBoot) bluetti_mic_tick();  // an update start-up needs the memory for itself
     if (bluetti_mic_called()) {  // by its name: as if SPEAK had been pressed
       ui_event(-1, "voice command: called by name", "");
       lv_display_trigger_activity(NULL);  // a dark screen comes on

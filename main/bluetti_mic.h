@@ -11,6 +11,7 @@ void bluetti_mic_begin(void);            // reads the key (NVS)
 void bluetti_mic_tick(void);             // UI loop
 int bluetti_mic_call(void);              // called by name: 0 off, 1 on, 2 on and eager
 void bluetti_mic_set_call(int v);
+void bluetti_mic_selftest(void);
 bool bluetti_mic_hears(void);            // it listens for its name now
 bool bluetti_mic_called(void);           // once after a call: a sentence is being listened to
 bool bluetti_mic_by_name(void);          // the one now began with a call

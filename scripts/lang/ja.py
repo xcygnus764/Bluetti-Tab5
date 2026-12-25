@@ -987,3 +987,4 @@ JA.update({
 "Only the sentence after SPEAK or the name is sent to that service. The name is listened for on the Tab5 itself; other talk does not leave it and is not kept.": "そのサービスに送るのは、「話す」か呼びかけのあとのひとことだけです。呼びかけは Tab5 の中だけで聞き分けます。ほかの会話は外に出ず、残りません。",
 "アイリスへいのんちゃ": "アイリスへいのんちゃ",
 })
+JA.update({"fit %d of %d": "合い具合 %d / %d", "TEST": "テスト"})

@@ -1,6 +1,8 @@
 // See bluetti_wake.h.
 #include "bluetti_wake.h"
 
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bluetti_ota.h"
@@ -160,4 +162,85 @@ void bluetti_wake_close(void) {
   s_md = nullptr;
 }
 int bluetti_wake_chunk(void) { return s_md ? s_wn->get_samp_chunksize(s_md) : 0; }
-bool bluetti_wake_feed(int16_t *pcm) { return s_md && s_wn->detect(s_md, pcm) == WAKENET_DETECTED; }
+// ESP-SR gives no score. In this very version (3.0.0) the model handle points to its WakeNetX,
+// which has at 196 the triggers (each: sums, best sum) and at 200 the window lengths.
+static float score() {
+  const uint8_t *x = *(const uint8_t *const *)s_md;
+  const float *const *const *tr = *(const float *const *const *const *)(x + 196);
+  const int *win = *(const int *const *)(x + 200);
+  if (!tr || !tr[0] || !tr[0][0] || !win || win[0] < 1 || win[0] > 200) return 0;
+  const float v = tr[0][0][0] / win[0];
+  return v > 0 && v < 1.01f ? v : 0;
+}
+static volatile int s_best = 0, s_usMax = 0;
+static int64_t s_bestAt = 0;
+static float s_gain = 1;
+bool bluetti_wake_feed(int16_t *pcm) {
+  if (!s_md) return false;
+  const int n = bluetti_wake_chunk();
+  // The microphones give quiet speech at a few hundred: lifted like a hand on the volume
+  // knob, quickly down, slowly up, so that speech peaks at about a third of the range.
+  int peak = 1;
+  for (int i = 0; i < n; i++) { const int a = abs(pcm[i]); if (a > peak) peak = a; }
+  static float env = 1000;
+  env = peak > env ? peak : env * 0.992f;  // half in about 3 s
+  float g = 11000.0f / (env < 700 ? 700 : env);
+  if (g < 1) g = 1;
+  for (int i = 0; i < n; i++) {
+    const float v = pcm[i] * (s_gain + (g - s_gain) * i / n);
+    pcm[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+  }
+  s_gain = g;
+  const int64_t t0 = esp_timer_get_time();
+  const int r = s_wn->detect(s_md, pcm);
+  const int us = (int)(esp_timer_get_time() - t0);
+  if (us > s_usMax) s_usMax = us;
+  const int sc = (int)(score() * 100 + 0.5f);
+  if (sc >= s_best || t0 - s_bestAt > 3000000LL) { s_best = sc; s_bestAt = t0; }
+  return r > 0;
+}
+void bluetti_wake_clean(void) { if (s_md) s_wn->clean(s_md); }
+int bluetti_wake_score(void) { return s_best; }
+int bluetti_wake_limit(void) { return s_md ? (int)(s_wn->get_det_threshold(s_md, 1) * 100 + 0.5f) : 0; }
+static char s_test[64] = "";
+const char *bluetti_wake_test_text(void) { return s_test; }
+extern const uint8_t tstStart[] asm("_binary_wake_test_bin_start");
+void bluetti_wake_selftest(void) {
+  if (!s_md) return;
+  const int n = bluetti_wake_chunk();
+  static int16_t x[2048];
+  int len[3];
+  memcpy(len, tstStart, sizeof(len));
+  int o = 0;
+  s_test[0] = 0;
+  s_usMax = 0;
+  for (int loud = 0; loud < 2; loud++) {  // as it is, and as quiet as from across the room
+    const int8_t *p = (const int8_t *)tstStart + sizeof(len);
+    for (int v = 0; v < 3; v++) {
+      s_wn->clean(s_md);
+      float best = 0;
+      bool hit = false;
+      int64_t us = 0;
+      int k = 0;
+      for (int a = 0; a + n <= len[v]; a += n, k++) {
+        for (int i = 0; i < n; i++) {
+          const float y = p[a + i] / 127.0f;
+          x[i] = (int16_t)((y < 0 ? -1 : 1) * (expf(fabsf(y) * 5.5451774f) - 1) / 255 * 32767 * (loud ? 0.06f : 1));
+        }
+        const int64_t t0 = esp_timer_get_time();
+        const int r = s_wn->detect(s_md, x);
+        us += esp_timer_get_time() - t0;
+        const float sc = score();
+        if (sc > best) best = sc;
+        if (r > 0) hit = true;
+      }
+      p += len[v];
+      o += snprintf(s_test + o, sizeof(s_test) - o, "%d%s ", (int)(best * 100 + 0.5f), hit ? "+" : "");
+      char b[96];
+      snprintf(b, sizeof(b), "wake word test: voice %d %s: fits %.3f, needs %.3f, %s, %d us a piece", v + 1, loud ? "quiet" : "loud", best, s_wn->get_det_threshold(s_md, 1), hit ? "called" : "not called", k ? (int)(us / k) : 0);
+      ui_event(-1, b, "");
+      vTaskDelay(1);
+    }
+  }
+  s_wn->clean(s_md);
+}

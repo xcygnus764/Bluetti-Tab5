@@ -22,6 +22,9 @@ class PanCore {
   void (*extReady)(uint16_t psm) = nullptr;
   void (*extData)(uint16_t psm, const uint8_t *d, int n) = nullptr;
   void (*extClosed)(uint16_t psm) = nullptr;
+  bool probe = false;         // is the phone's sharing on? Its net is asked for although noNet, and let go again
+  int ups = 0;                // how often the net came up during that
+  static const int CLOSES = 12;  // so many times closed at once: the sharing is off (on: 4 at most in all logs)
   bool noNet = false;         // a hands-free device only: never asks for the phone's net, offers no other service
   bool scoTake = true;        // ... but not before Siri was called (a call's sound is not ours)
   bool scoYes = false;        // take the sound link the iPhone opens
@@ -153,6 +156,15 @@ class PanCore {
       if (!pan()) reAt = now + 300;
     }
   }
+  void setProbe(bool on) {
+    if (on == probe) return;
+    probe = on;
+    reopens = 0;
+    if (on) { ups = 0; tries = 0; lastErr = 0; nextTry = now; return; }
+    nextTry = now + 3000;
+    reAt = 0;
+    if (handle != 0xFFFF) { st = PAN_IDLE; hangup(); }
+  }
   bool sideReady() const { return hold && enc && handle != 0xFFFF && st == PAN_OPENING && now - t0 > 300; }
   bool linked() const { return enc && handle != 0xFFFF && (st == PAN_UP || (hold && st == PAN_OPENING)); }
   // the sound link from our side: 8 kHz, 16 bit to the dongle, CVSD on the air. how: 0 with repeats, 1 any kind
@@ -221,7 +233,7 @@ class PanCore {
     if (inq && now - inqAt > 9000) inq = false;
     if (reAt && now >= reAt) {
       reAt = 0;
-      if (st == PAN_OPENING && handle != 0xFFFF && !noNet) openPan();
+      if (st == PAN_OPENING && handle != 0xFFFF && (!noNet || probe)) openPan();
     }
     if (openAt && now >= openAt) {
       openAt = 0;
@@ -448,7 +460,7 @@ class PanCore {
 
   static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
   static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
-  void note(const char *w, int v) { if (log) log(w, v); }
+  void note(const char *w, int v) { if (log && !probe) log(w, v); }  // a probe tells its outcome in one line
   void go(PanSt s) { st = s; t0 = now; }
   int64_t traceAt = 0;
   uint16_t lastE = 0;
@@ -617,7 +629,7 @@ class PanCore {
       }
     return nullptr;
   }
-  void goNet() { if (hold || noNet) go(PAN_OPENING); else openPan(); }
+  void goNet() { if ((hold || noNet) && !probe) go(PAN_OPENING); else openPan(); }
   void openPan() {
     go(PAN_OPENING);
     Ch *c = newCh(0x000F);
@@ -715,7 +727,7 @@ class PanCore {
           if (pan && st != PAN_IDLE) {
             // An iPhone whose hotspot rested closes the first try within a second,
             // while it starts sharing: ask again on the same link, that takes it.
-            if (dSt != 3 && reopens < 8 && !hold) {
+            if (dSt != 3 && reopens < (probe ? CLOSES : 8) && !hold) {
               reopens++;
               note("asking again", reopens);
               go(PAN_OPENING);
@@ -884,6 +896,7 @@ class PanCore {
           tries = 0;
           lastErr = 0;
           upSince = now;
+          ups++;
           arpAt = now;
           dhcpStart();
           note("up", 0);

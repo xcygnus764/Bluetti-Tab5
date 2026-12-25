@@ -48,6 +48,7 @@ static volatile int64_t s_sigAnswer = 0;  // when the phone last came to it (0 =
 static volatile bool s_sigFail = false;
 static volatile bool s_setupSeen = false;
 static bool s_homeHeard = false;
+static volatile bool s_offReq = false;  // "sharing off" was pressed
 static volatile bool s_goHome = false, s_onHs = false;
 static volatile bool s_synced = false, s_pause = false;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
@@ -509,23 +510,42 @@ static void task(void *) {
       vl.wait = !hfr ? 45000 : lostPhone ? 15000 : 25000;  // it was just there: the usual return has had its chance by then
       vl.on = hfr;
       static OffLogic ol;
-      static bool olInit = false, mineOff = false;
+      static OffCheck oc;
+      static bool olInit = false, byHand = false;
       if (!olInit) { olInit = true; ol.due = bluetti_voice_due(); }
       const bool offOn = hfr && bluetti_voice_home_off();
       const bool onPhone = online && bluetti_wifi_slot() == 1, siriOn = mine && bluetti_dongle_siri_state() == 3;
-      if ((onPhone || siriOn) && !mineOff) { if (!ol.due) bluetti_voice_set_due(true); ol.used(); }
-      if (mineOff && !bluetti_dongle_siri_busy()) {
-        mineOff = false;
-        const int r = bluetti_dongle_siri_state();
-        if (r == 3) { ol.done(); bluetti_voice_set_due(false); evlog("tether: at home, the iPhone was asked to stop sharing"); }
-        else if (r == 5) ol.away(ms);
-      }
+      if ((onPhone || siriOn) && !oc.active()) { if (!ol.due) bluetti_voice_set_due(true); ol.used(); }
       const bool onHome = online && bluetti_wifi_slot() == 0 && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0;
-      if (ol.step(ms, onHome && !cable, offOn && !bluetti_dongle_siri_busy() && !in.paused && bluetti_ota_state() != OTA_UPDATING)) {
+      if (s_offReq) {  // the button. At home the outcome is looked at, elsewhere it is only asked
+        s_offReq = false;
+        if (!oc.active() && !bluetti_dongle_siri_busy()) {
+          if (onHome && hfr) { byHand = true; mine = false; oc.start(ms, bluetti_dongle_probe_known()); }
+          else bluetti_dongle_siri(false, true);
+        }
+      }
+      if (!oc.active() && ol.step(ms, onHome && !cable, offOn && !bluetti_dongle_siri_busy() && !in.paused && bluetti_ota_state() != OTA_UPDATING)) {
         evlog("tether: the home Wi-Fi holds: sharing off (try %d)", ol.tries);
-        mine = false;
-        mineOff = true;
-        bluetti_dongle_siri(true, true);
+        byHand = mine = false;
+        oc.start(ms, bluetti_dongle_probe_known());
+      }
+      if (oc.active()) {
+        OffCheck::Act act;
+        const int sr = bluetti_dongle_siri_busy() ? -1 : bluetti_dongle_siri_state();
+        const OffCheck::Verdict v = oc.step(ms, onHome, sr, bluetti_wifi_look_result(), oc.st >= OffCheck::LOOKING && bluetti_wifi_seen(1, 2),
+                                            (OffCheck::Pr)bluetti_dongle_probe_result(), bluetti_dongle_probe_known(), act);
+        if (act == OffCheck::SIRI) bluetti_dongle_siri(!byHand || oc.asked > 1, true);
+        else if (act == OffCheck::LOOK) bluetti_wifi_look(1);
+        else if (act == OffCheck::PROBE) bluetti_dongle_probe();
+        const char *const way = oc.heard ? "its Wi-Fi is heard" : "its net over Bluetooth is given";
+        if (v == OffCheck::V_OFF) evlog("sharing check: オフ確認 (request %d) Wi-Fi not heard, net over Bluetooth refused", oc.asked);
+        else if (v == OffCheck::V_ON_AGAIN) evlog("sharing check: まだオン (request %d) %s - asking again", oc.asked, way);
+        else if (v == OffCheck::V_ON) evlog("sharing check: まだオン (request %d) %s - no more tries", oc.asked, way);
+        else if (v == OffCheck::V_UNKNOWN) evlog("sharing check: 不明 (request %d) %s", oc.asked, !onHome ? "the home Wi-Fi went away" : oc.siriRes >= 5 ? "the iPhone was not reached again" :
+                                                 oc.pr == OffCheck::P_CLOSED ? "Wi-Fi not heard, but this pairing never got the net" : "Wi-Fi not heard, no clear answer over Bluetooth");
+        else if (v == OffCheck::V_NOT_ASKED) evlog("sharing check: 不明 (not asked) %s", !onHome ? "the home Wi-Fi went away" : oc.siriRes == 6 ? "in a call" : "the iPhone is not near");
+        if (v == OffCheck::V_NOT_ASKED) { if (!byHand) ol.away(ms); }
+        else if (v != OffCheck::V_NONE && v != OffCheck::V_ON_AGAIN) { ol.done(); bluetti_voice_set_due(false); }
       }
       if (mine) {  // how that call went
         const int r = bluetti_dongle_siri_state();
@@ -822,6 +842,7 @@ void bluetti_tether_pause(bool on) {  // called about once a second
 }
 bool bluetti_tether_on_hotspot(void) { return s_onHs; }
 void bluetti_tether_go_home(void) { s_goHome = true; }
+void bluetti_tether_share_off(void) { s_offReq = true; start_task(); }
 tether_state_t bluetti_tether_state(void) { return s_state; }
 int bluetti_tether_calls(void) { return s_calls; }
 int bluetti_tether_links(void) { return s_conn != BLE_HS_CONN_HANDLE_NONE ? 1 : 0; }

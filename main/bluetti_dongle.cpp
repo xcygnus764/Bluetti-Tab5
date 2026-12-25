@@ -899,6 +899,47 @@ void bluetti_dongle_siri(bool byItself, bool off) {
 bool bluetti_dongle_siri_busy(void) { return s_siriUntil || s_hf.busy(); }
 int bluetti_dongle_siri_state(void) { return s_siriSt; }
 
+static volatile bool s_prReq = false, s_prKnown = false;
+static volatile int s_prRes = 3;
+static void probe_known(bool on) {
+  if (s_prKnown == on) return;
+  s_prKnown = on;
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "prknown", on ? 1 : 0);
+  nvs_commit(h);
+  nvs_close(h);
+}
+static void probe_step(PanCore &c, int64_t ms) {
+  static int64_t t0 = 0;
+  const bool siri = s_siriUntil || s_hf.busy();
+  if (s_prReq && !c.probe && !siri && c.st == PAN_IDLE && !c.pairing) {
+    s_prReq = false;
+    t0 = ms;
+    c.setProbe(true);
+  }
+  if (!c.probe) return;
+  int r = 0;
+  if (siri || c.pairing || !c.noNet) r = 3;
+  else if (c.st == PAN_UP && c.ip[0]) r = 1;
+  else if (c.st == PAN_IDLE && c.lastErr == 0x2FFF && c.ups > PanCore::CLOSES) r = 2;
+  else if ((c.st == PAN_IDLE && c.lastErr >= 0x1000 && c.lastErr != 0x3000) || ms - t0 > 45000) r = 3;
+  if (!r) return;
+  evlog("sharing check: over Bluetooth %s (closed %d times, %d s, error %d)", r == 1 ? "the net was given" : r == 2 ? "the net was refused every time" : "no clear answer",
+        r == 1 ? c.ups - 1 : c.ups, (int)((ms - t0) / 1000), c.lastErr);
+  if (r == 1) probe_known(true);
+  c.setProbe(false);
+  s_prRes = r;
+}
+bool bluetti_dongle_probe(void) {
+  if (!bluetti_dongle_hfree_ready()) { s_prRes = 3; return false; }
+  s_prRes = 0;
+  s_prReq = true;
+  return true;
+}
+int bluetti_dongle_probe_result(void) { return s_run ? (int)s_prRes : 3; }
+bool bluetti_dongle_probe_known(void) { return s_prKnown; }
+
 static void run_link() {
   PanCore &c = *s_pan;
   c.reset();
@@ -986,6 +1027,7 @@ static void run_link() {
       s_reqForget = false;
       c.setWant(false);
       c.have = c.keyLost = false;
+      probe_known(false);
       save_all();
       evlog("dongle: iPhone forgotten");
     }
@@ -993,13 +1035,14 @@ static void run_link() {
     c.setSniff(calm == 1 && bluetti_wifi_real());
     c.tick(ms);
     siri_step(c, ms);
+    probe_step(c, ms);
     s_sniffIv = c.st == PAN_UP ? c.sniffIv : -1;
     s_sniffErr = c.sniffErr;
     c.kick();
     le_pump(ms, s_leOn && !s_netOnly && s_i.le);
     le_watch(ms, s_leOn && !s_netOnly && s_i.le && !s_bye);
     {
-      const bool net = c.st == PAN_UP && c.ip[0];
+      const bool net = c.st == PAN_UP && c.ip[0] && !c.noNet;
       if (s_nifUp && (!net || memcmp(nifIp, c.ip, 4))) nif_down();
       if (net && !s_nifUp && ms >= dnsAt) {
         memcpy(nifIp, c.ip, 4);
@@ -1035,7 +1078,7 @@ static void run_link() {
     const bool mayRest = (wm != 1 && wm != 3 && wm != 5) || (wm == 5 && s_homeOff && homeAt && ms - homeAt > 20000);
     const bool home = mayRest && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (s_bye) { c.setWant(false); continue; }
-    if (s_hfree) { if (!c.pairing) c.setWant(c.have && (s_siriUntil || s_hf.busy())); }
+    if (s_hfree) { if (!c.pairing) c.setWant(c.have && (s_siriUntil || s_hf.busy() || c.probe)); }
     else if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil && !(calm >= 2 && bluetti_wifi_real()));
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
@@ -1143,6 +1186,7 @@ static void load_on() {
   if (nvs_open("dongle", NVS_READONLY, &h) != ESP_OK) return;
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
+  if (nvs_get_i32(h, "prknown", &v) == ESP_OK) s_prKnown = v == 1;
   if (nvs_get_i32(h, "hfree", &v) == ESP_OK) s_hfree = v == 1;
   if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
   if (nvs_get_i32(h, "btway", &v) == ESP_OK && v >= 0 && v < BV_N) s_varKept = v;
@@ -1176,6 +1220,7 @@ void bluetti_dongle_start(void) {
     s_pan->sendAcl = send_acl;
     s_pan->saveKey = [](const uint8_t *, const uint8_t *) {
       save_all();
+      probe_known(false);  // a new pairing: it has shown nothing yet
       if (s_hfree) { s_hello = true; s_siriUntil = esp_timer_get_time() / 1000 + 20000; return; }
       bluetti_dongle_now();  // show at once that it links, also at home
     };

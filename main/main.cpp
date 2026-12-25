@@ -5012,7 +5012,7 @@ static void showSettings() {
       });
       lv_obj_align(lbl(p, ss == 1 || ss == 2 ? "..." : ss == 3 ? "called" : ss == 4 ? "did not work" : ss == 5 ? "not near" : ss == 6 ? "in a call" : "", ss >= 4 ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
       if (hands) setRow(list, y, "SHARING OFF", "Siri is asked over Bluetooth, now", C_LIGHT, false, [](lv_event_t *) {
-        bluetti_dongle_siri(false, true);
+        bluetti_tether_share_off();
         showSettings();
       });
     }
@@ -7685,7 +7685,7 @@ static void showDongle() {
         LV_EVENT_CLICKED, nullptr);
     if (d.paired && hfr) {
       clk(tetherBtn(scr, 506, 190, 330, "SHARING ON", C_GREEN, true), [](lv_event_t *) { bluetti_dongle_siri(); }, LV_EVENT_CLICKED, nullptr);
-      clk(tetherBtn(scr, 852, 190, 330, "SHARING OFF", C_AMBER, true), [](lv_event_t *) { bluetti_dongle_siri(false, true); }, LV_EVENT_CLICKED, nullptr);
+      clk(tetherBtn(scr, 852, 190, 330, "SHARING OFF", C_AMBER, true), [](lv_event_t *) { bluetti_tether_share_off(); }, LV_EVENT_CLICKED, nullptr);
       clk(tetherBtn(scr, 952, 648, 308, "FORGET (HOLD)", C_AMBER, false), [](lv_event_t *) { bluetti_dongle_forget(); }, LV_EVENT_LONG_PRESSED, nullptr);
     } else if (d.paired) {
       clk(tetherBtn(scr, 506, 190, 330, d.on ? "LINK BY ITSELF: ON" : "LINK BY ITSELF: OFF", d.on ? C_GREEN : C_GRAY, false),

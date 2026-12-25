@@ -100,6 +100,10 @@ void bluetti_dongle_set_hfree(bool on);
 bool bluetti_dongle_wakes(void);         // ... and wakes the hotspot by itself: the phone's Wi-Fi is looked for whatever the choice (but "home only")
 bool bluetti_dongle_hfree_ready(void);   // ... and in use, with a phone paired
 void bluetti_dongle_siri(bool byItself = false, bool off = false);  // presses the Siri button of a headset on the iPhone linked over Bluetooth
+// Is the iPhone's sharing on (hands-free only)? Asks for its net over Bluetooth for a moment.
+bool bluetti_dongle_probe(void);
+int bluetti_dongle_probe_result(void);   // 0 running, 1 an address came: on, 2 closed every time, 3 anything else
+bool bluetti_dongle_probe_known(void);   // this pairing has got an address before: a "closed" says something
 bool bluetti_dongle_siri_busy(void);
 int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work, 5 the iPhone was not reached, 6 it is in a call
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)

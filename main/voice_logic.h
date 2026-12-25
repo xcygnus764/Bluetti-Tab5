@@ -59,3 +59,83 @@ struct OffLogic {
     return true;
   }
 };
+// After "sharing off" was asked at home: is it off? Not hearing the phone's Wi-Fi proves nothing
+// (it sleeps when nobody uses it), hearing it proves "on". The other witness is the net over
+// Bluetooth: with the sharing on the iPhone gives an address, off it closes every try. That counts
+// as "off" only when this very pairing got an address before, or it might refuse for other reasons.
+struct OffCheck {
+  enum Act { NONE, SIRI, LOOK, PROBE };
+  enum Verdict { V_NONE, V_OFF, V_ON, V_ON_AGAIN, V_UNKNOWN, V_NOT_ASKED };  // ..._AGAIN: still on, asked once more
+  enum St { IDLE, PRE, ASK, ASKING, WAIT, LOOKING, PROBING };
+  enum Pr { P_RUN, P_NET, P_CLOSED, P_OTHER };  // the try over Bluetooth
+  static const int REPEATS = 3;
+  St st = IDLE;
+  int64_t t0 = 0;
+  int asked = 0, looks = 0;
+  bool heard = false;      // which witness said "on"
+  int siriRes = 0;
+  Pr pr = P_RUN;
+  bool active() const { return st != IDLE; }
+  void go(St s, int64_t ms) { st = s; t0 = ms; }
+  void start(int64_t ms, bool known) { if (st != IDLE) return; asked = 0; go(known ? ASK : PRE, ms); looks = 0; begun = false; }
+  // siri: -1 busy, else its last result (3 asked, 4 not, 5 not near, 6 in a call); look: -1 running;
+  // known: this pairing has got an address before (set by the owner when a try says P_NET)
+  Verdict step(int64_t ms, bool home, int siri, int look, bool heardNow, Pr p, bool known, Act &act) {
+    act = NONE;
+    if (st == IDLE) return V_NONE;
+    if (!home) { const bool a = asked > 0; go(IDLE, ms); pr = P_RUN; return a ? V_UNKNOWN : V_NOT_ASKED; }
+    switch (st) {
+      case PRE:  // the sharing should be on now: can this pairing get an address at all?
+        if (!begun) { if (siri == -1) break; begun = true; act = PROBE; t0 = ms; break; }
+        if (p != P_RUN || ms - t0 > 60000) go(ASK, ms);
+        break;
+      case ASK:
+        if (siri == -1 || (asked && ms - t0 < 5000)) break;
+        asked++;
+        act = SIRI;
+        go(ASKING, ms);
+        break;
+      case ASKING:
+        if (siri == -1 || ms - t0 < 1500) break;
+        siriRes = siri;
+        if (siri == 5 || siri == 6) {
+          if (asked > 1) { go(IDLE, ms); pr = P_OTHER; return V_UNKNOWN; }
+          go(IDLE, ms);
+          return V_NOT_ASKED;
+        }
+        looks = 0;
+        go(WAIT, ms);
+        break;
+      case WAIT:
+        if (ms - t0 < 3000) break;
+        looks++;
+        act = LOOK;
+        go(LOOKING, ms);
+        break;
+      case LOOKING:
+        if (heardNow || look == 1) return on(ms, true);
+        if (look == -1 && ms - t0 < 13000) break;
+        if (looks < 3) { go(WAIT, ms); break; }
+        act = PROBE;
+        go(PROBING, ms);
+        break;
+      case PROBING:
+        if (heardNow) return on(ms, true);
+        if (ms - t0 < 1500 || (p == P_RUN && ms - t0 < 60000)) break;
+        pr = p;
+        if (p == P_NET) return on(ms, false);
+        go(IDLE, ms);
+        return p == P_CLOSED && known ? V_OFF : V_UNKNOWN;
+      default: break;
+    }
+    return V_NONE;
+  }
+ private:
+  bool begun = false;
+  Verdict on(int64_t ms, bool h) {
+    heard = h;
+    if (asked > REPEATS) { go(IDLE, ms); return V_ON; }
+    go(ASK, ms);
+    return V_ON_AGAIN;
+  }
+};

@@ -97,6 +97,7 @@ void bluetti_dongle_answer(bool yes);
 void bluetti_dongle_forget(void);
 bool bluetti_dongle_hfree(void);         // the dongle is a hands-free device for the iPhone: links only to call Siri, no net
 void bluetti_dongle_set_hfree(bool on);
+bool bluetti_dongle_wakes(void);         // ... and wakes the hotspot by itself: the phone's Wi-Fi is looked for whatever the choice (but "home only")
 bool bluetti_dongle_hfree_ready(void);   // ... and in use, with a phone paired
 void bluetti_dongle_siri(bool byItself = false, bool off = false);  // presses the Siri button of a headset on the iPhone linked over Bluetooth
 bool bluetti_dongle_siri_busy(void);

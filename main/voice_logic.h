@@ -28,13 +28,14 @@ struct VoiceLogic {
   }
   void here() { awayAt = 0; }
   int wait = 45000;
+  bool on = false;  // silent (hands-free): goes on, after 1 and 3 min, then every 10, after an hour every 30 min
   bool step(int64_t ms, bool want, bool online, bool phoneNow, bool isQuiet) {
     if (online || phoneNow) calls = 0;
     if (!want) { since = -1; return false; }
     if (since < 0) since = ms;
     static const int64_t REST[3] = {0, 180000, 600000};
-    if (calls >= 3 || isQuiet || ms - since < wait || ms < rest) return false;
-    if (calls && ms - last < REST[calls]) return false;
+    if ((calls >= 3 && !on) || isQuiet || ms - since < wait || ms < rest) return false;
+    if (calls && ms - last < (!on ? REST[calls] : calls == 1 ? 60000 : calls == 2 ? 180000 : calls < 9 ? 600000 : 1800000)) return false;
     calls++;
     last = ms;
     return true;

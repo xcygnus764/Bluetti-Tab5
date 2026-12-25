@@ -368,7 +368,8 @@ static void task(void *) {
     // Siri was just called with the owner's recorded voice: for 90 s the phone's Wi-Fi is
     // looked for every 3 s, whatever the choice says otherwise
     const bool voiceWin = bluetti_voice_at() && ms - bluetti_voice_at() < 90000 && bluetti_wifi_saved(1)[0];
-    const bool mode4 = bluetti_wifi_mode() >= 4 || voiceWin;
+    const bool wakes = bluetti_dongle_wakes();  // hands-free: Siri switches the sharing on and off as needed
+    const bool mode4 = bluetti_wifi_mode() >= 4 || voiceWin || wakes;
     // The USB dongle links the iPhone over Bluetooth: the net goes that way (its
     // Wi-Fi hotspot sleeps and only wakes with the screen, so it is not waited for).
     // Wi-Fi is for home only: looked for every 30 s. The phone's Wi-Fi is taken only
@@ -427,7 +428,7 @@ static void task(void *) {
     in.ms = ms;
     const bool calls = s_on && known && (wifiWay || s_started);  // may call the iPhone
     in.on = (calls || smart) && hs >= 0 && !pairing;
-    in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
+    in.haveHome = hs >= 0 && bluetti_wifi_saved(1 - hs)[0] != 0 && !(wakes && wmode == 1) && !(btWay && (wmode == 1 || (wmode == 3 && (bluetti_net_is_bt() || ms - noBt < 45000))));
     in.quick = smart;
     const bool onUsb = bluetti_dongle_usb() && bluetti_bt_net_up();
     const bool wifiToo = bluetti_dongle_phone_order() && bluetti_wifi_saved(1)[0] && wmode != 0;  // the owner wants both joined
@@ -444,7 +445,7 @@ static void task(void *) {
     if (online) lastHs = hs >= 0 && bluetti_wifi_slot() == hs;
     if (s_homeHeard) { s_homeHeard = false; homeSeen = ms; }
     if (s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_result() == 1) homeSeen = ms;
-    in.nearHome = in.haveHome && lastHs && ms - homeSeen < 180000;
+    in.nearHome = in.haveHome && lastHs && ms - homeSeen < (wakes ? 45000 : 180000);  // Siri can bring the phone's back at once: no long wait for a weak home
     in.homeTrying = in.haveHome && !online && bluetti_wifi_slot() == 1 - hs && bluetti_wifi_joining();
     // The Bluetooth link carries the net. The phone's Wi-Fi hotspot is faster but not
     // always on the air: look at once, every 3 s in the first minute, then every 15 s.
@@ -461,6 +462,15 @@ static void task(void *) {
     // Joining the phone's Wi-Fi next to its Bluetooth link often ends in "handshake
     // timed out" (2026-12-24: 88 times; it went well right after that link was gone).
     if (voiceWin) in.relook = 3000;
+    static int64_t lostAt = 0;
+    static bool wasOn = false, lostPhone = false;
+    if (wasOn && !online) {
+      lostAt = ms;
+      lostPhone = lastHs;
+      if (wakes) evlog("tether: the %s Wi-Fi is lost - looking every 3 s, then Siri", lastHs ? "phone's" : "home");
+    }
+    wasOn = online;
+    if (wakes && !in.noHs && lostAt && ms - lostAt < 120000) in.relook = 3000;
     static int joinFails = 0;
     static bool wasTry = false;
     static int64_t trickAt = -10000000, trickJoin = 0;
@@ -496,7 +506,8 @@ static void task(void *) {
       static VoiceLogic vl;
       const bool hfr = bluetti_dongle_hfree_ready();  // works with the sharing switched off too
       static bool mine = false;
-      vl.wait = hfr ? 25000 : 45000;
+      vl.wait = !hfr ? 45000 : lostPhone ? 15000 : 25000;  // it was just there: the usual return has had its chance by then
+      vl.on = hfr;
       static OffLogic ol;
       static bool olInit = false, mineOff = false;
       if (!olInit) { olInit = true; ol.due = bluetti_voice_due(); }

@@ -1275,6 +1275,7 @@ bool bluetti_dongle_usb(void) { return s_i.state == DG_PHONE; }
 void bluetti_dongle_phone_again(void) { s_phAgain = true; }
 bool bluetti_dongle_way(void) { return bluetti_dongle_usb() ? s_pnUp : s_claimed && s_run && s_on && !s_hfree && s_i.paired; }
 bool bluetti_dongle_hfree(void) { return s_hfree; }
+bool bluetti_dongle_wakes(void) { return s_hfree && s_i.paired && bluetti_voice_auto() && bluetti_wifi_mode() != 0 && bluetti_wifi_saved(1)[0]; }
 bool bluetti_dongle_hfree_ready(void) { return s_hfree && s_claimed && s_run && s_i.state == DG_READY && s_i.paired && !s_i.keyLost; }
 void bluetti_dongle_set_hfree(bool on) {
   if (s_hfree == on) return;

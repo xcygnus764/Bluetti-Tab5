@@ -861,4 +861,4 @@ JA.update({
 "SHARING OFF AT HOME": "家に着いたら共有をオフ",
 "after 1 minute on the home Wi-Fi Siri switches it off, silently": "自宅の Wi-Fi に 1 分つながったら、Siri に無音で頼みます",
 })
-JA.update({"when there is no net: up to 3 times, day and night, silently": "ネットがないとき、昼も夜も無音で呼びます（3 回まで）"})
+JA.update({"when there is no net, day and night, silently": "ネットがないとき、昼も夜も無音で呼びます"})

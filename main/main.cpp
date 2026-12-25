@@ -1454,9 +1454,9 @@ static void usbABattery(const espp::M5StackTab5::BatteryStatus &bs) {  // every 
   if (!loaded) { loaded = true; usbSaveLoad(); }
   const bool power = !bs.is_present || bs.is_charging || bs.current_ma < 15.0f;  // on a supply: nothing is drawn from the pack
   if (power) g_usbKeep = false;
-  low = g_usbSave && g_usbA && !g_usbKeep && !power && bs.charge_percent < 20.0f && !usbABusy() ? low + 1 : 0;
+  low = g_usbSave && !bluetti_dongle_hfree() && g_usbA && !g_usbKeep && !power && bs.charge_percent < 20.0f && !usbABusy() ? low + 1 : 0;
   if (low >= 60) { low = 0; usbA(false, "the Tab5's battery is below 20 %"); g_usbLow = !g_usbA; }
-  fine = g_usbLow && (power || bs.charge_percent >= 25.0f) ? fine + 1 : 0;
+  fine = g_usbLow && (power || bluetti_dongle_hfree() || bs.charge_percent >= 25.0f) ? fine + 1 : 0;
   if (fine >= 5) { fine = 0; usbA(true, "the Tab5 has power again"); }
 }
 static void battRefresh() {
@@ -4870,23 +4870,32 @@ static void showSettings() {
     bluetti_dongle_start();  // looks what is plugged into USB-A
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
-    if (dg.state == DG_READY) row("USE OF THE DONGLE", "for the net, for BLUETTI units, or both", DONGLE_USE[dongleUse()], C_LIGHT, onSetPage, SP_DONGLE);
+    // Hands-free: the dongle only calls Siri. What is for its net, the cable and the jack is not shown,
+    // but the jack's switch while it is off, or nobody could switch it on again.
+    const bool lean = bluetti_dongle_hfree();
+    if (lean && dg.state != DG_PHONE) {}
+    else if (dg.state == DG_READY) row("USE OF THE DONGLE", "for the net, for BLUETTI units, or both", DONGLE_USE[dongleUse()], C_LIGHT, onSetPage, SP_DONGLE);
     else if (dg.state == DG_PHONE) row("USB HOTSPOT", "the iPhone's net over the cable on USB-A", dg.phone == PH_UP ? "linked" : "...", dg.phone == PH_UP ? C_GREEN : C_LIGHT, [](lv_event_t *) { showDongle(); });
     else {
       lv_obj_t *r = setRow(list, y, "USE OF THE DONGLE", "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
       lv_obj_align(lbl(r, dg.state == DG_ASKING ? "checking..." : "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
-    lv_obj_t *u = setRow(list, y, "USB-A 5V", "power for the iPhone, the dongle or a CoreS3 there. On again after a restart", g_usbA ? C_LIGHT : C_AMBER, false, [](lv_event_t *) {
+    lv_obj_t *u = nullptr;
+    if (!lean || !g_usbA) {
+    u = setRow(list, y, "USB-A 5V", "power for the iPhone, the dongle or a CoreS3 there. On again after a restart", g_usbA ? C_LIGHT : C_AMBER, false, [](lv_event_t *) {
       if (usbABusy()) { bluetti_sound_error(); return; }
       if (g_usbA) { g_usbBack = 0; usbA(false, "by hand"); }
       else { g_usbKeep = true; usbA(true, "by hand"); }
       showSettings();
     });
     lv_obj_align(lbl(u, g_usbA ? "ON" : g_usbLow ? "OFF (battery low)" : "OFF", g_usbA ? C_SKY : C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    }
+    if (!lean) {
     u = setRow(list, y, "PLUG IN AGAIN", "USB-A without power for 2 seconds: the same as pulling the cable", C_LIGHT, false, [](lv_event_t *) { usbAAgain(); });
     u = setRow(list, y, "USB-A OFF BELOW 20%", "when the Tab5 runs on its battery. On again as soon as it is charged", C_LIGHT, false, [](lv_event_t *) { usbSaveSet(!g_usbSave); showSettings(); });
     lv_obj_align(lbl(u, g_usbSave ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
-    if (dg.state == DG_READY) row("BT SPEED", "tries ways to make the BT hotspot faster, keeps the best", "", C_LIGHT, [](lv_event_t *) { showBtTest(); });
+    }
+    if (!lean && dg.state == DG_READY) row("BT SPEED", "tries ways to make the BT hotspot faster, keeps the best", "", C_LIGHT, [](lv_event_t *) { showBtTest(); });
     row("SPEED TEST", "how fast the net is, and where it gets slow", "", C_LIGHT, [](lv_event_t *) { showSpeed(); });
     {
       const int no = bluetti_tab_no_saved();
@@ -4934,7 +4943,7 @@ static void showSettings() {
                          !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
     lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : hfr ? dg.paired && !dg.keyLost ? "paired" : "not paired" : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
-    if (dg.state == DG_READY) {
+    if (dg.state == DG_READY || bluetti_dongle_hfree()) {
       p = setRow(list, y, "DONGLE AS HANDS-FREE", "only wakes the iPhone's hotspot by Siri, no net over Bluetooth", C_LIGHT, false, [](lv_event_t *) {
         bluetti_dongle_set_hfree(!bluetti_dongle_hfree());
         showSettings();
@@ -4943,11 +4952,13 @@ static void showSettings() {
     }
     if (bluetti_tether_on_hotspot())  // on the phone's Wi-Fi, home saved: without waiting for the search
       setRow(list, y, "TO HOME", "leave the phone's Wi-Fi and join the home one now", C_GREEN, false, [](lv_event_t *) { bluetti_tether_go_home(); showSettings(); });
+    if (!bluetti_dongle_hfree() || cable) {
     p = setRow(list, y, "IPHONE: USB OR WI-FI", "with the iPhone on the cable. Tap to change", C_LIGHT, false, [](lv_event_t *) {
       bluetti_dongle_set_phone_order((bluetti_dongle_phone_order() + 2) % 3);
       showSettings();
     });
     lv_obj_align(lbl(p, bluetti_dongle_phone_order() == 1 ? "Wi-Fi first, USB waits" : bluetti_dongle_phone_order() ? "USB first, Wi-Fi waits" : "USB only", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    }
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
     lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     {  // the owner's recorded "Hey Siri ..." wakes the hotspot
@@ -4956,7 +4967,7 @@ static void showSettings() {
         if (!bluetti_voice_play("button")) bluetti_sound_error();
       } : nullptr);
       if (have || (dg.state == DG_READY && dg.paired)) {
-        p = setRow(list, y, "CALL SIRI BY ITSELF", bluetti_dongle_hfree() ? "when there is no net: up to 3 times, day and night, silently" : "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
+        p = setRow(list, y, "CALL SIRI BY ITSELF", bluetti_dongle_hfree() ? "when there is no net, day and night, silently" : "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
           bluetti_voice_set_auto(!bluetti_voice_auto());
           showSettings();
         });
@@ -4979,8 +4990,10 @@ static void showSettings() {
       lv_obj_align(lbl(p, ss == 1 || ss == 2 ? "..." : ss == 3 ? "called" : ss == 4 ? "did not work" : ss == 5 ? "not near" : ss == 6 ? "in a call" : "", ss >= 4 ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
     const bool on = bluetti_share_running();
+    if (on || !bluetti_dongle_hfree()) {
     p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
     lv_obj_align(lbl(p, on ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    }
   } else if (page == SP_DONGLE) {
     static const char *const WHAT[4] = {"", "the iPhone's net over Bluetooth. BLUETTI units stay on the Tab5", "for many BLUETTI units: up to 8 more links. No BT hotspot",
                                         "the iPhone's net and BLUETTI units together"};

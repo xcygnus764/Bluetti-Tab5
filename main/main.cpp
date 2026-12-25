@@ -3160,14 +3160,14 @@ static void showOverview() {
 static int g_lightLast = 5;  // external light: level restored by ON
 static void (*g_micBack)() = nullptr;  // the screen it was called from
 #define SUBFW_KINDS 4  // 5 with the StickS3 remote (unit-remote-sticks3/), not published yet
-static int g_micStep = 0;              // 0 listening / sending, 1 shown before it is done, 2 over
+static int g_micStep = 0;              // 0 listening / sending, 2 over
 static uint32_t g_micAt = 0;
 static SayCmd g_micCmd;
 static int g_micCode = -1;             // own unit 0.., another device's 1000 + code, -1 none
 static char g_micHead[40] = "";
 static const char *g_micMsg = "";
 static bool g_micOk = false;
-static lv_obj_t *g_micBar = nullptr, *g_micCount = nullptr;
+static lv_obj_t *g_micBar = nullptr;
 static void showVoice();
 static void micBack() {
   bluetti_mic_cancel();
@@ -3257,16 +3257,13 @@ static void micUnderstand() {
       g_micCode = micResolve(c);
       if (g_micCode < 0) return micEnd(false, "no such unit");
       micLabel(g_micCode, g_micHead, sizeof(g_micHead));
-      if (c.kind == SayCmd::OUT) {
-        if (c.on) return micDo();
-        break;  // switching off: shown first
-      }
+      if (c.kind == SayCmd::OUT) return micDo();
       micSelect(g_micCode);
       bluetti_mic_done();
       g_micStep = 0;
       bluetti_sound_ac();
       return showDashboard();
-    case SayCmd::OUT_ALL: snprintf(g_micHead, sizeof(g_micHead), "ALL UNITS"); break;
+    case SayCmd::OUT_ALL: return micDo();
     case SayCmd::NEXT:
       bluetti_mic_done();
       g_micStep = 0;
@@ -3289,9 +3286,6 @@ static void micUnderstand() {
       else bluetti_tether_share_off();
       return micEnd(true, c.on ? "Siri is asked: hotspot on" : "Siri is asked: hotspot off");
   }
-  g_micStep = 1;
-  g_micAt = lv_tick_get();
-  bluetti_sound_tap();
 }
 static void micTick() {
   static int shown = -1;
@@ -3305,16 +3299,6 @@ static void micTick() {
     return;
   }
   shown = -1;
-  if (g_micStep == 1) {
-    const uint32_t ms = lv_tick_elaps(g_micAt);
-    if (g_micCmd.kind == SayCmd::OUT_ALL) {  // all of them: only after a tap
-      if (ms > 20000) micBack();
-      return;
-    }
-    if (ms >= 3000) { micDo(); showVoice(); return; }
-    if (g_micCount) lv_label_set_text_fmt(g_micCount, "%d", (int)(3 - ms / 1000));
-    return;
-  }
   if (lv_tick_elaps(g_micAt) > (g_micOk ? 3000u : 8000u) && !uiBusy()) micBack();
 }
 static void onMic(lv_event_t *) {
@@ -3334,7 +3318,7 @@ static void showVoice() {
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   g_screenTick = micTick;
-  g_micBar = g_micCount = nullptr;
+  g_micBar = nullptr;
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "VOICE COMMAND", C_CYAN, &lv_font_montserrat_48, 250, 56);
@@ -3350,9 +3334,8 @@ static void showVoice() {
     lbl(scr, "Understanding...", C_SKY, &lv_font_montserrat_48, 250, 150);
   } else {
     const char *what = g_micMsg;
-    if (g_micStep == 1) what = g_micCmd.ac ? g_micCmd.on ? "AC ON" : "AC OFF" : g_micCmd.on ? "DC ON" : "DC OFF";
     lbl(scr, g_micHead, C_LIGHT, &lv_font_montserrat_48, 250, 150);
-    lv_obj_t *w = lbl(scr, what, g_micStep == 1 ? C_AMBER : g_micOk ? C_GREEN : C_AMBER, &lv_font_montserrat_48, 250, 220);
+    lv_obj_t *w = lbl(scr, what, g_micOk ? C_GREEN : C_AMBER, &lv_font_montserrat_48, 250, 220);
     lv_obj_set_width(w, 980);
     lv_label_set_long_mode(w, LV_LABEL_LONG_WRAP);
     if (bluetti_mic_text()[0]) {
@@ -3360,20 +3343,6 @@ static void showVoice() {
       lv_obj_t *h = lbl(scr, bluetti_mic_text(), C_DIM, &lv_font_montserrat_28, 250, 384);
       lv_obj_set_width(h, 980);
       lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
-    }
-    if (g_micStep == 1) {
-      if (g_micCmd.kind != SayCmd::OUT_ALL) g_micCount = lbl(scr, "3", C_AMBER, &lv_font_montserrat_48, 1150, 150);
-      for (int i = 0; i < 2; i++) {
-        lv_obj_t *b = panel(scr, 250 + i * 380, 500, 350, 110, i ? 0x0A3A2A : 0x0C141B, i ? C_GREEN : C_AMBER);
-        lv_obj_set_style_border_width(b, 2, 0);
-        lv_obj_center(lbl(b, i ? "DO IT NOW" : "CANCEL", i ? C_GREEN : C_AMBER, &lv_font_montserrat_48, 0, 0));
-        clk(b, [](lv_event_t *e) {
-          if (g_micStep != 1) return;
-          if (lv_event_get_user_data(e)) { micDo(); showVoice(); }
-          else { bluetti_sound_tap(); micBack(); }
-        }, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-      }
-      return;
     }
   }
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);

@@ -4956,7 +4956,7 @@ static void showSettings() {
         if (!bluetti_voice_play("button")) bluetti_sound_error();
       } : nullptr);
       if (have || (dg.state == DG_READY && dg.paired)) {
-        p = setRow(list, y, "CALL SIRI BY ITSELF", "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
+        p = setRow(list, y, "CALL SIRI BY ITSELF", bluetti_dongle_hfree() ? "when there is no net: up to 3 times, day and night, silently" : "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
           bluetti_voice_set_auto(!bluetti_voice_auto());
           showSettings();
         });

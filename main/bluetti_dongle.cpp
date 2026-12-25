@@ -889,7 +889,7 @@ static void siri_step(PanCore &c, int64_t ms) {
 void bluetti_dongle_siri(bool byItself, bool off) {
   if (s_siriUntil || s_hf.busy()) return;
   s_sayOff = off;
-  s_selfOff = off && byItself;
+  s_selfOff = byItself && (off || (s_hfree && bluetti_voice_quiet()));  // over Bluetooth at any hour, from the speaker not at night
   s_mute = false;
   s_siriSt = 1;
   s_hello = false;

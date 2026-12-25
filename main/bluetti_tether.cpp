@@ -524,7 +524,7 @@ static void task(void *) {
       }
       const bool want = bluetti_voice_auto() && (bt || hfr || bluetti_voice_have()) && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
                         !in.nearHome && !in.homeTrying && !(btWay && !bt) && !bluetti_wifi_seen(1, 10) && bluetti_ota_state() != OTA_UPDATING;
-      if (vl.step(ms, want, online, in.phoneNow, !bluetti_voice_auto() || bluetti_voice_quiet())) { if (bt || hfr) { bluetti_dongle_siri(true); mine = hfr; } else bluetti_voice_play("by itself, no Wi-Fi of the phone"); }
+      if (vl.step(ms, want, online, in.phoneNow, !bluetti_voice_auto() || (!hfr && bluetti_voice_quiet()))) { if (bt || hfr) { bluetti_dongle_siri(true); mine = hfr; } else bluetti_voice_play("by itself, no Wi-Fi of the phone"); }
       static int64_t told = 0, heard = 0;
       const int64_t va = bluetti_voice_at();
       if (va && told != va) {

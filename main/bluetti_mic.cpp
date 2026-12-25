@@ -46,7 +46,7 @@ void bluetti_mic_begin(void) {
   size_t n = sizeof(s_key);
   if (nvs_get_str(h, "key", s_key, &n) != ESP_OK) s_key[0] = 0;
   int32_t v = 0;
-  if (nvs_get_i32(h, "call", &v) == ESP_OK && v >= 0 && v <= 2) s_call = (int)v;
+  if (nvs_get_i32(h, "call", &v) == ESP_OK && v > 0) s_call = 1;
   nvs_close(h);
 }
 bool bluetti_mic_ready(void) { return s_key[0] != 0; }
@@ -235,7 +235,7 @@ static void task(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, s_call || s_req ? pdMS_TO_TICKS(20) : portMAX_DELAY);
     if (opened && opened != s_call) { bluetti_wake_close(); opened = 0; }
-    s_hears = false;
+    if (!opened || !s_rec) s_hears = false;
     if (s_req) {
       s_req = false;
       if (!recOn()) { fail("the microphone does not start"); continue; }
@@ -246,6 +246,7 @@ static void task(void *) {
     // A download of the program, in the background too: the microphones and the engine rest and
     // give their fast memory back (22 KB of about 70), or the download gets slow.
     if (loading()) {
+      s_hears = false;
       if (opened) { bluetti_wake_close(); opened = 0; ui_event(-1, "wake word: rests while an update is downloaded", ""); }
       recOff();
       vTaskDelay(pdMS_TO_TICKS(200));
@@ -253,7 +254,7 @@ static void task(void *) {
     }
     if (!s_call || !s_key[0]) { recOff(); continue; }
     if (!opened) {
-      if (!bluetti_wake_open(s_call == 2)) continue;
+      if (!bluetti_wake_open()) continue;
       opened = s_call;
       r = s_w;
     }
@@ -337,7 +338,7 @@ void bluetti_mic_set_call(int v) {
   if (v && bluetti_wake_state() == WAKE_NONE) bluetti_wake_fetch();
   if (s_task) xTaskNotifyGive(s_task);
 }
-void bluetti_mic_selftest(void) { s_tst = true; }
+void bluetti_mic_selftest(void) { bluetti_wake_test_begin(); s_tst = true; if (s_task) xTaskNotifyGive(s_task); }
 bool bluetti_mic_hears(void) { return s_hears; }
 bool bluetti_mic_by_name(void) { return s_byName; }
 bool bluetti_mic_called(void) {

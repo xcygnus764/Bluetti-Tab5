@@ -3362,7 +3362,7 @@ static void showMicSetup() {
   static int (*const mk)() = []() { return bluetti_mic_ready() * 100000 + bluetti_wake_state() * 1000 + bluetti_wake_progress() * 8 + bluetti_mic_call() * 2 + bluetti_mic_hears() + (int)strlen(bluetti_wake_test_text()) * 1000000; };
   sig = mk();
   g_screenTick = []() { static uint32_t at = 0; static uint32_t fa = 0;
-    if (g_micFit && lv_tick_elaps(fa) > 200) { fa = lv_tick_get(); lv_label_set_text_fmt(g_micFit, g_lang == 1 ? "合い具合 %d / %d" : "fit %d of %d", bluetti_wake_score(), bluetti_wake_limit()); }
+    if (g_micFit && lv_tick_elaps(fa) > 200) { fa = lv_tick_get(); lv_label_set_text_fmt(g_micFit, "%d", bluetti_wake_score()); }
     if (sig != mk() && !uiBusy() && lv_tick_elaps(at) > 400) { at = lv_tick_get(); showMicSetup(); } };
   statusBar(scr);
   sidebar(scr, true);
@@ -3378,8 +3378,8 @@ static void showMicSetup() {
     lv_obj_set_style_border_width(cb, 2, 0);
     lbl(cb, "CALL BY NAME", call ? C_GREEN : C_LIGHT, &lv_font_montserrat_28, 20, 12);
     lbl(cb, bluetti_wake_words(), C_SKY, &lv_font_montserrat_28, 20, 52);
-    lv_obj_align(lbl(cb, call == 2 ? "ON (easily)" : call ? "ON" : "OFF", call ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -20, 0);
-    clk(cb, [](lv_event_t *) { bluetti_mic_set_call((bluetti_mic_call() + 1) % 3); showMicSetup(); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_align(lbl(cb, call ? "ON" : "OFF", call ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -20, 0);
+    clk(cb, [](lv_event_t *) { bluetti_mic_set_call(!bluetti_mic_call()); showMicSetup(); }, LV_EVENT_CLICKED, nullptr);
     char w[64] = "";
     if (ws == WAKE_FETCH || ws == WAKE_STORE) snprintf(w, sizeof(w), "Getting ready: %d%%", bluetti_wake_progress());
     else if (ws == WAKE_FAILED) snprintf(w, sizeof(w), "%s", bluetti_wake_error());
@@ -3388,11 +3388,21 @@ static void showMicSetup() {
     lbl(scr, w, ws == WAKE_FAILED ? C_AMBER : C_DIM, &lv_font_montserrat_20, 640, 336);
     g_micFit = nullptr;
     if (call && ws == WAKE_READY) {
-      g_micFit = lbl(scr, "", C_LIGHT, &lv_font_montserrat_28, 640, 560);
-      lv_obj_t *tb = panel(scr, 1070, 550, 170, 60, 0x082630, C_CYAN);
+      char f[16];
+      lbl(scr, "Fit now", C_DIM, &lv_font_montserrat_20, 640, 556);
+      g_micFit = lbl(scr, "0", C_LIGHT, &lv_font_montserrat_48, 640, 580);
+      lbl(scr, "Called from", C_DIM, &lv_font_montserrat_20, 780, 556);
+      snprintf(f, sizeof(f), "%d", bluetti_wake_limit());
+      lbl(scr, f, C_GREEN, &lv_font_montserrat_48, 850, 580);
+      for (int q = 0; q < 2; q++) {
+        lv_obj_t *b = panel(scr, q ? 920 : 780, 582, 60, 56, 0x082630, C_SKY);
+        lv_obj_center(lbl(b, q ? "+" : "-", C_SKY, &lv_font_montserrat_28, 0, 0));
+        clk(b, [](lv_event_t *e) { bluetti_wake_set_limit(bluetti_wake_limit() + (lv_event_get_user_data(e) ? 2 : -2)); showMicSetup(); }, LV_EVENT_CLICKED, (void *)(intptr_t)q);
+      }
+      lv_obj_t *tb = panel(scr, 1070, 582, 170, 56, 0x082630, C_CYAN);
       lv_obj_center(lbl(tb, "TEST", C_CYAN, &lv_font_montserrat_28, 0, 0));
-      clk(tb, [](lv_event_t *) { bluetti_mic_selftest(); }, LV_EVENT_CLICKED, nullptr);
-      if (bluetti_wake_test_text()[0]) lbl(scr, bluetti_wake_test_text(), C_SKY, &lv_font_montserrat_28, 640, 640);
+      clk(tb, [](lv_event_t *) { bluetti_sound_tap(); bluetti_mic_selftest(); showMicSetup(); }, LV_EVENT_CLICKED, nullptr);
+      if (const char *tt = bluetti_wake_test_text(); tt[0]) lbl(scr, !strcmp(tt, "...") ? "Testing..." : tt, C_SKY, &lv_font_montserrat_28, 640, 656);
     }
     if (ws == WAKE_FAILED || (ws == WAKE_NONE && call)) {
       lv_obj_t *rt = panel(scr, 1070, 160, 170, 60, 0x082630, C_CYAN);
@@ -3406,7 +3416,7 @@ static void showMicSetup() {
     lbl(scr, t, C_GREEN, &lv_font_montserrat_28, 250, 294);
     if (lv_obj_t *qr = makeQr(scr, t, 7)) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 250, 344);
   } else lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 250);
-  lv_obj_t *n = lbl(scr, "Only the sentence after SPEAK or the name is sent to that service. The name is listened for on the Tab5 itself; other talk does not leave it and is not kept.", C_DIM, &lv_font_montserrat_28, 640, 380);
+  lv_obj_t *n = lbl(scr, "Only the sentence after SPEAK or the name is sent to that service. The name is listened for on the Tab5 itself; other talk does not leave it and is not kept.", C_DIM, &lv_font_montserrat_20, 640, 384);
   lv_obj_set_width(n, 600);
   lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);

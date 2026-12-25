@@ -989,3 +989,4 @@ JA.update({
 })
 JA.update({"fit %d of %d": "合い具合 %d / %d", "TEST": "テスト"})
 JA.update({"Rests while an update is downloaded": "更新のダウンロード中は休みます"})
+JA.update({"Fit now": "合い具合", "Called from": "反応する点数", "Testing...": "テスト中..."})

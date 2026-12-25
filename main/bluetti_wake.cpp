@@ -20,6 +20,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "model_path.h"
+#include "nvs.h"
 
 extern "C" void ui_event(int unit, const char *what, const char *src);
 static const char *T = "wake";
@@ -33,6 +34,7 @@ static volatile wake_state_t s_state = WAKE_NONE;
 static volatile int s_pct = 0;
 static char s_err[48] = "";
 static uint32_t s_off = 0;
+static volatile int s_limit = 38;  // percent; the model's own 58 was too strict for a real voice across the table
 static const esp_wn_iface_t *s_wn = nullptr;
 static model_iface_data_t *s_md = nullptr;
 static srmodel_list_t *s_list = nullptr;
@@ -50,6 +52,12 @@ static void fail(const char *w) {
   s_state = WAKE_FAILED;
 }
 void bluetti_wake_begin(void) {
+  nvs_handle_t h;
+  int32_t v = 0;
+  if (nvs_open("mic", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_i32(h, "lim", &v) == ESP_OK && v >= 20 && v <= 70) s_limit = (int)v;
+    nvs_close(h);
+  }
   uint32_t sz = 0;
   if (esp_flash_get_size(nullptr, &sz) != ESP_OK || sz < AT + ROOM) return;
   if (esp_flash_read(nullptr, &s_h, AT, sizeof(s_h)) == ESP_OK && good(s_h)) s_state = WAKE_READY;
@@ -142,7 +150,7 @@ bool bluetti_wake_load(void) {
   s_list = srmodel_load(b + sizeof(Head));
   return s_list != nullptr;
 }
-bool bluetti_wake_open(bool eager) {
+bool bluetti_wake_open(void) {
   if (s_md) return true;
   if (!s_list) return false;
   char *name = esp_srmodel_filter(s_list, "wn", nullptr);
@@ -150,10 +158,8 @@ bool bluetti_wake_open(bool eager) {
   const int64_t t0 = esp_timer_get_time();
   s_md = s_wn ? s_wn->create(name, DET_MODE_95) : nullptr;  // from PSRAM
   if (!s_md) { fail("the words do not start"); return false; }
-  const float th = s_wn->get_det_threshold(s_md, 1);
-  if (eager) s_wn->set_det_threshold(s_md, th - 0.1f > 0.4f ? th - 0.1f : 0.4f, 1);
   char b[80];
-  snprintf(b, sizeof(b), "wake word: listening (%s, %d ms to start, limit %.2f)", name, (int)((esp_timer_get_time() - t0) / 1000), s_wn->get_det_threshold(s_md, 1));
+  snprintf(b, sizeof(b), "wake word: listening (%s, %d ms to start, limit %d, its own %.2f)", name, (int)((esp_timer_get_time() - t0) / 1000), s_limit, s_wn->get_det_threshold(s_md, 1));
   ui_event(-1, b, "");
   return true;
 }
@@ -197,12 +203,26 @@ bool bluetti_wake_feed(int16_t *pcm) {
   if (us > s_usMax) s_usMax = us;
   const int sc = (int)(score() * 100 + 0.5f);
   if (sc >= s_best || t0 - s_bestAt > 3000000LL) { s_best = sc; s_bestAt = t0; }
-  return r > 0;
+  // our own limit; once it has fired, the sound must first stop fitting
+  static bool armed = true;
+  if (sc < s_limit / 2) armed = true;
+  if (!armed || (r <= 0 && sc < s_limit)) return false;
+  armed = false;
+  return true;
 }
 void bluetti_wake_clean(void) { if (s_md) s_wn->clean(s_md); }
 int bluetti_wake_score(void) { return s_best; }
-int bluetti_wake_limit(void) { return s_md ? (int)(s_wn->get_det_threshold(s_md, 1) * 100 + 0.5f) : 0; }
+int bluetti_wake_limit(void) { return s_limit; }
+void bluetti_wake_set_limit(int v) {
+  s_limit = v < 20 ? 20 : v > 70 ? 70 : v;
+  nvs_handle_t h;
+  if (nvs_open("mic", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_i32(h, "lim", s_limit);
+  nvs_commit(h);
+  nvs_close(h);
+}
 static char s_test[64] = "";
+void bluetti_wake_test_begin(void) { strcpy(s_test, "..."); }
 const char *bluetti_wake_test_text(void) { return s_test; }
 extern const uint8_t tstStart[] asm("_binary_wake_test_bin_start");
 void bluetti_wake_selftest(void) {
@@ -212,7 +232,7 @@ void bluetti_wake_selftest(void) {
   int len[3];
   memcpy(len, tstStart, sizeof(len));
   int o = 0;
-  s_test[0] = 0;
+  char res[64] = "";
   s_usMax = 0;
   for (int loud = 0; loud < 2; loud++) {  // as it is, and as quiet as from across the room
     const int8_t *p = (const int8_t *)tstStart + sizeof(len);
@@ -235,7 +255,7 @@ void bluetti_wake_selftest(void) {
         if (r > 0) hit = true;
       }
       p += len[v];
-      o += snprintf(s_test + o, sizeof(s_test) - o, "%d%s ", (int)(best * 100 + 0.5f), hit ? "+" : "");
+      o += snprintf(res + o, sizeof(res) - o, "%d%s  ", (int)(best * 100 + 0.5f), best * 100 >= s_limit ? "+" : "");
       char b[96];
       snprintf(b, sizeof(b), "wake word test: voice %d %s: fits %.3f, needs %.3f, %s, %d us a piece", v + 1, loud ? "quiet" : "loud", best, s_wn->get_det_threshold(s_md, 1), hit ? "called" : "not called", k ? (int)(us / k) : 0);
       ui_event(-1, b, "");
@@ -243,4 +263,5 @@ void bluetti_wake_selftest(void) {
     }
   }
   s_wn->clean(s_md);
+  strcpy(s_test, res);
 }

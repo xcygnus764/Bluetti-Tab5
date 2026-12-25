@@ -14,7 +14,7 @@ void bluetti_wake_fetch(void);
 void bluetti_wake_tick(void);              // UI loop: stores the fetched model piece by piece
 bool bluetti_wake_load(void);              // UI loop
 // for the microphone task only:
-bool bluetti_wake_open(bool eager);
+bool bluetti_wake_open(void);
 void bluetti_wake_close(void);
 int bluetti_wake_chunk(void);              // samples at 16 kHz per call
 bool bluetti_wake_feed(int16_t *pcm);      // true: called
@@ -22,5 +22,7 @@ void bluetti_wake_clean(void);             // forget what was heard
 void bluetti_wake_selftest(void);          // a machine voice says the word, straight into the engine: results in EVENTS
 // how well the sound fits the word, percent: the best of the last seconds, and what is needed
 int bluetti_wake_score(void);
-int bluetti_wake_limit(void);
+int bluetti_wake_limit(void);              // set by the owner, 20-70
+void bluetti_wake_set_limit(int v);
+void bluetti_wake_test_begin(void);        // "..." until the test is through
 const char *bluetti_wake_test_text(void);  // "" = not run

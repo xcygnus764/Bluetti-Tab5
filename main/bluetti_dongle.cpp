@@ -8,6 +8,7 @@
 #include "ch_pick.h"
 #include "bt_pan.h"
 #include "bt_hfp.h"
+#include "bt_sco.h"
 #include "bluetti_voice.h"
 
 #include <cstdarg>
@@ -260,9 +261,110 @@ static void send_cmd(uint16_t op, const uint8_t *p, int n) {
   s_pqt = (s_pqt + 1) % 24;
   ctl_send();
 }
+// ---------------- the sound link: isochronous transfers on the dongle's second interface ----------------
+#define SCO_PK 30   // ms in one transfer
+#define SCO_OUT 6
+#define SCO_IN 4
+extern const uint8_t siri8_start[] asm("_binary_siri_cmd8_bin_start");
+extern const uint8_t siri8_end[] asm("_binary_siri_cmd8_bin_end");
+static ScoTalk s_sco;
+static usb_transfer_t *s_scoT[SCO_OUT + SCO_IN];
+static volatile int s_scoBusy = 0;
+static volatile bool s_scoOn = false;
+static uint8_t s_scoOutEp = 0, s_scoInEp = 0;
+static int s_scoIf = -1;
+static uint32_t s_scoSkip = 0;
+static bool set_if(uint8_t ifn, uint8_t alt) {
+  for (int k = 0; k < 25 && s_ctlBusy; k++) pump(20);
+  if (s_ctlBusy || s_gone) return false;
+  const uint8_t r[8] = {0x01, 0x0B, alt, 0, ifn, 0, 0, 0};
+  memcpy(s_ctl->data_buffer, r, 8);
+  s_ctl->device_handle = s_dev;
+  s_ctl->bEndpointAddress = 0;
+  s_ctl->callback = ctl_cb;
+  s_ctl->num_bytes = 8;
+  s_ctlOk = false;
+  s_ctlBusy = true;
+  if (usb_host_transfer_submit_control(s_cl, s_ctl) != ESP_OK) { s_ctlBusy = false; return false; }
+  for (int k = 0; k < 25 && s_ctlBusy && !s_gone; k++) pump(20);
+  return !s_ctlBusy && s_ctlOk;
+}
+static void sco_cb(usb_transfer_t *t) {
+  s_scoBusy = s_scoBusy - 1;
+  const bool in = t->bEndpointAddress & 0x80;
+  for (int k = 0; k < t->num_isoc_packets; k++) {
+    const usb_isoc_packet_desc_t &p = t->isoc_packet_desc[k];
+    if (p.status != USB_TRANSFER_STATUS_COMPLETED) { if (s_scoOn) s_scoSkip++; }
+    else if (in && p.actual_num_bytes > 0) s_sco.take(t->data_buffer + k * 17, p.actual_num_bytes);
+  }
+  if (!s_scoOn || s_gone || t->status != USB_TRANSFER_STATUS_COMPLETED) return;
+  if (!in) s_sco.fill(t->data_buffer, SCO_PK * 17);
+  if (usb_host_transfer_submit(t) == ESP_OK) s_scoBusy = s_scoBusy + 1;
+}
+static void sco_stop() {
+  s_scoOn = false;
+  if (s_scoIf < 0) return;
+  if (!s_gone) {
+    const uint8_t ep[2] = {s_scoOutEp, s_scoInEp};
+    for (uint8_t x : ep) { usb_host_endpoint_halt(s_dev, x); usb_host_endpoint_flush(s_dev, x); }
+  }
+  for (int k = 0; k < 100 && s_scoBusy > 0; k++) pump(20);
+  usb_host_interface_release(s_cl, s_dev, (uint8_t)s_scoIf);
+  if (!s_gone) set_if((uint8_t)s_scoIf, 0);
+  s_scoIf = -1;
+}
+static bool sco_start(uint16_t handle) {
+  if (s_scoIf >= 0 || s_gone || !s_claimed) return false;
+  const usb_config_desc_t *cd = nullptr;
+  if (usb_host_get_active_config_descriptor(s_dev, &cd) != ESP_OK) return false;
+  int alt = -1;
+  const uint8_t ifn = s_ifn + 1;
+  for (int a = 1; a < 8 && alt < 0; a++) {
+    int off = 0;
+    const usb_intf_desc_t *q = usb_parse_interface_descriptor(cd, ifn, a, &off);
+    if (!q) break;
+    s_scoOutEp = s_scoInEp = 0;
+    for (int k = 0; k < q->bNumEndpoints; k++) {
+      int o2 = off;
+      const usb_ep_desc_t *ep = usb_parse_endpoint_descriptor_by_index(q, k, cd->wTotalLength, &o2);
+      if (ep && (ep->bmAttributes & 3) == 1 && (ep->wMaxPacketSize & 0x7FF) == 17) (ep->bEndpointAddress & 0x80 ? s_scoInEp : s_scoOutEp) = ep->bEndpointAddress;
+    }
+    if (s_scoOutEp && s_scoInEp) alt = a;
+  }
+  if (alt < 0) { evlog("siri: the dongle has no fitting sound port"); return false; }
+  for (int k = 0; k < SCO_OUT + SCO_IN; k++) {
+    if (!s_scoT[k] && usb_host_transfer_alloc(SCO_PK * 17, SCO_PK, &s_scoT[k]) != ESP_OK) { s_scoT[k] = nullptr; evlog("siri: no memory for the sound"); return false; }
+  }
+  esp_err_t e = usb_host_interface_claim(s_cl, s_dev, ifn, (uint8_t)alt);
+  if (e != ESP_OK) { evlog("siri: the sound port was not taken (%d)", e); return false; }
+  s_scoIf = ifn;
+  if (!set_if(ifn, (uint8_t)alt)) { evlog("siri: the sound port was not switched on"); sco_stop(); return false; }
+  s_sco.begin(handle, siri8_start, (int)(siri8_end - siri8_start), 1000);
+  s_scoSkip = 0;
+  s_scoBusy = 0;
+  s_scoOn = true;
+  int ok = 0;
+  for (int k = 0; k < SCO_OUT + SCO_IN; k++) {
+    usb_transfer_t *t = s_scoT[k];
+    t->device_handle = s_dev;
+    t->bEndpointAddress = k < SCO_OUT ? s_scoOutEp : s_scoInEp;
+    t->callback = sco_cb;
+    t->context = nullptr;
+    t->num_bytes = SCO_PK * 17;
+    for (int p = 0; p < SCO_PK; p++) t->isoc_packet_desc[p].num_bytes = 17;
+    if (k < SCO_OUT) s_sco.fill(t->data_buffer, SCO_PK * 17);
+    e = usb_host_transfer_submit(t);
+    if (e == ESP_OK) { s_scoBusy = s_scoBusy + 1; ok++; }
+    else evlog("siri: sound transfer %d refused (%d)", k, e);
+  }
+  evlog("siri: sound port %d open, %d transfers run", alt, ok);
+  if (!ok) { sco_stop(); return false; }
+  return true;
+}
 static void close_dev() {
   if (!s_dev) return;
   s_run = false;
+  sco_stop();
   s_claimed = false;  // the callbacks stop asking for more
   if (!s_gone) {
     const uint8_t ep[3] = {s_evEp, s_inEp, s_outEp};
@@ -452,6 +554,8 @@ static bool setup_radio() {
   set1("class", 0x0C24, COD, 3);
   set1("page time", 0x0C18, PAGE, 2);
   set1("link policy", 0x080F, POLICY, 2);
+  static const uint8_t VOICE[2] = {0x60, 0x00};  // 16 bit from us, CVSD on the air
+  set1("voice setting", 0x0C26, VOICE, 2);
   static const uint8_t LEMASK[8] = {0x1F, 0, 0, 0, 0, 0, 0, 0};
   if (s_i.le) set1("BLE events", 0x2001, LEMASK, 8);
   return set1("connectable", 0x0C1A, &SCAN, 1);
@@ -685,45 +789,90 @@ static void le_pump(int64_t ms, bool on) {
 static HfpCore s_hf;
 static volatile int64_t s_siriUntil = 0;  // asked for: waits that long for the iPhone's link
 static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 on it, 3 called, 4 did not work
+static volatile int s_scoErr = 0;
+static volatile bool s_scoEnd = false;
 static void siri_step(PanCore &c, int64_t ms) {
   static bool was = false;
-  static int64_t askAt = 0;
+  static int ph = 0, tries = 0;  // ph: 0 nothing, 1 the iPhone may open the sound link, 2 and 3 we ask for it, 4 it is there, 5 we talk, 9 no more to do
+  static int64_t at = 0;
+  c.setHold(s_siriUntil || s_hf.busy());
   if (s_siriUntil && !s_hf.busy()) {
-    if (c.st == PAN_UP && ms - c.upSince > 1500) {
+    if ((c.st == PAN_UP && ms - c.upSince > 1500) || c.sideReady()) {
       s_siriUntil = 0;
       s_siriSt = 2;
       c.scoYes = true;
-      evlog("siri: pressing the button over Bluetooth");
+      s_scoErr = 0;
+      s_scoEnd = false;
+      ph = 0;
+      evlog("siri: pressing the button over Bluetooth, %s", c.st == PAN_UP ? "beside the net" : "without the net");
       s_hf.start(ms);
       was = true;
     } else if (ms > s_siriUntil) {
       s_siriUntil = 0;
       s_siriSt = 4;
-      evlog("siri: no Bluetooth link to the iPhone");
+      tries = 0;
+      evlog("siri: no Bluetooth link to the iPhone (step %d, %d)", (int)c.st, c.lastErr);
     }
   }
-  if (c.st != PAN_UP && s_hf.busy()) s_hf.lost();
+  if (!c.linked() && s_hf.busy()) s_hf.lost();
   s_hf.tick(ms);
-  if (s_hf.busy() && s_hf.result == 1 && s_siriSt == 2) { s_siriSt = 3; askAt = ms + 700; bluetti_voice_mark(); }  // the search for its Wi-Fi begins now
-  // Siri is on the screen and listens with the iPhone's own microphone: ask from the speaker
-  // (the voice itself begins half a second later). With a sound link it listens to us instead.
-  if (askAt && ms >= askAt) {
-    askAt = 0;
-    if (s_hf.busy() && !s_hf.audio) bluetti_voice_ask();
-    else evlog("siri: not asked, sound link %d", (int)s_hf.audio);
+  if (s_hf.busy() && s_hf.result == 1 && s_siriSt == 2) {  // Siri is there; the search for the iPhone's Wi-Fi begins now
+    s_siriSt = 3;
+    tries = 0;
+    ph = 1;
+    at = ms;
+    bluetti_voice_mark();
+  }
+  if (s_hf.busy() && ph >= 1 && ph <= 3) {
+    if (s_hf.audio) ph = 4;
+    else if (ph == 1 ? ms - at > 1000 : s_scoErr || ms - at > 4000) {
+      s_scoErr = 0;
+      at = ms;
+      if (ph < 3) {
+        evlog("siri: asking for the sound link (%d)", ph);
+        c.scoOpen(ph - 1);
+        ph++;
+      } else {  // it listens with its own microphone: the speaker
+        ph = 9;
+        bluetti_voice_ask();
+      }
+    }
+  }
+  if (ph == 4) {
+    ph = 5;
+    if (c.scoHandle() == 0xFFFF || !sco_start(c.scoHandle())) { ph = 9; c.scoShut(); bluetti_voice_ask(); }
+  }
+  if (ph == 5) {
+    static bool told = false;
+    if (!s_sco.said()) told = false;
+    else if (!told) { told = true; evlog("siri: asked for the hotspot over Bluetooth"); bluetti_voice_mark(); }
+    if (s_scoEnd || !s_hf.busy()) {
+      ph = 9;
+      sco_stop();
+      evlog("siri: sound out %u, in %u packets, lost %u, out of step %u, its voice: %d packets, loudest %d", (unsigned)s_sco.outN, (unsigned)s_sco.inN,
+            (unsigned)s_scoSkip, (unsigned)s_sco.bad, s_sco.loud, s_sco.peak);
+    }
   }
   if (was && !s_hf.busy()) {
     was = false;
+    ph = 0;
+    c.scoShut();
     c.scoYes = false;
     s_siriSt = s_hf.result == 1 ? 3 : 4;
     evlog("siri: over, result %d, sound link %s", s_hf.result, s_hf.audio ? "came" : "did not come");
-    evlog("siri: its frames %.150s", s_hf.trace);
+    const char *t = s_hf.trace;
+    for (int k = 0, l = (int)strlen(t); k < l; k += 110) evlog("siri: frames %.110s", t + k);
+    if (s_hf.result == -3 && tries < 2) {  // the link broke before Siri was there: once more
+      tries++;
+      s_siriSt = 1;
+      s_siriUntil = ms + 20000;
+    } else tries = 0;
   }
 }
 void bluetti_dongle_siri(void) {
   if (s_siriUntil || s_hf.busy()) return;
   s_siriSt = 1;
-  s_siriUntil = esp_timer_get_time() / 1000 + 30000;
+  s_siriUntil = esp_timer_get_time() / 1000 + 40000;
   if (s_i.pan != PAN_UP) bluetti_dongle_now();
 }
 int bluetti_dongle_siri_state(void) { return s_siriSt; }
@@ -748,7 +897,7 @@ static void run_link() {
   c.extData = [](uint16_t p, const uint8_t *d, int n) { s_hf.data(p, d, n); };
   c.extClosed = [](uint16_t p) { s_hf.closed(p); };
   c.onSco = [](int st, uint16_t, uint8_t air) {
-    if (st == 0) s_hf.audio = true;
+    if (st == 0) s_hf.audio = true; else if (st > 0) s_scoErr = st; else s_scoEnd = true;
     if (st < 0) evlog("siri: the sound link ended"); else evlog("siri: sound link, status %d, coding %d", st, air);
   };
   s_hf.open = [](uint16_t p) { return s_pan->extOpen(p); };
@@ -907,6 +1056,7 @@ static void run_link() {
     phSig = c.phSig;
   }
   s_hf.lost();
+  sco_stop();
   nif_down();
   s_run = false;
   le_pump(0, false);

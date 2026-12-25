@@ -842,5 +842,5 @@ JA.update({"NUMBER OF THIS TAB5": "この Tab5 の番号", "with two or more Tab
 JA.update({"CALL SIRI": "Siri を呼ぶ", "plays your recording to the iPhone, then looks for its Wi-Fi": "録音した声を iPhone に聞かせて、その Wi-Fi を探します",
            "first put your recording in: bluetti.local/voice": "先にブラウザで録音を入れてください：bluetti.local/voice",
            "CALL SIRI BY ITSELF": "自動で Siri を呼ぶ", "when the phone's Wi-Fi is not there: up to 3 times, not at night": "スマホの Wi-Fi が見つからないとき、最大 3 回。夜は鳴らしません"})
-JA.update({"CALL SIRI BY BLUETOOTH": "Bluetooth で Siri を呼ぶ", "as a headset's button does, then the Tab5 asks for the hotspot  (trial)": "ヘッドセットのボタンのふりで呼び、Tab5 が声で頼みます（試験）",
+JA.update({"CALL SIRI BY BLUETOOTH": "Bluetooth で Siri を呼ぶ", "as a headset's button does, then asks for the hotspot by voice  (trial)": "ヘッドセットのふりで呼び、声も Bluetooth で送ります（試験）",
            "called": "呼びました", "did not work": "できませんでした"})

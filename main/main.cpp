@@ -4957,7 +4957,7 @@ static void showSettings() {
     }
     if (dg.state == DG_READY && dg.paired) {  // the same over the dongle, as a headset does it
       const int ss = bluetti_dongle_siri_state();
-      p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, then the Tab5 asks for the hotspot  (trial)", C_LIGHT, false, [](lv_event_t *) {
+      p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, then asks for the hotspot by voice  (trial)", C_LIGHT, false, [](lv_event_t *) {
         bluetti_dongle_siri();
         showSettings();
       });

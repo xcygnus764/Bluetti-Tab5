@@ -6,7 +6,7 @@
 #include "bt_hfp.h"
 typedef std::vector<uint8_t> V;
 static HfpCore h; static std::deque<std::pair<int, V>> out; static int bad = 0, opens = 0, shuts = 0, siri = 0, off = 0, disc = 0, msc = 0, credits = 0; static std::vector<std::string> cmds;
-static bool told = false, early = false; static int late = 0; static bool noSdp = false, refuseSiri = false, mute = false, endsItself = false;
+static bool noApl = false, told = false, early = false; static int late = 0; static bool noSdp = false, refuseSiri = false, mute = false, endsItself = false;
 #define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
 static uint8_t crc(const uint8_t *p, int n) { uint8_t f = 0xFF; while (n--) { f ^= *p++; for (int k = 0; k < 8; k++) f = f & 1 ? f >> 1 ^ 0xE0 : f >> 1; } return 0xFF - f; }
 static void rf(int dl, uint8_t c, V d, int cr = 0) { V b = {(uint8_t)(dl << 2 | 1), (uint8_t)(c | (cr ? 0x10 : 0)), (uint8_t)(d.size() << 1 | 1)}; uint8_t f = crc(b.data(), (c & 0xEF) == 0xEF ? 2 : 3); if (cr) b.push_back(cr); b.insert(b.end(), d.begin(), d.end()); b.push_back(f); h.data(3, b.data(), b.size()); }
@@ -21,14 +21,14 @@ static void world() { while (!out.empty()) { auto [psm, d] = out.front(); out.po
   else if (uih && dl == 0) { if (p[0] == 0x83) { CK(p[2] == 16); V r = p; r[0] = 0x81; r[3] = 0xE0; r[9] = 0; rf(0, 0xEF, r); } else if (p[0] == 0xE3) { CK(p[2] == 0x43); msc++; rf(0, 0xEF, {0xE1, 5, 0x43, 0x8D}); rf(0, 0xEF, {0xE3, 5, 0x43, 0x8D}); } else { CK(p[0] == 0xE1); told = true; rf(16, 0xEF, {}, 7); } }
   else if (uih && dl == 16 && !p.empty()) { std::string s(p.begin(), p.end()); CK(s.back() == '\r'); s.pop_back(); if (!told) { early = true; continue; } if (late > 0) { late--; continue; } cmds.push_back(s);
     if (s == "AT+BRSF=24") { rf(16, 0xEF, {}, 7); say("+BRSF: 879"); say("OK"); } else if (s == "AT+CIND=?") { say("+CIND: (\"service\",(0,1)),(\"call\",(0,1)),(\"callsetup\",(0-3)),(\"battchg\",(0-5)),(\"signal\",(0-5)),(\"roam\",(0,1)),(\"callheld\",(0-2)),(\"a\",(0-2)),(\"b\",(0-2))"); say("OK"); }
-    else if (s == "AT+BVRA=1") { siri++; if (refuseSiri) say("ERROR"); else { say("OK"); if (endsItself) say("+BVRA: 0"); } } else if (s == "AT+BVRA=0") { off++; say("OK"); } else say("OK"); } } }
+    else if (s == "AT+APLSIRI?") { if (!noApl) { say("+APLSIRI:1"); say("OK"); } } else if (s == "AT+BVRA=1") { siri++; if (refuseSiri) say("ERROR"); else { say("OK"); if (endsItself) say("+BVRA: 0"); } } else if (s == "AT+BVRA=0") { off++; say("OK"); } else say("OK"); } } }
 static int64_t T = 0; static void run(int s) { for (int k = 0; k < s * 50; k++) { T += 20; h.tick(T); world(); } }
 static void go() { told = false; cmds.clear(); siri = off = disc = shuts = opens = 0; h.start(T); world(); }
 int main() {
   h.open = [](uint16_t p) { opens++; h.ready(p); return true; }; h.send = [](uint16_t p, const uint8_t *d, int n) { out.push_back({p, V(d, d + n)}); }; h.shut = [](uint16_t) { shuts++; };
-  go(); run(3); CK(h.st == HfpCore::SIRI && h.result == 1 && siri == 1 && off == 0 && msc == 1 && credits >= 6); CK(cmds.size() == 5 && cmds[3] == "AT+CMER=3,0,0,1");
-  run(15); CK(!h.busy() && off == 1 && disc == 2 && h.result == 1 && shuts == 2);
-  CK(!early); late = 1; go(); run(5); CK(h.result == 1 && siri == 1); run(15); CK(!h.busy());  // the first word was not heard
+  go(); run(4); CK(h.st == HfpCore::SIRI && h.result == 1 && siri == 1 && off == 0 && msc == 1 && credits >= 6); CK(cmds.size() == 7 && cmds[3] == "AT+CMER=3,0,0,1");
+  run(20); CK(!h.busy() && off == 1 && disc == 2 && h.result == 1 && shuts == 2);
+  CK(!early); late = 1; go(); run(5); CK(h.result == 1 && siri == 1); run(20); CK(!h.busy());  noApl = true; go(); run(6); CK(h.st == HfpCore::SIRI && siri == 1); run(20); CK(!h.busy()); noApl = false;  // the first word was not heard
   endsItself = true; go(); run(6); CK(!h.busy() && siri == 1 && h.result == 1); endsItself = false;
   refuseSiri = true; go(); run(5); CK(!h.busy() && h.result == -10); refuseSiri = false;
   noSdp = true; go(); run(1); CK(!h.busy() && h.result == -4 && opens == 1); noSdp = false;

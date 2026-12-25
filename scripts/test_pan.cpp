@@ -34,6 +34,8 @@ static void world() {
       if (op == 0x0405) complete(near_ ? 0 : 4);
       if (op == 0x0409) { complete(0); }
       if (op == 0x0429) { scoAcc++; CK(p.size() == 21 && p[6] == 0x40 && p[7] == 0x1F && p[16] == 0x60); V x = {0, 0x0C, 0}; V m = mac({2, 6, 2, 60, 0, 60, 0, 2}); x.insert(x.end(), m.begin(), m.end()); ev(0x2C, x); }
+      if (op == 0x0428) { CK(p.size() == 17 && p[0] == 0x0B); ev(0x0F, {0, 1, 0x28, 0x04}); V x = {0, 0x0C, 0}; V m = mac({2, 6, 2, 60, 0, 60, 0, 2}); x.insert(x.end(), m.begin(), m.end()); ev(0x2C, x); }
+      if (op == 0x0406 && p[0] == 0x0C) { ev(5, {0, 0x0C, 0, 0x16}); continue; }
       if (op == 0x042A) scoNo++;
       if (op == 0x0401) { inqs++; V x(255, 0); V h = {1}; V m = mac({1, 0, 0x04, 0x01, 0x1C, 0x34, 0x12, 0xC0}); h.insert(h.end(), m.begin(), m.end()); std::copy(h.begin(), h.end(), x.begin()); x[4] = 99; ev(0x2F, x);  // a computer: not listed
         ev(0x22, [] { V v = {1}; V m = mac({1, 0, 0x0C, 0x02, 0x7A, 0x34, 0x12, 0xC0}); v.insert(v.end(), m.begin(), m.end()); return v; }()); ev(1, {0}); }
@@ -112,6 +114,12 @@ int main() {
   linked = false; ev(5, {0, 0x0B, 0, 8}); shy = 3; run(8); CK(linked && c.st == PAN_UP && c.ip[3] == 7 && shy == 0);  // a sleepy iPhone: up again within seconds
   linked = false; ev(5, {0, 0x0B, 0, 8}); known = false; run(30); CK(c.keyLost && c.st != PAN_UP);
   c.setWant(false); c.setPairing(true); run(3); c.pick(0); world(); CK(c.ask); c.answer(false); world(); CK(saved == 1);
+  // a headset's button while the hotspot is switched off: the link stays without the net, sound link from our side
+  c.reset(); known = true; c.have = true; linked = false; world(); T += 1000; refusePan = true; c.setHold(true); c.setWant(true); run(3);
+  CK(linked && c.sideReady() && c.st == PAN_OPENING); xready = xshut = 0; CK(c.extOpen(3)); world(); CK(xready == 1); run(40); CK(linked && c.linked());
+  xsco = -9; c.scoOpen(0); world(); CK(xsco == 0 && c.scoHandle() == 0x0C); c.scoShut(); world(); CK(c.scoHandle() == 0xFFFF && linked);
+  c.extShut(3); world(); refusePan = false; c.setHold(false); run(8); CK(c.st == PAN_UP && c.ip[3] == 7);     // switched on meanwhile: the net on the same link
+  c.setHold(true); sig(6, 78, {(uint8_t)panCid, 0, 0x71, 0}); world(); run(3); CK(linked && c.linked() && c.st == PAN_OPENING && !c.ip[0]); c.setHold(false); run(8); CK(c.st == PAN_UP);
   srand(1); for (int k = 0; k < 300000; k++) { V a(rand() % 60 + 1); for (auto &b : a) b = rand(); if (a.size() > 8 && k % 2) { a[0] = 0x0B; a[1] = 0x20; a[2] = a.size() - 4; a[3] = 0; a[4] = a.size() - 8; a[5] = 0; a[6] = k % 4 == 0 ? 0x40 + k % 3 : k % 4 == 1 ? 1 : 0x40; if (a.size() > 40 && k % 3 == 0) { a[8] = 2; a[9] = 8; a[10] = k & 8 ? 6 : 0; a[11] = 0x45; a[20] = k & 16 ? 17 : 1; } a[7] = 0; } c.onAcl(a.data(), a.size()); acls.clear(); cmds.clear(); c.credits = 4; } c.credits = 0; c.reset(); complete(0); CK(c.credits == c.aclNum);
   printf(bad ? "%d NG\n" : "all OK\n", bad); return bad;
 }

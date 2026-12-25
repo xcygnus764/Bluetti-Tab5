@@ -20,8 +20,8 @@ class HfpCore {
   St st = IDLE;
   int result = 0;       // 0 none yet, 1 Siri was called, below 0: where it ended
   bool audio = false;   // the iPhone opened the sound link
-  int siriSec = 15;     // how long Siri is kept
-  char trace[160] = "";  // the iPhone's frames: kind.line.length
+  int siriSec = 20;     // how long Siri is kept
+  char trace[330] = "";  // the iPhone's frames: kind.line.length
 
   bool busy() const { return st != IDLE; }
   void start(int64_t ms) {
@@ -38,7 +38,9 @@ class HfpCore {
     if (st == IDLE) return;
     flush();
     if (st == GREET && step == 0 && !heardAny && again < 2 && now - t0 > 1500 * (again + 1)) { again++; at("AT+BRSF=24"); }  // not heard?
-    if (st == SIRI && !said && now - t0 > 300) { said = true; at("AT+BVRA=1"); }
+    if (st == GREET && step >= 4 && now - t0 > 1200) { if (log) log("greeting done without all answers, step", step); go(SIRI); }  // Apple's own words: no need
+    // a new headset takes the iPhone a moment: asked at once, Siri came but listened with its own microphone
+    if (st == SIRI && !said && now - t0 > 1500) { said = true; at("AT+BVRA=1"); }
     if (st == SIRI && now - t0 > siriSec * 1000) { leave(); return; }
     if (st == LEAVE && now - t0 > 600) { frame(chan << 1, 0x53, nullptr, 0, true); frame(0, 0x53, nullptr, 0, true); go(SHUT); return; }
     if (st == SHUT && now - t0 > 400) { shut(3); go(IDLE); return; }
@@ -187,8 +189,9 @@ class HfpCore {
     }
   }
   void said_(const char *s) {
-    if (st == GREET && log && (!strncmp(s, "+BRSF", 5) || !strcmp(s, "OK") || !strcmp(s, "ERROR"))) { char m[40]; snprintf(m, sizeof(m), "heard %.20s, step", s); log(m, step); t0 = now; }
+    if (st == GREET && log && (!strncmp(s, "+BRSF", 5) || !strcmp(s, "OK") || !strcmp(s, "ERROR") || !strncmp(s, "+APLSIRI", 8))) { char m[40]; snprintf(m, sizeof(m), "heard %.20s, step", s); log(m, step); t0 = now; }
     const bool ok = !strcmp(s, "OK"), no = !strcmp(s, "ERROR") || !strncmp(s, "+CME", 4);
+    if ((st == SIRI || st == LEAVE) && log) { char m[32]; snprintf(m, sizeof(m), "it says %.12s, ms", s); log(m, (int)(now - t0)); }
     if (!strncmp(s, "+BVRA:", 6) && st == SIRI) {
       const bool on = strchr(s, '1') != nullptr;
       if (log) log(on ? "Siri is there" : "Siri is through", 0);
@@ -197,8 +200,8 @@ class HfpCore {
     }
     if (st == GREET && (ok || no)) {
       if (no && step < 3) { if (log) log("greeting refused, step", step); end(-8); return; }
-      static const char *const NEXT[3] = {"AT+CIND=?", "AT+CIND?", "AT+CMER=3,0,0,1"};
-      if (step < 3) at(NEXT[step++]);
+      static const char *const NEXT[5] = {"AT+CIND=?", "AT+CIND?", "AT+CMER=3,0,0,1", "AT+XAPL=0000-0000-0100,0", "AT+APLSIRI?"};
+      if (step < 5) at(NEXT[step++]);
       else { if (log) log("greeting done", 0); go(SIRI); }
       return;
     }

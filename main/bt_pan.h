@@ -133,8 +133,38 @@ class PanCore {
     return true;
   }
   void kick() { pumpAcl(); }
+  // A headset's button needs only the link, not the phone's net (its hotspot may be switched
+  // off): while held, the link stays without the net, and the net is asked for afterwards.
+  void setHold(bool on) {
+    if (on == hold) return;
+    hold = on;
+    if (on) {
+      tries = 0;
+      if (nextTry > now) nextTry = now;
+      reAt = 0;
+    } else if (st == PAN_OPENING && handle != 0xFFFF) {
+      t0 = now;
+      reopens = 0;
+      if (!pan()) reAt = now + 300;
+    }
+  }
+  bool sideReady() const { return hold && enc && handle != 0xFFFF && st == PAN_OPENING && now - t0 > 300; }
+  bool linked() const { return enc && handle != 0xFFFF && (st == PAN_UP || (hold && st == PAN_OPENING)); }
+  // the sound link from our side: 8 kHz, 16 bit to the dongle, CVSD on the air. how: 0 with repeats, 1 any kind
+  void scoOpen(int how) {
+    if (!linked() || sco != 0xFFFF) return;
+    uint8_t q[17] = {(uint8_t)handle, (uint8_t)(handle >> 8), 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 0x0A, 0x00, 0x60, 0x00, 0x01, 0x88, 0x03};
+    if (how) { q[10] = q[11] = 0xFF; q[14] = 0xFF; q[15] = 0xC7; q[16] = 0x03; }
+    cmd(0x0428, q, 17);
+  }
+  void scoShut() {
+    if (sco == 0xFFFF) return;
+    const uint8_t p[3] = {(uint8_t)sco, (uint8_t)(sco >> 8), 0x13};
+    cmd(0x0406, p, 3);
+  }
+  uint16_t scoHandle() const { return sco; }
   bool extOpen(uint16_t psm) {
-    if (st != PAN_UP || !enc) return false;
+    if (!linked()) return false;
     Ch *c = newCh(psm);
     if (!c) return false;
     c->weAsked = true;
@@ -192,7 +222,7 @@ class PanCore {
       openAt = 0;
       if (handle != 0xFFFF && want && st == PAN_IDLE) secureOrOpen();
     }
-    if (st != PAN_IDLE && st != PAN_UP && now - t0 > (picked && st == PAN_SECURING ? 60000 : 20000)) fail(0x3000);  // comparing numbers takes a while
+    if (st != PAN_IDLE && st != PAN_UP && !(hold && st == PAN_OPENING) && now - t0 > (picked && st == PAN_SECURING ? 60000 : 20000)) fail(0x3000);  // comparing numbers takes a while
     sniffStep();
     if (st == PAN_UP) {
       if (dSt != 3 && now >= dAt) dhcpSend();  // ask for an address like any guest does
@@ -224,6 +254,7 @@ class PanCore {
         if (len >= 4) {
           const uint16_t op = le16(p + 2);
           cmdDone(op);
+          if (p[0] && op == 0x0428 && onSco) onSco(p[0], 0, 0);
           if (p[0] && op == 0x0405) { st = PAN_IDLE; picked = false; later(p[0]); }
           if (p[0] && op == 0x0401) { inq = false; nextInq = now + 2000; }
           if (p[0] && op == 0x0419) naming = -1;
@@ -356,7 +387,7 @@ class PanCore {
       case 0x08:  // encryption
         if (len < 4 || (le16(p + 1) & 0x0FFF) != handle) break;
         enc = !p[0] && p[3];
-        if (st == PAN_SECURING) { if (enc) openPan(); else fail(p[0] ? p[0] : 0x25); }
+        if (st == PAN_SECURING) { if (enc) goNet(); else fail(p[0] ? p[0] : 0x25); }
         break;
     }
   }
@@ -383,7 +414,7 @@ class PanCore {
   Ch ch[6];
   uint16_t sco = 0xFFFF;
   Ch *ext(uint16_t psm) { for (auto &k : ch) if (k.used && k.weAsked && k.psm == psm && psm != 0x000F) return &k; return nullptr; }
-  bool want = false, enc = false, justPaired = false;
+  bool want = false, enc = false, justPaired = false, hold = false;
   uint16_t handle = 0xFFFF;
   bool wantSniff = false;
   int64_t sniffAt = 0;
@@ -494,6 +525,16 @@ class PanCore {
     cmd(0x0406, p, 3);
   }
   void fail(int err) {
+    if (hold && enc && handle != 0xFFFF && err > 0x1000 && err != 0x3000) {
+      note("no net now, the link stays", err);
+      if (st == PAN_UP) lastUpSec = (int)((now - upSince) / 1000);
+      lastErr = err;
+      if (Ch *c = pan()) c->used = false;
+      dSt = 0; gwKnown = false; lastE = 0;
+      memset(ip, 0, 4);
+      go(PAN_OPENING);
+      return;
+    }
     note("no link", err);
     if (st == PAN_UP) lastUpSec = (int)((now - upSince) / 1000);
     lastErr = err;
@@ -528,7 +569,7 @@ class PanCore {
     }
   }
   void secureOrOpen() {
-    if (enc) { openPan(); return; }
+    if (enc) { goNet(); return; }
     go(PAN_SECURING);
     uint8_t p[2] = {(uint8_t)handle, (uint8_t)(handle >> 8)};
     cmd(0x0411, p, 2);
@@ -571,6 +612,7 @@ class PanCore {
       }
     return nullptr;
   }
+  void goNet() { if (hold) go(PAN_OPENING); else openPan(); }
   void openPan() {
     go(PAN_OPENING);
     Ch *c = newCh(0x000F);
@@ -668,7 +710,7 @@ class PanCore {
           if (pan && st != PAN_IDLE) {
             // An iPhone whose hotspot rested closes the first try within a second,
             // while it starts sharing: ask again on the same link, that takes it.
-            if (dSt != 3 && reopens < 8) {
+            if (dSt != 3 && reopens < 8 && !hold) {
               reopens++;
               note("asking again", reopens);
               go(PAN_OPENING);

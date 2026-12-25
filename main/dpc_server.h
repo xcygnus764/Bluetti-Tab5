@@ -114,6 +114,7 @@ struct Srv {  // one device linked to us
   bool hello, want;
   char nonce[20];
   uint32_t seq;
+  int lamp;  // what a stick was told last: Hz * 16 + level, 0 nothing
   char q[400];
 };
 #define SRV_MAX 8
@@ -126,8 +127,10 @@ static char s_wState[136] = "2";        // what the caller reads: "0" + our publ
 static char s_wIn[200];                 // what it wrote
 static char s_wId[8], s_wKey[33], s_wCode[8];
 static bool s_svcOk = false, s_peerAdv = false;
+static int stkLinks();
 static bool s_wStick = false;  // the one that asks is a stick
 int bluetti_peer_sticks(void) { return s_nstk; }
+int bluetti_peer_sticks_linked(void) { return stkLinks(); }
 const char *bluetti_peer_stick(int i, bool *linked) {
   *linked = false;
   for (int j = 0; s_srv && j < SRV_MAX; j++) if (s_srv[j].conn != BLE_HS_CONN_HANDLE_NONE && s_srv[j].k == STK_K + i) *linked = true;
@@ -404,6 +407,11 @@ static int stickAnswer(char *path, char *b, int n) {
     }
     return snprintf(b, n, "ok");
   }
+  if (!strcmp(path, "/k/lamp")) {  // light-sticks3: the external light is on the stick
+    const int l = s_lightWant >= 0 ? (int)s_lightWant : bluetti_light_get();
+    if (!bluetti_light_known()) return snprintf(b, n, "wait\n");  // just started: the level comes in a moment, unasked
+    return snprintf(b, n, "L %d %d\n", l, bluetti_light_get_freq());
+  }
   if (!strncmp(path, "/k/light?", 9)) {
     const int l = peer_arg(path, "l", 0);
     s_lightWant = l < 0 ? 0 : l > 10 ? 10 : l;
@@ -463,6 +471,14 @@ static void srvTick(int64_t now) {
       char h[24];
       const int l = snprintf(h, sizeof(h), "N %s\n", s.nonce);
       srvSend(s.conn, h, l);
+    }
+    if (s.k >= STK_K && bluetti_light_known() && s_lightWant < 0) {  // changed here: told at once
+      const int v = bluetti_light_get_freq() * 16 + bluetti_light_get();
+      if (v != s.lamp) {
+        char t[24];
+        const int l = snprintf(t, sizeof(t), "L %d %d\n", v % 16, v / 16);
+        if (srvSend(s.conn, t, l)) s.lamp = v;
+      }
     }
     if (!s.want) continue;
     taskENTER_CRITICAL(&s_mux);

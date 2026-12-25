@@ -10,6 +10,7 @@ extern "C" {
 void bluetti_light_begin(void);   // set up the PWM (call once at boot)
 void bluetti_light_set(int level);  // 0 = off .. 10 = full (persisted to NVS)
 int bluetti_light_get(void);
+bool bluetti_light_known(void);     // the level saved before the restart is back (or a new one set)
 void bluetti_light_restore(void);   // reapply the level saved before reboot
 int bluetti_light_get_freq(void);   // current PWM frequency (Hz)
 void bluetti_light_set_freq(int hz);  // 100..40000 Hz, persisted to NVS

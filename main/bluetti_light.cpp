@@ -30,6 +30,8 @@ static const char *T = "bluetti_light";
 #define LIGHT_FREQ_MAX 40000
 
 static int s_level = 0;
+static volatile bool s_known = false;
+bool bluetti_light_known(void) { return s_known; }
 static uint32_t s_duty = 0;  // current PWM duty, for the soft-start ramp
 static int s_saved = -1;     // level last written to NVS, to avoid needless writes
 static int s_freq = LIGHT_FREQ;  // PWM frequency (Hz), runtime-tunable + persisted
@@ -105,6 +107,7 @@ void bluetti_light_set(int level) {
   if (level < 0) level = 0;
   if (level > 10) level = 10;
   s_level = level;
+  s_known = true;
   // Soft-start/stop: ramp the duty to the target over ~50ms instead of stepping
   // it instantly, so the LED current rises/falls gently. A hard 0->on step draws
   // an inrush spike that dips the shared 5V rail; the ramp spreads it out.
@@ -157,4 +160,5 @@ void bluetti_light_restore(void) {
   if (v > 10) v = 10;
   s_saved = (int)v;             // already in NVS: keep save_level() from rewriting it
   if (v > 0) bluetti_light_set((int)v);  // soft-start ramps it back up
+  s_known = true;
 }

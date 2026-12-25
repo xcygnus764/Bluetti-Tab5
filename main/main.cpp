@@ -3160,7 +3160,7 @@ static void showOverview() {
 // ---- spoken commands: SPEAK in the sidebar (bluetti_mic.h, say_logic.h) ----
 static int g_lightLast = 5;  // external light: level restored by ON
 static void (*g_micBack)() = nullptr;  // the screen it was called from
-#define SUBFW_KINDS 4  // 5 with the StickS3 remote (unit-remote-sticks3/), not published yet
+#define SUBFW_KINDS 5  // the last: the StickS3 with the external light (light-sticks3/)
 static int g_micStep = 0;              // 0 listening / sending, 2 over
 static uint32_t g_micAt = 0;
 static SayCmd g_micCmd;
@@ -3472,10 +3472,17 @@ static void onLedMode(lv_event_t *e) {
   }
   showLight();
 }
+static int lightSig() { return bluetti_light_get() * 16 + bluetti_peer_sticks() * 4 + bluetti_peer_sticks_linked(); }
+static int g_lightSig = 0;
+static void lightTick() {  // changed on the stick, by voice or in the browser
+  if (!uiBusy() && lightSig() != g_lightSig) showLight();
+}
 static void showLight() {
   g_pendingShow = showLight;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
+  g_screenTick = lightTick;
+  g_lightSig = lightSig();
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "LIGHT", C_AMBER, &lv_font_montserrat_48, 250, 60);
@@ -3485,6 +3492,8 @@ static void showLight() {
 
   // external light (Grove MOSFET on Port.A G54): ON / OFF + dim bar
   lbl(scr, "EXTERNAL  -  12V MOSFET", C_DIM, &lv_font_montserrat_14, 250, 118);
+  if (bluetti_peer_sticks())
+    lbl(scr, bluetti_peer_sticks_linked() ? "StickS3: linked" : "StickS3: not in reach", bluetti_peer_sticks_linked() ? C_GREEN : C_AMBER, &lv_font_montserrat_20, 760, 112);
   lv_obj_t *bon = panel(scr, 250, 142, 490, 96, lit ? 0x231A06 : 0x0C141B, lit ? C_AMBER : C_GRAY);
   lv_obj_set_style_border_width(bon, 2, 0);
   lv_obj_t *lon = lbl(bon, "ON", lit ? C_AMBER : C_GRAYTX, &lv_font_montserrat_28, 0, 0);
@@ -5224,7 +5233,7 @@ static void showSettings() {
         esp_restart();
       });
     }
-    row("LINK WITH OTHER TAB5s", "see and switch their units here, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
+    row("LINK TAB5s / STICKS3", "other Tab5s and the StickS3 light, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
     row("VOICE COMMAND", "speak to this Tab5: units, light, hotspot", "", C_LIGHT, [](lv_event_t *) { showMicSetup(); });
     row("WEB", "operate it from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showWeb(); });
   } else if (page == SP_WIFI) {
@@ -5405,7 +5414,14 @@ static void showSettings() {
       const bool s3 = bluetti_relay_up() && !bluetti_relay_is_dongle();
       if (s3) snprintf(rs, sizeof(rs), "running  -  %d / %d units", bluetti_ble_relay_links(), bluetti_relay_max_links());
       else snprintf(rs, sizeof(rs), "not connected  -  write its program here");
-      setRow(list, y, "CORES3 SUB UNIT", rs, s3 ? C_GREEN : C_LIGHT, true, onSubFwOpen);
+      setRow(list, y, "CORES3 SUB UNIT", rs, s3 ? C_GREEN : C_LIGHT, true, [](lv_event_t *e) {
+        if (!bluetti_subfw_busy() && bluetti_subfw_kind() == 4) bluetti_subfw_set_kind(0);
+        onSubFwOpen(e);
+      });
+      setRow(list, y, "STICKS3 LIGHT", "write the external light program to a StickS3", C_LIGHT, true, [](lv_event_t *e) {
+        if (!bluetti_subfw_busy()) bluetti_subfw_set_kind(4);
+        onSubFwOpen(e);
+      });
     }
   } else if (page == SP_STORE) {
     {
@@ -6471,11 +6487,11 @@ static void showSubFw() {
   const bool c3r = bluetti_subfw_kind() == 3;    // the CoreS3 as one, with the dongle
   statusBar(scr);
   if (!busy) sidebar(scr, true);  // stay here while writing
-  lbl(scr, c3r ? "CORES3 RELAY" : srem ? "STICKS3 REMOTE" : stick ? "STICKS3 RELAY" : solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, c3r ? "CORES3 RELAY" : srem ? "STICKS3 LIGHT" : stick ? "STICKS3 RELAY" : solo ? "CORES3 STANDALONE" : "CORES3 SUB UNIT", C_CYAN, &lv_font_montserrat_48, 250, 56);
 
   char t[96];
   if (c3r) snprintf(t, sizeof(t), "Program: relay with the USB dongle");
-  else if (srem) snprintf(t, sizeof(t), "Program: remote for the units");
+  else if (srem) snprintf(t, sizeof(t), "Program: external light without a cable");
   else if (stick) snprintf(t, sizeof(t), "Program: Wi-Fi relay for the M5StickS3");
   else if (solo) snprintf(t, sizeof(t), "Program: standalone CoreS3 (%s)", "beta");  // only published there so far
   else snprintf(t, sizeof(t), "Sub unit: %s", busy ? "-" : up ? "running" : "no answer");
@@ -6487,7 +6503,7 @@ static void showSubFw() {
   }
   if (!busy) {  // which program to write
     lv_obj_t *kb = panel(scr, 900, 50, 380, 64, 0x0C141B, C_PANEL_BD);
-    lv_obj_center(lbl(kb, c3r ? SUBFW_KINDS > 4 ? "SWITCH TO STICKS3 REMOTE" : "SWITCH TO SUB UNIT" : srem ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
+    lv_obj_center(lbl(kb, c3r ? SUBFW_KINDS > 4 ? "SWITCH TO STICKS3 LIGHT" : "SWITCH TO SUB UNIT" : srem ? "SWITCH TO SUB UNIT" : stick ? "SWITCH TO CORES3 RELAY" : solo ? "SWITCH TO STICKS3 RELAY" : "SWITCH TO STANDALONE", C_SKY, &lv_font_montserrat_28, 0, 0));
     clk(kb, onSubFwKind, LV_EVENT_CLICKED, nullptr);
   }
 
@@ -6537,7 +6553,7 @@ static void showSubFw() {
   };
   if (g_subAsk) {
     lbl(scr, c3r ? "The BLUETTI program on this CoreS3 is replaced. Write the relay?"
-             : srem ? "Erases the program now on the stick. Write the remote?"
+             : srem ? "Erases the program now on the stick. Write the light program?"
              : stick ? "Erases the door remote on the stick. Write the relay program?"
              : solo ? "Write the standalone program? Its settings on the CoreS3 stay."
                   : "Erases the program now on the CoreS3. Write the sub unit program?", C_AMBER, &lv_font_montserrat_28, 250, 250);
@@ -6848,7 +6864,7 @@ static void showPeer() {
       clk(b, [](lv_event_t *e) { bluetti_peer_answer(lv_event_get_user_data(e) == nullptr); showPeer(); }, LV_EVENT_CLICKED, (void *)(intptr_t)w);
     }
   } else if (ph == 3 || ph == 4) {
-    lbl(scr, ph == 3 ? bluetti_peer_is_stick() ? "Linked. The units appear on the stick in a moment." : "Linked. Its units appear in ALL UNITS in a moment." : "Not linked.", ph == 3 ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 250, 150);
+    lbl(scr, ph == 3 ? bluetti_peer_is_stick() ? "Linked. The stick follows LIGHT on this Tab5." : "Linked. Its units appear in ALL UNITS in a moment." : "Not linked.", ph == 3 ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 250, 150);
   } else {
     lbl(scr, "1. Open this page on both Tab5s\n2. Tap the other one in the list, on one of the two\n3. Compare the number and tap YES on the other", C_LIGHT, &lv_font_montserrat_28, 250, 140);
     snprintf(t, sizeof(t), "This Tab5: %s", bluetti_peer_my_id());
@@ -6869,7 +6885,7 @@ static void showPeer() {
       clk(p, onDpcPairTap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
       shown++;
     }
-    if (SUBFW_KINDS > 4) lbl(scr, "StickS3 remote: hold its big button now", C_DIM, &lv_font_montserrat_28, 620, 280);
+    if (SUBFW_KINDS > 4) lbl(scr, "StickS3: hold its big button now", C_DIM, &lv_font_montserrat_28, 620, 280);
     if (!shown) lbl(scr, "Looking for the other Tab5...", C_AMBER, &lv_font_montserrat_28, 250, 350);
   }
   lv_obj_t *back = panel(scr, 250, 640, 240, 64, 0x0C141B, C_PANEL_BD);
@@ -6959,7 +6975,7 @@ static void showDpc() {
   statusBar(scr);
   sidebar(scr, true);
   lbl(scr, "LINKED DEVICES", C_CYAN, &lv_font_montserrat_48, 250, 56);
-  lbl(scr, "other Tab5s and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
+  lbl(scr, "other Tab5s, StickS3 lights and standalone CoreS3s, over Bluetooth", C_DIM, &lv_font_montserrat_14, 250, 118);
   const char *sm = bluetti_dpc_switch_msg();
   if (sm[0]) lbl(scr, sm, C_DIM, &lv_font_montserrat_20, 760, 74);
   lv_obj_t *box = lv_obj_create(scr);

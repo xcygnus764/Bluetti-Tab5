@@ -28,8 +28,8 @@
 #define STICK_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/stick/"
 // The same on a CoreS3, with the Bluetooth dongle on its own USB-C socket.
 #define C3R_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/cores3-relay/"
-#define REMOTE_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/stick-remote/"
-static volatile int s_kind = 0;  // 4 StickS3 remote for the units, 0 sub unit, 1 standalone, 2 StickS3 relay, 3 CoreS3 relay
+#define LIGHT_BASE "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/stick-light/"
+static volatile int s_kind = 0;  // 4 StickS3 with the external light, 0 sub unit, 1 standalone, 2 StickS3 relay, 3 CoreS3 relay
 static char s_ver[24];           // standalone version text
 
 static const char *T = "subfw";
@@ -56,7 +56,7 @@ static void fail(const char *why) {
 static int fetch(const char *leaf, uint8_t *buf, int cap, bool progress) {
   char url[200];
   if (s_kind == 2) snprintf(url, sizeof(url), STICK_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
-  else if (s_kind == 4) snprintf(url, sizeof(url), REMOTE_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
+  else if (s_kind == 4) snprintf(url, sizeof(url), LIGHT_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   else if (s_kind == 3) snprintf(url, sizeof(url), C3R_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   else if (s_kind) snprintf(url, sizeof(url), SOLO_BASE "beta/%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
   else snprintf(url, sizeof(url), SUB_BASE "%s?cb=%u", leaf, (unsigned)esp_log_timestamp());
@@ -135,7 +135,7 @@ static void install(void) {
   uint8_t *img = (uint8_t *)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!img) return fail("not enough memory");
   char leaf[40];
-  if (s_kind) snprintf(leaf, sizeof(leaf), s_kind == 4 ? "stick-remote-merged.bin" : s_kind == 3 ? "cores3-relay-merged.bin" : s_kind == 2 ? "stick-relay-merged.bin" : "bluetti-cores3-merged.bin");
+  if (s_kind) snprintf(leaf, sizeof(leaf), s_kind == 4 ? "stick-light-merged.bin" : s_kind == 3 ? "cores3-relay-merged.bin" : s_kind == 2 ? "stick-relay-merged.bin" : "bluetti-cores3-merged.bin");
   else snprintf(leaf, sizeof(leaf), "sub_unit_v%d.bin", (int)s_latest);
   bool ok = false;
   s_error[0] = 0;

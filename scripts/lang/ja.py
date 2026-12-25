@@ -912,20 +912,21 @@ JA.update({
 })
 JA.update({
 "LINK TAB5s / STICKS3": "ほかの Tab5・stick と連携",
-"other Tab5s and the StickS3 remote, without any Wi-Fi": "Bluetooth で直接つなぎます。Wi-Fi は不要",
-"other Tab5s, StickS3 remotes and standalone CoreS3s, over Bluetooth": "ほかの Tab5・stick のリモコン・単体版の CoreS3（Bluetooth で直接）",
+"other Tab5s and the StickS3 light, without any Wi-Fi": "Bluetooth で直接つなぎます。Wi-Fi は不要",
+"other Tab5s, StickS3 lights and standalone CoreS3s, over Bluetooth": "ほかの Tab5・stick の照明・単体版の CoreS3（Bluetooth で直接）",
 "StickS3 %s asks to be linked": "stick %s から連携の申し込み",
 "Is the same number on the stick?": "stick にも同じ番号が出ていますか？",
-"Linked. The units appear on the stick in a moment.": "連携しました。まもなく stick に号機が出ます。",
-"StickS3 remote: hold its big button now": "stick：大きいボタンを長押し",
-"STICKS3 REMOTE": "stick のリモコン",
-"Program: remote for the units": "プログラム：号機のリモコン",
-"SWITCH TO STICKS3 REMOTE": "stick リモコンへ切替",
+"Linked. The stick follows LIGHT on this Tab5.": "連携しました。この Tab5 の「ライト」のとおりに光ります。",
+"StickS3: hold its big button now": "stick：大きいボタンを長押し",
+"STICKS3 LIGHT": "stick の照明",
+"Program: external light without a cable": "プログラム：外部照明（ケーブルなし）",
+"SWITCH TO STICKS3 LIGHT": "stick の照明へ切替",
 "Done. Press the stick's side button once.": "完了。stick の横のボタンを 1 回押してください。",
-"Erases the program now on the stick. Write the remote?": "stick の今のプログラムを消します。リモコンを書き込みますか？",
+"Erases the program now on the stick. Write the light program?": "stick の今のプログラムを消します。照明を書き込みますか？",
 "4. Then link it: SETTINGS > LINK TAB5s / STICKS3 > LINK A TAB5, and follow the stick's screen.": "4. 設定の「ほかの Tab5・stick と連携」→「Tab5 を連携する」を開き、stick の画面の案内どおりに。",
 })
-BIG.append("STICKS3 REMOTE")
+BIG.append("STICKS3 LIGHT")
+JA.update({"StickS3: linked": "stick：連携中", "StickS3: not in reach": "stick：届いていません"})
 JA.update({
 "SPEAK": "話す",
 "VOICE COMMAND": "声で操作",
@@ -991,3 +992,4 @@ JA.update({"fit %d of %d": "合い具合 %d / %d", "TEST": "テスト"})
 JA.update({"Rests while an update is downloaded": "更新のダウンロード中は休みます"})
 JA.update({"Fit now": "合い具合", "Called from": "反応する点数", "Testing...": "テスト中..."})
 JA.update({"operate it from the phone's browser": "スマホのブラウザで操作する"})
+JA.update({"write the external light program to a StickS3": "StickS3 に外部照明のプログラムを書き込む"})

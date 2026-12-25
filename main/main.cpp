@@ -1187,6 +1187,7 @@ static void touchTune() {
 }
 
 static uint8_t *g_qrBuf = nullptr;  // QR image pixels (freed on screen change)
+static void barForget();  // the status bar's labels die with their screen
 static lv_obj_t *resetScreen() {
   perfBuild();
   g_lastShow = g_pendingShow;  // screens built without a show function: no redraw
@@ -1196,6 +1197,7 @@ static lv_obj_t *resetScreen() {
   g_settingsActive = false;
   bluetti_obd_view(false);  // only the PRIUS screen uses the OBD adapter (it turns this back on)
   lv_obj_t *scr = lv_screen_active();
+  barForget();
   lv_obj_clean(scr);
   if (g_qrBuf) {  // free the QR image buffer once its canvas is gone
     free(g_qrBuf);
@@ -1579,6 +1581,40 @@ static void carTempRefresh() {  // ~1 s, whatever screen is shown
   }
 }
 
+// Clock, date and Wi-Fi of the status bar: written anew once a second on whatever screen,
+// they used to stand still until the screen was opened again.
+static lv_obj_t *g_clockLbl = nullptr, *g_netLbl = nullptr;
+static void barRefresh() {
+  if (!g_clockLbl || !g_dateLbl || !g_netLbl) return;
+  char hm[8] = "--:--", dt[40] = "SET CLOCK", wf[40] = "";
+  struct tm t;
+  if (nowTm(&t)) {
+    snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
+    if (g_lang) snprintf(dt, sizeof(dt), "%d\xE5\xB9\xB4%d\xE6\x9C\x88%d\xE6\x97\xA5(%s)", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                         WDAY_JA[t.tm_wday % 7]);  // 2026年12月20日(日)
+    else strftime(dt, sizeof(dt), "%a %d %b %Y", &t);
+  }
+  if (bluetti_wifi_state() == BW_CONNECTED) {  // the IP when connected
+    const bool relay = bluetti_share_running();  // +R: the net is passed on to other devices
+    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_usb_main() ? "U+W" : bluetti_net_is_bt() ? bluetti_dongle_usb() ? "USB" : "BT" : bluetti_bt_net_up() ? bluetti_dongle_usb() ? "W+U" : "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
+  }
+  static char hm0[8], dt0[40], wf0[40];  // what stands there (the labels hold the translation)
+  static lv_obj_t *of = nullptr;
+  const bool fresh = of != g_clockLbl || !lv_label_get_text(g_clockLbl)[0];  // a new screen
+  of = g_clockLbl;
+  if (fresh || strcmp(hm, hm0)) { strcpy(hm0, hm); setTxt(g_clockLbl, hm, &lv_font_montserrat_28); }
+  if (fresh || strcmp(dt, dt0)) { strcpy(dt0, dt); setTxt(g_dateLbl, dt, &lv_font_montserrat_28); }
+  if (fresh || strcmp(wf, wf0)) {
+    strcpy(wf0, wf);
+    lv_point_t sz;
+    lv_text_get_size(&sz, wf, &lv_font_montserrat_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const bool wide = sz.x > 288;  // would touch the battery text at 740
+    setTxt(g_netLbl, wf, wide ? &lv_font_montserrat_20 : &lv_font_montserrat_28);
+    lv_obj_set_y(g_netLbl, wide ? 17 : 12);
+  }
+}
+
+static void barForget() { g_clockLbl = g_netLbl = g_dateLbl = g_carLbl = g_battLbl = nullptr; }
 static void statusBar(lv_obj_t *scr) {
   lv_obj_t *status = panel(scr, 0, 0, 1280, 56, C_STATUS, 0x2A4A5F);
   lv_obj_set_style_radius(status, 0, 0);
@@ -1589,32 +1625,13 @@ static void statusBar(lv_obj_t *scr) {
   lv_obj_add_event_cb(status, onStatusLong, LV_EVENT_LONG_PRESSED, nullptr);  // hold still = screenshot
   lv_obj_add_event_cb(status, onStatusTap, LV_EVENT_SHORT_CLICKED, nullptr);  // double tap = screen off
   lv_obj_add_event_cb(status, [](lv_event_t *) { ui_settings_save(); }, LV_EVENT_RELEASED, nullptr);
-  struct tm t;
-  if (nowTm(&t)) {
-    char hm[8], dt[40];
-    snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
-    if (g_lang) snprintf(dt, sizeof(dt), "%d\xE5\xB9\xB4%d\xE6\x9C\x88%d\xE6\x97\xA5(%s)", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
-                         WDAY_JA[t.tm_wday % 7]);  // 2026年12月20日(日)
-    else strftime(dt, sizeof(dt), "%a %d %b %Y", &t);
-    lbl(status, hm, 0x39F0DF, &lv_font_montserrat_28, 16, 12);
-    g_dateLbl = lbl(status, dt, 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
-  } else {
-    lbl(status, "--:--", 0x39F0DF, &lv_font_montserrat_28, 16, 12);
-    g_dateLbl = lbl(status, "SET CLOCK", 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
-  }
+  g_clockLbl = lbl(status, "", 0x39F0DF, &lv_font_montserrat_28, 16, 12);
+  g_dateLbl = lbl(status, "", 0x7FA6BA, &lv_font_montserrat_28, 150, 12);
   g_carLbl = lbl(status, "", C_LIGHT, &lv_font_montserrat_28, 150, 12);
   lv_obj_add_flag(g_carLbl, LV_OBJ_FLAG_HIDDEN);
   carTempRefresh();
-  // Wi-Fi indicator (shows the IP when connected)
-  if (bluetti_wifi_state() == BW_CONNECTED) {
-    char wf[32];
-    const bool relay = bluetti_share_running();  // +R: the net is passed on to other devices
-    snprintf(wf, sizeof(wf), "%s%s %s", bluetti_net_usb_main() ? "U+W" : bluetti_net_is_bt() ? bluetti_dongle_usb() ? "USB" : "BT" : bluetti_bt_net_up() ? bluetti_dongle_usb() ? "W+U" : "W+B" : relay ? "W" : "WiFi", relay ? "+R" : "", bluetti_wifi_ip());
-    lv_point_t sz;
-    lv_text_get_size(&sz, wf, &lv_font_montserrat_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    const bool wide = sz.x > 288;  // would touch the battery text at 740
-    lbl(status, wf, C_GREEN, wide ? &lv_font_montserrat_20 : &lv_font_montserrat_28, 440, wide ? 17 : 12);  // clear of the date + weekday + temperature
-  }
+  g_netLbl = lbl(status, "", C_GREEN, &lv_font_montserrat_28, 440, 12);  // clear of the date + weekday + temperature
+  barRefresh();
   // Tab5's own battery level + charge/discharge state.
   // Create the label here; battRefresh() fills text/color and keeps it live
   // from the loop so the green CHG state no longer waits for a BLE/Wi-Fi redraw.
@@ -8963,7 +8980,7 @@ static void perfTest(const char *when) {
   for (int i = 0; i < 20; i++) lv_free(lv_malloc(100));
   int tMal = (now() - t) / 20;
   lv_obj_t *scr = lv_screen_active();
-  t = now(); lv_obj_clean(scr); int tClean = now() - t;
+  t = now(); barForget(); lv_obj_clean(scr); int tClean = now() - t;
   g_battLbl = nullptr;
   g_bleTag[0] = nullptr;
   t = now();
@@ -9440,7 +9457,7 @@ static void uiMain(void *) {
     if (g_screenTick && beat % 40 == 0) g_screenTick();  // ~400ms, in-place refresh
     if (beat % 50 == 0) bleDotsRefresh();
     if (g_usbBack && (int32_t)(lv_tick_get() - g_usbBack) >= 0) { g_usbBack = 0; usbA(true, "plugged in again"); }
-    if (beat % 100 == 0) carTempRefresh();
+    if (beat % 100 == 0) { carTempRefresh(); barRefresh(); }
     if (beat % 100 == 50) expAutoTick();
     if (beat % 100 == 0) battRefresh();  // ~1s: keep battery/charge state live (no BLE/Wi-Fi dependency)
     // Background firmware check so the dashboard can flag a new version without a

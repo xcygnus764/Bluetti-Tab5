@@ -36,7 +36,7 @@ class LeCore {
     for (auto &l : k) l.handle = NOH;
     on = scanning = false;
     conCh = -1; cancelAt = 0; nextScan = 0;
-    ah = at = 0; credits = aclNum; advs = 0; scanErr = 0; limit = MAXL; deaf = 0; quietAt = 0;
+    ah = at = 0; credits = aclNum; advs = 0; scanErr = 0; limit = MAXL; many = false; for (auto &f : fail) f.n = 0; deaf = 0; quietAt = 0;
   }
   void setOn(bool v) {
     on = v;
@@ -68,8 +68,16 @@ class LeCore {
       uint8_t p[25] = {0x60, 0, 0x30, 0, 0, (uint8_t)(d[6] & 1)};  // listen 30 of 60 ms
       memcpy(p + 6, d, 6);
       p[12] = 0;                      // from our public address
-      p[13] = 24; p[15] = 40;         // every 30-50 ms
-      p[19] = 0x90; p[20] = 0x01;     // lost after 4 s
+      // How often the two meet. A new link is dropped (62) when the first six meetings all
+      // fail: with 30-50 ms that is a quarter of a second, and stations busy with their own
+      // Wi-Fi, or many links here, sleep through it (masapp 2026-12-25: 11 links out of 117
+      // calls). So after a failure the next call spreads them wider.
+      static const uint8_t T[3][2] = {{24, 40}, {80, 100}, {160, 200}};  // 30-50, 100-125, 200-250 ms
+      int w = failsOf(d) % 3;
+      if (!w && many) w = 1;
+      l.slow = w ? 2 : 0;             // 2 = set to the usual rhythm once it is up
+      p[13] = T[w][0]; p[15] = T[w][1];
+      p[19] = 0x58; p[20] = 0x02;     // lost after 6 s
       sendCmd(0x200D, p, 25);
     } else if (type == relay::H_DISCONNECT) {
       if (!l.st) out1(relay::R_DISCONNECTED, ch, 0);
@@ -98,14 +106,20 @@ class LeCore {
       if (l.st >= MTU && l.st < UP && now - l.t > 6000) { note("no answer", c, l.st); drop(c); }
       if (l.st == LEAVING && now - l.t > 5000) gone(c, 0xFD);
     }
+    // three links and more meet less often: eight at 30-50 ms fill the whole air, and then
+    // links got lost and no new ones came about
+    const int up = links();
+    if (up >= 3) many = true; else if (up < 2) many = false;
+    if (limit < MAXL && now - limitAt > 120000) limit = MAXL;  // a link that hung in the dongle is gone by now
+    const uint8_t want = slow || many;
     if (now >= slowAt)
       for (auto &l : k)
-        if (l.st == UP && l.slow != slow) {  // one at a time
-          l.slow = slow;
+        if (l.st == UP && l.slow != want) {  // one at a time
+          l.slow = want;
           slowAt = now + 300;
           uint8_t p[14] = {(uint8_t)l.handle, (uint8_t)(l.handle >> 8)};
-          p[2] = slow ? 80 : 24; p[4] = slow ? 160 : 40;  // x 1.25 ms
-          p[8] = slow ? 0x58 : 0x90; p[9] = slow ? 0x02 : 0x01;  // lost after 6 / 4 s
+          p[2] = want ? 80 : 24; p[4] = want ? 160 : 40;  // x 1.25 ms
+          p[8] = 0x58; p[9] = 0x02;  // lost after 6 s
           sendCmd(0x2013, p, 14);
           break;
         }
@@ -180,13 +194,23 @@ class LeCore {
   struct L {
     uint8_t st;
     bool told;  // the Tab5 heard R_CONNECTED
-    bool slow;  // meets the station every 100-200 ms instead of 30-50
+    uint8_t slow;  // 1 = meets the station every 100-200 ms instead of 30-50, 2 = something else
     uint16_t handle, mtu, s, e, nt, wr, nt3, cc, cc3, from, rn, fly;  // fly: packets in the dongle, not sent yet
     uint8_t mac[6];
     int64_t t;
     uint8_t rb[300];
   } k[MAXL];
-  bool on = false, slow = false, passive = false;
+  bool on = false, slow = false, passive = false, many = false;
+  int64_t limitAt = 0;
+  struct F { uint8_t mac[6]; uint8_t n; } fail[16] = {};  // calls in a row that came to nothing, per station
+  int failAt = 0;
+  F *failOf(const uint8_t *m) { for (auto &f : fail) if (f.n && !memcmp(f.mac, m, 6)) return &f; return nullptr; }
+  int failsOf(const uint8_t *m) { F *f = failOf(m); return f ? f->n : 0; }
+  void failed(const uint8_t *m) {
+    F *f = failOf(m);
+    if (!f) { f = &fail[failAt++ % 16]; memcpy(f->mac, m, 6); f->n = 0; }
+    if (f->n < 249) f->n++; else f->n = 1;
+  }
   int64_t slowAt = 0;
   int conCh = -1;
   int64_t now = 0, cancelAt = 0, nextScan = 0, quietAt = 0;
@@ -223,10 +247,11 @@ class LeCore {
     if (k[c].st == CALLING && (reason == 0x07 || reason == 0x09 || reason == 0x0D)) {  // no room for one more
       int n = 0;
       for (auto &l : k) n += l.st > CALLING;
-      if (n > 0 && n < limit) { limit = n; note("no more links than", c, n); }
+      if (n > 0 && n < limit) { limit = n; limitAt = now; note("no more links than", c, n); }
     }
     const uint16_t h = k[c].handle;
     const bool was = k[c].told;
+    if (!was && reason == 0x3E) failed(k[c].mac);
     for (int i = ah; i != at; i = (i + 1) % 32) if (q[i].h == h) q[i].n = 0;  // nothing more for it
     credits += k[c].fly;  // the dongle throws those away without a word
     memset(&k[c], 0, sizeof(L));
@@ -284,7 +309,7 @@ class LeCore {
   }
   void sig(L &l, const uint8_t *d, int n) {
     if (n < 4) return;
-    if (d[0] == 0x12 && n >= 12 && slow) {  // it asks for another rhythm: not now
+    if (d[0] == 0x12 && n >= 12 && (slow || many)) {  // it asks for another rhythm: not now
       const uint8_t r[6] = {0x13, d[1], 2, 0, 1, 0};
       l2(l, 5, r, 6);
     } else if (d[0] == 0x12 && n >= 12) {  // it asks for another rhythm: yes
@@ -395,6 +420,7 @@ class LeCore {
         if (op != 0x13 && of != 0x12) return;
         if (err) { note("subscribing refused", c, d[4]); drop(c); return; }
         note("linked", c, l.mtu);
+        if (F *f = failOf(l.mac)) { note("calls before that came to nothing", c, f->n); f->n = 0; }
         if (l.cc3) subscribe(l, SUB3, l.cc3); else l.st = UP;
         return;
       case SUB3:

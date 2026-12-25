@@ -67,13 +67,26 @@ int main() {
     ncp = 0; c.frame(relay::H_WRITE, 1, m.data(), 20); acls.clear(); const int cr = c.credits; CK(cr < 3); ncp = 1; st.erase(h0 + 1); ev(5, {0, (uint8_t)(h0 + 1), 0, 8}); CK(c.credits == 3 && cnt(relay::R_DISCONNECTED, 1) == 1 && c.links() == 7);
     con(1, 0x21); run(1); CK(c.links() == 8);
     { auto cu = [&]() { int n = 0; for (auto &x : cmds) if (x.first == 0x2013) n++; return n; };  // calm: every link once slower, once back
-      cmds.clear(); c.setCalm(true); T += 5000; for (int j = 0; j < 40; j++) { T += 100; c.tick(T); } CK(cu() == 8); CK(c.scanning);
-      c.setCalm(true); for (int j = 0; j < 20; j++) { T += 100; c.tick(T); } CK(cu() == 8);
-      c.setCalm(false); for (int j = 0; j < 40; j++) { T += 100; c.tick(T); } CK(cu() == 16); cmds.clear(); }
+      T += 5000; run(4); cmds.clear(); c.setCalm(true); T += 5000; for (int j = 0; j < 40; j++) { T += 100; c.tick(T); } CK(cu() == 0); CK(c.scanning);  // eight links are slow already
+      c.setCalm(true); for (int j = 0; j < 20; j++) { T += 100; c.tick(T); } CK(cu() == 0);
+      c.setCalm(false); for (int j = 0; j < 40; j++) { T += 100; c.tick(T); } CK(cu() == 0); cmds.clear(); }
     for (int k = 0; k < 8; k++) c.frame(relay::H_DISCONNECT, k, nullptr, 0); world(); run(1); CK(c.links() == 0 && st.empty() && c.credits == 3); c.frame(relay::H_DISCONNECT, 3, nullptr, 0); CK(cnt(relay::R_DISCONNECTED, 3) == 2);
     reach = 0; out.clear(); con(2, 0x30); run(5); CK(out.empty() && !c.scanning); run(6); CK(cnt(relay::R_CONNECT_FAIL, 2) == 1 && c.scanning);  // out of reach
     con(2, 0x30); c.frame(relay::H_DISCONNECT, 2, nullptr, 0); world(); run(1); CK(cnt(relay::R_CONNECT_FAIL, 2) == 2);
     reach = 1; mute = 1; con(2, 0x30); run(8); CK(cnt(relay::R_CONNECT_FAIL, 2) == 3 && st.empty()); mute = 0; }
+  { // two links: quick, slower when calm; from the third on slower; calls that come to nothing spread the meetings
+    layout = 0; ncp = 1; c.reset(); c.setOn(true); run(1); auto send = c.sendCmd;
+    static std::vector<std::pair<uint16_t, V>> seen; c.sendCmd = [](uint16_t op, const uint8_t *p, int n) { seen.push_back({op, V(p, p + n)}); cmds.push_back({op, V(p, p + n)}); };
+    auto n13 = [&]() { int n = 0; for (auto &x : seen) n += x.first == 0x2013 && x.second.size() == 14 && x.second[2] == 80; return n; };
+    con(0, 0x20); con(1, 0x21); run(3); CK(n13() == 0 && c.links() == 2);
+    c.setCalm(true); run(3); CK(n13() == 2); c.setCalm(false); run(3); seen.clear();
+    con(2, 0x22); run(4); CK(c.links() == 3 && n13() == 3); con(3, 0x23); run(3); CK(c.links() == 4 && n13() == 4);
+    for (int k = 0; k < 4; k++) c.frame(relay::H_DISCONNECT, k, nullptr, 0); world(); run(2); CK(c.links() == 0); seen.clear();
+    std::vector<int> iv; for (int k = 0; k < 4; k++) { pend = -1; reach = 0; con(5, 0x40); reach = 1; pend = -1; up(0x3E, mac(0x40)); st.clear(); run(1); }
+    con(5, 0x40); run(1); CK(c.links() == 1); for (auto &x : seen) if (x.first == 0x200D) iv.push_back(x.second[13]);
+    CK((iv == std::vector<int>{24, 80, 160, 24, 80}));
+    c.limit = 1; T += 130000; run(1); CK(c.limit == LeCore::MAXL);
+    c.frame(relay::H_DISCONNECT, 5, nullptr, 0); world(); run(1); c.sendCmd = send; cmds.clear(); c.reset(); c.setOn(true); run(1); }
   layout = 2; con(4, 0x31); run(1); CK(cnt(relay::R_CONNECT_FAIL, 4) == 1 && !c.busy()); layout = 0;
   c.setOn(false); world(); run(3); CK(!c.scanning); c.setOn(true); run(1); CK(c.scanning);
   run(12); CK(c.deaf == 1 && c.scanning); run(11); CK(c.deaf == 2 && c.scanning); ev(0x3E, {2, 1, 0, 0, 9, 2, 3, 4, 5, 6, 0, 0xC0}); CK(c.deaf == 0);  // hears nothing: starts listening anew

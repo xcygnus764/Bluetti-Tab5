@@ -2747,7 +2747,6 @@ static void wifi_free_check(void) {
     s_wifiFree = f;
     conn_log("the Tab5's radio: %s", f ? "all for the Wi-Fi" : "shared by Wi-Fi and Bluetooth");
   }
-  bluetti_wifi_free_note(f);
 }
 static void dongle_prefer(void) {
   static int64_t at = 0, goodSince = 0, lastMove = 0, moved[BLUETTI_MAX_UNITS] = {0};

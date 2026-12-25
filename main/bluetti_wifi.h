@@ -87,7 +87,6 @@ void bluetti_share_set(bool on);           // kept over a restart
 bool bluetti_share_on(void);
 bool bluetti_share_running(void);
 int bluetti_share_clients(void);
-void bluetti_wifi_free_note(bool f);  // every ~2 s: the radio is free of Bluetooth links; remembered for the next start
 int bluetti_wifi_channel(void);             // the channel in use: joined, or sharing; 0 = none
 bool bluetti_share_big(void);  // the Wi-Fi was started with the bigger buffers (sharing was on at the start)
 void bluetti_share_note(bool fast);  // one log line: full speed for the sharing on / off

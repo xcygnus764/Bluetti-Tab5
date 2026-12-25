@@ -1361,7 +1361,7 @@ static esp_err_t h_speed(httpd_req_t *req) {
   h += "</b></p><p id=sw>";
   if (wd != 0) h += "<button class=b onclick=bw('ax')>Wi-Fi 6 にする</button> ";
   if (wd != 2) h += "<button class=b onclick=bw('20')>Wi-Fi 4 にして比べる</button> ";
-  if (wd != 1) h += "<button class=b onclick=bw('40')>40 MHz にして比べる</button>";
+  if (wd != 1) h += "<button class=b onclick=bw('40')>電波の幅を 40 MHz にして比べる</button>";
   h += "</p>";
   h += "<h3>空いているチャンネル</h3><p>まわりの Wi-Fi を調べて、1・6・11 のうち一番空いているものに変えます。つないでいる機器は数秒切れます。</p><button class=b id=chb onclick=chf()>探して変える</button><p id=cho></p>";
   h += "<h3>ドングルを静かにして比べる</h3><p>ドングルを挿し、スマホの Wi-Fi につながってから押してください（約 2 分半、60〜100 MB）。</p><button class=b id=sb onclick=sweep()>順に測る</button><pre id=so style='white-space:pre-wrap'></pre>";
@@ -1532,14 +1532,14 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
     snprintf(o, sizeof(o), "送り直し %u%%、まとめ %u.%u 個、1 回 %u.%u ms、%d dBm", rty, agg10 / 10, agg10 % 10, us / 1000, us / 100 % 10, (int)s.ap_rssi);
     return httpd_resp_sendstr(req, o);
   }
-  char o[640];
+  char o[800];
   snprintf(o, sizeof(o),
            "C6 の忙しさ %u%%（Wi-Fi %u、送り %u、受け %u、線 %u、ほか %u）\n"
            "送信バッファの空き待ち %u%%（%u 回、あきらめ %u）\n"
            "電波で送っていた時間 %s、1 回にまとめた数 %u.%u 個、送り直し %u%%\n"
-           "送信バッファ %u 個、C6 のメモリ残り %u KB（最低 %u KB）、電波 %d / %d dBm、%u MHz、つながっている機器：%s、%u パケット",
+           "送信バッファ %u 個、C6 のメモリ残り %u KB（最低 %u KB）、C6 との線（BUS）%d MHz、電波 %d / %d dBm、電波の幅 %u MHz、つながっている機器：%s、%u パケット",
            (unsigned)(s.idle > 1000 ? 0 : (1000 - s.idle) / 10), (unsigned)s.wifi / 10, (unsigned)s.recv / 10, (unsigned)s.send / 10, (unsigned)s.sdio / 10, (unsigned)s.other / 10, wt, (unsigned)s.waited, (unsigned)s.dropped, as,
-           agg10 / 10, agg10 % 10, rty, (unsigned)s.tx_num, (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (int)s.ap_rssi, (int)s.sta_rssi, (unsigned)s.ap_bw, !s.ap_phy ? "なし" : s.ap_phy & 8 ? "Wi-Fi 6" : "Wi-Fi 4", n);
+           agg10 / 10, agg10 % 10, rty, (unsigned)s.tx_num, (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (bluetti_c6_bus_real() + 500) / 1000, (int)s.ap_rssi, (int)s.sta_rssi, (unsigned)s.ap_bw, !s.ap_phy ? "なし" : s.ap_phy & 8 ? "Wi-Fi 6" : "Wi-Fi 4", n);
   return httpd_resp_sendstr(req, o);
 }
 static esp_err_t h_speednet(httpd_req_t *req) {

@@ -4768,7 +4768,7 @@ static int setSig() {  // what the rows of the open page show and can change by 
   int t = 0, a = -1;
   const bool temp = bluetti_weather_temp(&t, &a);
   return shareSig() | (bluetti_wifi_state() == BW_CONNECTED ? 1 << 12 : 0) | (d.pan == 4 ? 1 << 13 : 0) | (d.leUp ? 1 << 14 : 0) | (d.leLinks & 15) << 15 |
-         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0) | (bluetti_wifi_real() ? 1 << 21 : 0) | (bluetti_wifi_slot() == 1 ? 1 << 22 : 0) | ((int)d.state & 7) << 23;
+         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0) | (bluetti_wifi_real() ? 1 << 21 : 0) | (bluetti_wifi_slot() == 1 ? 1 << 22 : 0) | ((int)d.state & 7) << 23 | (bluetti_dongle_siri_state() & 7) << 26;
 }
 static void showSettings() {
   g_pendingShow = showSettings;
@@ -4954,6 +4954,14 @@ static void showSettings() {
         });
         lv_obj_align(lbl(p, bluetti_voice_auto() ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
       }
+    }
+    if (dg.state == DG_READY && dg.paired) {  // the same over the dongle, as a headset does it
+      const int ss = bluetti_dongle_siri_state();
+      p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, without any sound  (trial)", C_LIGHT, false, [](lv_event_t *) {
+        bluetti_dongle_siri();
+        showSettings();
+      });
+      lv_obj_align(lbl(p, ss == 1 || ss == 2 ? "..." : ss == 3 ? "called" : ss == 4 ? "did not work" : "", ss == 4 ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
     const bool on = bluetti_share_running();
     p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });

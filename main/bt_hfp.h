@@ -1,0 +1,186 @@
+// "Hands-free" as far as pressing a headset's Siri button needs it, on the Bluetooth link
+// bt_pan.h holds: ask the iPhone where its audio gateway is (SDP), RFCOMM, the greeting,
+// AT+BVRA=1, and off again. Written from the public specifications. No ESP-IDF here;
+// scripts/test_hfp.cpp runs it on a PC against a pretend iPhone.
+// Only linked while it is used: a headset that stays would get the phone's calls.
+#pragma once
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+class HfpCore {
+ public:
+  enum St { IDLE = 0, ASK, RF_OPEN, RF_MUX, RF_PN, RF_CHAN, GREET, SIRI, LEAVE, SHUT };
+  // ---- given by the owner ----
+  bool (*open)(uint16_t psm) = nullptr;                       // a channel to the iPhone
+  void (*send)(uint16_t psm, const uint8_t *d, int n) = nullptr;
+  void (*shut)(uint16_t psm) = nullptr;
+  void (*log)(const char *what, int v) = nullptr;
+  // ---- to read ----
+  St st = IDLE;
+  int result = 0;       // 0 none yet, 1 Siri was called, below 0: where it ended
+  bool audio = false;   // the iPhone opened the sound link
+  int siriSec = 12;     // how long Siri is kept
+
+  bool busy() const { return st != IDLE; }
+  void start(int64_t ms) {
+    if (st != IDLE) return;
+    now = t0 = ms;
+    result = 0; audio = false; chan = 0; lineN = 0; txCr = 0; owe = 0; step = 0; bvra = false; said = false; asmN = 0;
+    go(ASK);
+    if (!open(1)) end(-1);
+  }
+  void stop() { if (st == SIRI || st == GREET) leave(); else if (st != IDLE && st != LEAVE && st != SHUT) end(-9); }
+  void tick(int64_t ms) {
+    now = ms;
+    if (st == IDLE) return;
+    if (st == SIRI && !said && now - t0 > 300) { said = true; at("AT+BVRA=1"); }
+    if (st == SIRI && now - t0 > siriSec * 1000) { leave(); return; }
+    if (st == LEAVE && now - t0 > 600) { frame(chan << 1, 0x53, nullptr, 0, true); frame(0, 0x53, nullptr, 0, true); go(SHUT); return; }
+    if (st == SHUT && now - t0 > 400) { shut(3); go(IDLE); return; }
+    if (st < SIRI && now - t0 > 6000) end(-(int)st - 20);  // no answer
+  }
+  // the L2CAP side
+  void ready(uint16_t psm) {
+    if (psm == 1 && st == ASK) {
+      static const uint8_t Q[] = {0x06, 0, 1, 0, 15, 0x35, 3, 0x19, 0x11, 0x1F, 0x02, 0x00, 0x35, 5, 0x0A, 0x00, 0x04, 0x00, 0x04, 0};
+      send(1, Q, sizeof(Q));
+    } else if (psm == 3 && st == RF_OPEN) {
+      go(RF_MUX);
+      frame(0, 0x3F, nullptr, 0, true);
+    }
+  }
+  void closed(uint16_t psm) {
+    if (st == IDLE) return;
+    if (psm == 3) { if (st == SHUT || st == LEAVE) go(IDLE); else { if (log) log("the iPhone closed it, step", (int)st); if (!result) result = -(int)st - 40; go(IDLE); } }
+    else if (psm == 1 && st == ASK) { result = -2; go(IDLE); }
+  }
+  void lost() { if (st != IDLE && !result) result = -3; go(IDLE); }
+  void data(uint16_t psm, const uint8_t *d, int n) {
+    if (psm == 1) {
+      if (st != ASK) return;
+      for (int k = 0; k + 5 <= n && !chan; k++)  // ... RFCOMM (0003), channel
+        if (d[k] == 0x19 && d[k + 1] == 0 && d[k + 2] == 3 && d[k + 3] == 0x08) chan = d[k + 4];
+      shut(1);
+      if (chan < 1 || chan > 30) { if (log) log("no headset service in the answer", d[0]); chan = 0; end(-4); return; }
+      if (log) log("headset service on channel", chan);
+      go(RF_OPEN);
+      if (!open(3)) end(-5);
+      return;
+    }
+    if (n < 4) return;
+    const int dl = d[0] >> 2;
+    const uint8_t c = d[1];
+    int l = d[2] >> 1, o = 3;
+    if (!(d[2] & 1)) { l |= d[3] << 7; o = 4; }
+    const bool uih = (c & 0xEF) == 0xEF;
+    if (uih && (c & 0x10) && dl) { txCr += d[o]; o++; }
+    if (o + l + 1 > n) return;
+    d += o;
+    switch (c & 0xEF) {
+      case 0x63:  // yes
+        if (st == RF_MUX && dl == 0) {
+          go(RF_PN);
+          const uint8_t p[10] = {0x83, 0x11, (uint8_t)(chan << 1), 0xF0, 7, 0, 127, 0, 0, 7};
+          frame(0, 0xEF, p, 10, true);
+        } else if (st == RF_CHAN && dl == chan << 1) {
+          const uint8_t m[4] = {0xE3, 0x05, (uint8_t)(chan << 3 | 3), 0x8D};
+          frame(0, 0xEF, m, 4, true);
+          go(GREET);
+          step = 0;
+          at("AT+BRSF=24");  // voice recognition, volume
+        }
+        break;
+      case 0x0F: case 0x1F: if (log) log("refused, step", (int)st); end(-6); break;
+      case 0x43: frame(dl, 0x73, nullptr, 0, false); if (st < LEAVE) { if (!result) result = -7; } go(SHUT); break;
+      case 0xEF: if (dl == 0) mux(d, l); else if (dl == chan << 1) text(d, l); break;
+      default: break;
+    }
+  }
+
+ private:
+  int64_t now = 0, t0 = 0;
+  int chan = 0, txCr = 0, owe = 0, step = 0, lineN = 0, asmN = 0;
+  bool bvra = false, said = false;
+  char line[160];
+  void go(St s) { st = s; t0 = now; }
+  void end(int r) {
+    if (!result) result = r;
+    if (log) log("ended", r);
+    const bool sdp = st == ASK, rf = st >= RF_OPEN;
+    go(IDLE);
+    if (sdp) shut(1);
+    if (rf) shut(3);
+  }
+  void leave() { at("AT+BVRA=0"); go(LEAVE); }
+  static uint8_t fcs(const uint8_t *p, int n) {
+    uint8_t f = 0xFF;
+    while (n--) { f ^= *p++; for (int k = 0; k < 8; k++) f = f & 1 ? f >> 1 ^ 0xE0 : f >> 1; }
+    return 0xFF - f;
+  }
+  // ctrl with its P/F bit; cmd = we ask (we began the session)
+  void frame(int dl, uint8_t ctrl, const uint8_t *d, int n, bool cmd, int credit = 0) {
+    uint8_t b[140];
+    int w = 0;
+    const bool uih = (ctrl & 0xEF) == 0xEF;
+    b[w++] = (uint8_t)(dl << 2 | (cmd ? 2 : 0) | 1);
+    b[w++] = credit ? ctrl | 0x10 : ctrl;
+    b[w++] = (uint8_t)(n << 1 | 1);
+    const uint8_t f = fcs(b, uih ? 2 : 3);
+    if (credit) b[w++] = (uint8_t)credit;
+    if (n) memcpy(b + w, d, n);
+    w += n;
+    b[w++] = f;
+    send(3, b, w);
+  }
+  void at(const char *s) {
+    char b[48];
+    const int n = snprintf(b, sizeof(b), "%s\r", s);
+    if (txCr > 0) txCr--;
+    frame(chan << 1, 0xEF, (const uint8_t *)b, n, true);
+  }
+  void mux(const uint8_t *d, int n) {
+    if (n < 2) return;
+    const uint8_t t = d[0] & 0xFD;
+    const bool cmd = d[0] & 2;
+    if (t == 0x81 && !cmd && n >= 10 && st == RF_PN) {
+      txCr = d[9];
+      go(RF_CHAN);
+      frame(chan << 1, 0x3F, nullptr, 0, true);
+    } else if (cmd && n <= 64) {  // its line signals and questions: the same back as the answer
+      uint8_t r[64];
+      memcpy(r, d, n);
+      r[0] = t;
+      frame(0, 0xEF, r, n, true);
+    }
+  }
+  void text(const uint8_t *d, int n) {
+    if (n && ++owe >= 3) { frame(chan << 1, 0xEF, nullptr, 0, true, owe); owe = 0; }
+    for (int k = 0; k < n; k++) {
+      if (d[k] == '\r' || d[k] == '\n') { line[lineN] = 0; if (lineN) said_(line); lineN = 0; if (st == IDLE) return; }
+      else if (lineN < (int)sizeof(line) - 1) line[lineN++] = (char)d[k];
+    }
+  }
+  void said_(const char *s) {
+    const bool ok = !strcmp(s, "OK"), no = !strcmp(s, "ERROR") || !strncmp(s, "+CME", 4);
+    if (!strncmp(s, "+BVRA:", 6) && st == SIRI) {
+      const bool on = strchr(s, '1') != nullptr;
+      if (log) log(on ? "Siri is there" : "Siri is through", 0);
+      if (on) { bvra = true; result = 1; } else if (said) go(LEAVE);
+      return;
+    }
+    if (st == GREET && (ok || no)) {
+      if (no && step < 3) { if (log) log("greeting refused, step", step); end(-8); return; }
+      static const char *const NEXT[3] = {"AT+CIND=?", "AT+CIND?", "AT+CMER=3,0,0,1"};
+      if (step < 3) at(NEXT[step++]);
+      else { if (log) log("greeting done", 0); go(SIRI); }
+      return;
+    }
+    if (st == SIRI && said && !bvra && (ok || no)) {
+      bvra = true;
+      if (log) log(ok ? "Siri button taken" : "Siri button refused", 0);
+      result = ok ? 1 : -10;
+      if (no) leave();
+    }
+  }
+};

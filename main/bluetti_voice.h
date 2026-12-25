@@ -10,6 +10,7 @@ int bluetti_voice_which(void);
 void bluetti_voice_set_which(int k);
 bool bluetti_voice_play(const char *why);  // false: nothing recorded, or playing already
 bool bluetti_voice_busy(void);
+void bluetti_voice_mark(void);             // Siri was called another way: the search for the phone's Wi-Fi begins
 int64_t bluetti_voice_at(void);            // ms since the start when it was last played, 0 = never
 bool bluetti_voice_auto(void);
 void bluetti_voice_set_auto(bool on);

@@ -94,6 +94,8 @@ void bluetti_dongle_pair(void);    // listen for phones for 2 min
 void bluetti_dongle_pick(int k);   // pair with that one
 void bluetti_dongle_answer(bool yes);
 void bluetti_dongle_forget(void);
+void bluetti_dongle_siri(void);       // trial: presses the Siri button of a headset on the iPhone linked over Bluetooth
+int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)
 void bluetti_dongle_info(dongle_info_t *out);
 

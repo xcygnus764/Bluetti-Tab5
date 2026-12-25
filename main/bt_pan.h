@@ -18,6 +18,12 @@ class PanCore {
   void (*saveKey)(const uint8_t mac[6], const uint8_t key[16]) = nullptr;  // a new pairing
   void (*log)(const char *what, int v) = nullptr;
   void (*onFrame)(const uint8_t *eth14, const uint8_t *d, int n) = nullptr;  // from the iPhone, for the IP stack
+  // other services on this link (bt_hfp.h): channels we open besides the network one
+  void (*extReady)(uint16_t psm) = nullptr;
+  void (*extData)(uint16_t psm, const uint8_t *d, int n) = nullptr;
+  void (*extClosed)(uint16_t psm) = nullptr;
+  bool scoYes = false;        // take the sound link the iPhone opens
+  void (*onSco)(int status, uint16_t handle, uint8_t air) = nullptr;  // status -1: it ended
   // ---- set before start ----
   uint8_t own[6] = {0};   // as in HCI (lowest byte first)
   uint8_t peer[6] = {0}, key[16] = {0};
@@ -127,6 +133,23 @@ class PanCore {
     return true;
   }
   void kick() { pumpAcl(); }
+  bool extOpen(uint16_t psm) {
+    if (st != PAN_UP || !enc) return false;
+    Ch *c = newCh(psm);
+    if (!c) return false;
+    c->weAsked = true;
+    uint8_t d[4] = {(uint8_t)psm, (uint8_t)(psm >> 8), (uint8_t)c->cid, (uint8_t)(c->cid >> 8)};
+    sig(0x02, nid(), d, 4);
+    return true;
+  }
+  void extSend(uint16_t psm, const uint8_t *d, int n) { if (Ch *c = ext(psm)) l2send(c->far, d, n); }
+  void extShut(uint16_t psm) {
+    Ch *c = ext(psm);
+    if (!c) return;
+    uint8_t d[4] = {(uint8_t)c->far, (uint8_t)(c->far >> 8), (uint8_t)c->cid, (uint8_t)(c->cid >> 8)};
+    if (c->far) sig(0x06, nid(), d, 4);
+    c->used = false;
+  }
   bool cmdFree() const { return waitOp == 0; }
 
   // ---- once in a while ----
@@ -231,6 +254,19 @@ class PanCore {
             if (!memcmp(ph[k].mac, p + 1, 6)) setName(k, p + 7, len - 7);
         break;
       case 0x04:  // somebody calls
+        if (len >= 10 && p[9] != 1) {  // the sound link of a headset: 8 kHz, plain
+          if (scoYes && !memcmp(p, mac, 6) && handle != 0xFFFF) {
+            uint8_t q[21] = {0, 0, 0, 0, 0, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 0xFF, 0xFF, 0x60, 0x00, 0xFF, 0xBF, 0x03};
+            memcpy(q, p, 6);
+            cmd(0x0429, q, 21);
+          } else {
+            uint8_t q[7];
+            memcpy(q, p, 6);
+            q[6] = 0x0D;
+            cmd(0x042A, q, 7);
+          }
+          break;
+        }
         if (len >= 10) {
           uint8_t q[7];
           memcpy(q, p, 6);
@@ -263,6 +299,12 @@ class PanCore {
         break;
       case 0x05:
         if (len >= 4 && (le16(p + 1) & 0x0FFF) == handle) down(p[3]);
+        else if (len >= 4 && (le16(p + 1) & 0x0FFF) == sco) { sco = 0xFFFF; if (onSco) onSco(-1, 0, 0); }
+        break;
+      case 0x2C:  // the sound link
+        if (len < 17 || memcmp(p + 3, mac, 6)) break;
+        if (!p[0]) sco = le16(p + 1) & 0x0FFF;
+        if (onSco) onSco(p[0], le16(p + 1) & 0x0FFF, p[16]);
         break;
       case 0x17: {  // link key wanted
         uint8_t q[22];
@@ -337,7 +379,9 @@ class PanCore {
 
  private:
   struct Ch { bool used, weAsked, cfgIn, cfgOut; uint16_t cid, far, psm, mtu; };
-  Ch ch[4];
+  Ch ch[6];
+  uint16_t sco = 0xFFFF;
+  Ch *ext(uint16_t psm) { for (auto &k : ch) if (k.used && k.weAsked && k.psm == psm && psm != 0x000F) return &k; return nullptr; }
   bool want = false, enc = false, justPaired = false;
   uint16_t handle = 0xFFFF;
   bool wantSniff = false;
@@ -474,6 +518,7 @@ class PanCore {
     asmN = 0;
     dSt = 0; gwKnown = false; lastE = 0;
     memset(ip, 0, 4);
+    sco = 0xFFFF;
     memset(ch, 0, sizeof(ch));
     if (st != PAN_IDLE) {
       st = PAN_IDLE;
@@ -514,7 +559,7 @@ class PanCore {
   uint8_t nid() { if (++sigId == 0) sigId = 1; return sigId; }
   Ch *byCid(uint16_t c) { for (auto &k : ch) if (k.used && k.cid == c) return &k; return nullptr; }
   Ch *newCh(uint16_t psm) {
-    for (int k = 0; k < 4; k++)
+    for (int k = 0; k < 6; k++)
       if (!ch[k].used) {
         memset(&ch[k], 0, sizeof(Ch));
         ch[k].used = true;
@@ -542,7 +587,7 @@ class PanCore {
     if (c->psm == 0x000F && c->weAsked) {
       static const uint8_t S[7] = {0x01, 0x01, 0x02, 0x11, 0x16, 0x11, 0x15};  // to its access point, as a user of it
       l2send(c->far, S, 7);
-    }
+    } else if (c->weAsked && extReady) extReady(c->psm);
   }
   void l2(uint16_t cid, const uint8_t *d, int n) {
     if (cid == 1) {
@@ -557,7 +602,8 @@ class PanCore {
     }
     Ch *c = byCid(cid);
     if (!c) return;
-    if (c->psm == 0x0001) sdp(c, d, n);
+    if (c->weAsked && c->psm != 0x000F) { if (extData) extData(c->psm, d, n); }
+    else if (c->psm == 0x0001) sdp(c, d, n);
     else if (c->psm == 0x000F) bnep(c, d, n);
   }
   void signal(uint8_t code, uint8_t id, const uint8_t *d, int n) {
@@ -578,7 +624,12 @@ class PanCore {
         Ch *c = byCid(le16(d + 2));
         const int res = le16(d + 4);
         if (!c || res == 1) break;  // 1 = wait
-        if (res) { c->used = false; if (st == PAN_OPENING) fail(0x1000 + res); break; }
+        if (res) {
+          c->used = false;
+          if (c->psm != 0x000F) { if (extClosed) extClosed(c->psm); }
+          else if (st == PAN_OPENING) fail(0x1000 + res);
+          break;
+        }
         c->far = le16(d);
         cfgReq(c);
         break;
@@ -612,6 +663,7 @@ class PanCore {
         if (c) {
           const bool pan = c->psm == 0x000F;
           c->used = false;
+          if (!pan && c->weAsked && extClosed) extClosed(c->psm);
           if (pan && st != PAN_IDLE) {
             // An iPhone whose hotspot rested closes the first try within a second,
             // while it starts sharing: ask again on the same link, that takes it.
@@ -705,6 +757,28 @@ class PanCore {
     o[0] = 0x35; o[1] = (uint8_t)(w - 2);
     return w;
   }
+  // While the headset part is in use (scoYes) also "hands-free", for whom asks for just that.
+  bool asksHf(const uint8_t *d, int n) const {
+    if (!scoYes || n < 5 || d[0] != 0x35) return false;
+    if (d[2] == 0x19) return be16(d + 3) == 0x111E;
+    return (d[2] == 0x1A || d[2] == 0x1C) && n >= 7 && !be16(d + 3) && be16(d + 5) == 0x111E;
+  }
+  static int hfRecord(uint8_t *o, const uint8_t *ids, int n) {
+    static const uint8_t A0[] = {0x0A, 0, 1, 0, 1}, A1[] = {0x35, 6, 0x19, 0x11, 0x1E, 0x19, 0x12, 0x03};
+    static const uint8_t A4[] = {0x35, 12, 0x35, 3, 0x19, 0x01, 0x00, 0x35, 5, 0x19, 0x00, 0x03, 0x08, 1};
+    static const uint8_t A9[] = {0x35, 8, 0x35, 6, 0x19, 0x11, 0x1E, 0x09, 0x01, 0x06}, AF[] = {0x09, 0x00, 0x18};
+    static const struct { uint16_t id; const uint8_t *d; uint8_t n; } R[] = {
+        {0x0000, A0, sizeof(A0)}, {0x0001, A1, sizeof(A1)}, {0x0004, A4, sizeof(A4)}, {0x0009, A9, sizeof(A9)}, {0x0311, AF, sizeof(AF)}};
+    int w = 2;
+    for (auto &r : R)
+      if (wantsAttr(ids, n, r.id)) {
+        o[w++] = 0x09; o[w++] = (uint8_t)(r.id >> 8); o[w++] = (uint8_t)r.id;
+        memcpy(o + w, r.d, r.n);
+        w += r.n;
+      }
+    o[0] = 0x35; o[1] = (uint8_t)(w - 2);
+    return w;
+  }
   void sdp(Ch *c, const uint8_t *d, int n) {
     if (n < 5) return;
     uint8_t o[200];
@@ -714,15 +788,15 @@ class PanCore {
     const uint8_t *p = d + 5;
     int l = n - 5, w = 5;
     if (pdu == 0x02) {
-      const bool hit = hasUuid(p, l);
+      const bool hf = asksHf(p, l), hit = hf || hasUuid(p, l);
       o[0] = 0x03;
       o[w++] = 0; o[w++] = hit; o[w++] = 0; o[w++] = hit;
-      if (hit) { o[w++] = 0; o[w++] = 1; o[w++] = 0; o[w++] = 0; }
+      if (hit) { o[w++] = 0; o[w++] = 1; o[w++] = 0; o[w++] = hf; }
       o[w++] = 0;
     } else if (pdu == 0x04 && l >= 6) {
-      if (be16(p) == 1 && be16(p + 2) == 0) {
+      if (be16(p) == 1 && be16(p + 2) <= (scoYes ? 1 : 0)) {
         o[0] = 0x05;
-        const int r = record(o + w + 2, p + 6, l - 6);
+        const int r = be16(p + 2) ? hfRecord(o + w + 2, p + 6, l - 6) : record(o + w + 2, p + 6, l - 6);
         o[w] = 0; o[w + 1] = (uint8_t)r;
         w += 2 + r;
         o[w++] = 0;
@@ -733,7 +807,8 @@ class PanCore {
       else {
         o[0] = 0x07;
         int r = 0;
-        if (hasUuid(p, l)) r = record(o + w + 4, p + sl + 2, l - sl - 2);
+        if (asksHf(p, l)) r = hfRecord(o + w + 4, p + sl + 2, l - sl - 2);
+        else if (hasUuid(p, l)) r = record(o + w + 4, p + sl + 2, l - sl - 2);
         o[w] = 0; o[w + 1] = (uint8_t)(r + 2);
         o[w + 2] = 0x35; o[w + 3] = (uint8_t)r;
         w += 4 + r;

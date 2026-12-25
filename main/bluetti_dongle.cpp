@@ -7,6 +7,8 @@
 #include "bt_le.h"
 #include "ch_pick.h"
 #include "bt_pan.h"
+#include "bt_hfp.h"
+#include "bluetti_voice.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -679,6 +681,44 @@ static void le_pump(int64_t ms, bool on) {
   if (up && e.limit != max) { max = e.limit; bluetti_relay_alt_max(max); }
 }
 
+// Siri as a headset's button calls it: only linked for those seconds (bt_hfp.h)
+static HfpCore s_hf;
+static volatile int64_t s_siriUntil = 0;  // asked for: waits that long for the iPhone's link
+static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 on it, 3 called, 4 did not work
+static void siri_step(PanCore &c, int64_t ms) {
+  static bool was = false;
+  if (s_siriUntil && !s_hf.busy()) {
+    if (c.st == PAN_UP && ms - c.upSince > 1500) {
+      s_siriUntil = 0;
+      s_siriSt = 2;
+      c.scoYes = true;
+      evlog("siri: pressing the button over Bluetooth");
+      s_hf.start(ms);
+      was = true;
+    } else if (ms > s_siriUntil) {
+      s_siriUntil = 0;
+      s_siriSt = 4;
+      evlog("siri: no Bluetooth link to the iPhone");
+    }
+  }
+  if (c.st != PAN_UP && s_hf.busy()) s_hf.lost();
+  s_hf.tick(ms);
+  if (s_hf.busy() && s_hf.result == 1 && s_siriSt == 2) { s_siriSt = 3; bluetti_voice_mark(); }  // the search for its Wi-Fi begins now
+  if (was && !s_hf.busy()) {
+    was = false;
+    c.scoYes = false;
+    s_siriSt = s_hf.result == 1 ? 3 : 4;
+    evlog("siri: over, result %d, sound link %s", s_hf.result, s_hf.audio ? "came" : "did not come");
+  }
+}
+void bluetti_dongle_siri(void) {
+  if (s_siriUntil || s_hf.busy()) return;
+  s_siriSt = 1;
+  s_siriUntil = esp_timer_get_time() / 1000 + 30000;
+  if (s_i.pan != PAN_UP) bluetti_dongle_now();
+}
+int bluetti_dongle_siri_state(void) { return s_siriSt; }
+
 static void run_link() {
   PanCore &c = *s_pan;
   c.reset();
@@ -695,6 +735,18 @@ static void run_link() {
   c.credits = c.aclNum;
   le.reset();
   for (int k = 0; k < 6; k++) c.own[k] = s_i.mac[5 - k];
+  c.extReady = [](uint16_t p) { s_hf.ready(p); };
+  c.extData = [](uint16_t p, const uint8_t *d, int n) { s_hf.data(p, d, n); };
+  c.extClosed = [](uint16_t p) { s_hf.closed(p); };
+  c.onSco = [](int st, uint16_t, uint8_t air) {
+    if (st == 0) s_hf.audio = true;
+    if (st < 0) evlog("siri: the sound link ended"); else evlog("siri: sound link, status %d, coding %d", st, air);
+  };
+  s_hf.open = [](uint16_t p) { return s_pan->extOpen(p); };
+  s_hf.send = [](uint16_t p, const uint8_t *d, int n) { s_pan->extSend(p, d, n); };
+  s_hf.shut = [](uint16_t p) { s_pan->extShut(p); };
+  s_hf.log = [](const char *w, int v) { evlog("siri: %s (%d)", w, v); };
+  c.scoYes = false;
   s_run = true;
   s_reqPair = s_reqForget = false;
   s_reqAnswer = 0;
@@ -759,6 +811,7 @@ static void run_link() {
     const int calm = ms < s_calmUntil ? (int)s_calm : 0;
     c.setSniff(calm == 1 && bluetti_wifi_real());
     c.tick(ms);
+    siri_step(c, ms);
     s_sniffIv = c.st == PAN_UP ? c.sniffIv : -1;
     s_sniffErr = c.sniffErr;
     c.kick();
@@ -844,6 +897,7 @@ static void run_link() {
       });
     phSig = c.phSig;
   }
+  s_hf.lost();
   nif_down();
   s_run = false;
   le_pump(0, false);

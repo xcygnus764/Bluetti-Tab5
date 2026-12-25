@@ -52,6 +52,7 @@ bool bluetti_voice_has(int k) {
 bool bluetti_voice_have(void) { return bluetti_voice_has(bluetti_voice_which()); }
 bool bluetti_voice_busy(void) { return s_busy; }
 int64_t bluetti_voice_at(void) { return s_at; }
+void bluetti_voice_mark(void) { s_at = esp_timer_get_time() / 1000; }
 static volatile int s_auto = -1;
 bool bluetti_voice_auto(void) { if (s_auto < 0) s_auto = cfg("auto", 0); return s_auto == 1; }
 void bluetti_voice_set_auto(bool on) { s_auto = on; put("auto", on); ui_event(-1, on ? "voice: calls Siri by itself: on" : "voice: calls Siri by itself: off", ""); }

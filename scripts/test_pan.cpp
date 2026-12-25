@@ -14,7 +14,7 @@ static V big; static int64_t T = 0; static int shy = 0, dh = 0, echo = 0, replie
 static uint16_t chk(const uint8_t *d, int n) { uint32_t s = 0; for (int k = 0; k < n; k += 2) s += d[k] << 8 | d[k + 1]; while (s >> 16) s = (s & 0xFFFF) + (s >> 16); return ~s; }
 #define CK(x) do { if (!(x)) { printf("NG %d: %s\n", __LINE__, #x); bad++; } } while (0)
 static bool known = true, near_ = true, refusePan = false, pendFirst = true; static bool linked = false;
-static uint16_t panCid = 0; static int arps = 0; static bool scanned = false; static V sdpAns; static int sent = 0, inqs = 0;
+static uint16_t panCid = 0; static int arps = 0; static bool scanned = false; static uint8_t xc = 0; static int xshut = 0, xready = 0, xdata = 0, xsco = -9, scoAcc = 0, scoNo = 0; static V sdpAns; static int sent = 0, inqs = 0;
 static void ev(uint8_t code, V p) { V e = {code, (uint8_t)p.size()}; e.insert(e.end(), p.begin(), p.end()); c.onEvent(e.data()); }
 static V mac(V tail = {}) { V v(PH, PH + 6); v.insert(v.end(), tail.begin(), tail.end()); return v; }
 static void l2(uint16_t cid, V d, int split = 0) {
@@ -33,6 +33,8 @@ static void world() {
       if (op == 0x0C1A) scanned = p[0] & 1;
       if (op == 0x0405) complete(near_ ? 0 : 4);
       if (op == 0x0409) { complete(0); }
+      if (op == 0x0429) { scoAcc++; CK(p.size() == 21 && p[6] == 0x40 && p[7] == 0x1F && p[16] == 0x60); V x = {0, 0x0C, 0}; V m = mac({2, 6, 2, 60, 0, 60, 0, 2}); x.insert(x.end(), m.begin(), m.end()); ev(0x2C, x); }
+      if (op == 0x042A) scoNo++;
       if (op == 0x0401) { inqs++; V x(255, 0); V h = {1}; V m = mac({1, 0, 0x04, 0x01, 0x1C, 0x34, 0x12, 0xC0}); h.insert(h.end(), m.begin(), m.end()); std::copy(h.begin(), h.end(), x.begin()); x[4] = 99; ev(0x2F, x);  // a computer: not listed
         ev(0x22, [] { V v = {1}; V m = mac({1, 0, 0x0C, 0x02, 0x7A, 0x34, 0x12, 0xC0}); v.insert(v.end(), m.begin(), m.end()); return v; }()); ev(1, {0}); }
       if (op == 0x0419) { CK(p[8] == 0x34 && p[9] == 0x92); V v = {0}; V m = mac({'M', 'y', 0xE3, 0x81, 0x82}); v.insert(v.end(), m.begin(), m.end()); v.resize(255); ev(7, v); }
@@ -51,10 +53,14 @@ static void world() {
       CK((size_t)(a[2] | a[3] << 8) == a.size() - 4 && (a[4] | a[5] << 8) == (int)a.size() - 8);
       uint16_t cid = a[6] | a[7] << 8; uint8_t *d = a.data() + 8; int n = a.size() - 8;
       if (cid == 1) { uint8_t id = d[1], *q = d + 4;
+        if (d[0] == 2 && q[0] == 3) { xc = q[2]; sig(3, id, {0x80, 0, q[2], q[3], 0, 0, 0, 0}); sig(4, 10, {q[2], q[3], 0, 0}); continue; }
+        if (d[0] == 4 && q[0] == 0x80) { sig(5, id, {xc, 0, 0, 0, 0, 0}); continue; }
+        if (d[0] == 6 && q[0] == 0x80) { xshut++; sig(7, id, {q[0], q[1], q[2], q[3]}); continue; }
         if (d[0] == 2) { CK(q[0] == 0x0F); if (refusePan) { sig(3, id, {0, 0, q[2], q[3], 2, 0, 0, 0}); continue; } if (pendFirst) sig(3, id, {0, 0, q[2], q[3], 1, 0, 0, 0}); panCid = q[2] | q[3] << 8; sig(3, id, {0x71, 0, q[2], q[3], 0, 0, 0, 0}); sig(4, 9, {q[2], q[3], 0, 0, 1, 2, 0x9B, 6}); }
         if (d[0] == 3 && q[4] == 0) { sig(4, 8, {q[0], q[1], 0, 0}); }
         if (d[0] == 4) { bool sdp = q[0] == 0x70; uint8_t mine = sdp ? 0x40 : panCid; sig(5, id, {mine, 0, 0, 0, 0, 0});
           if (sdp) { l2(0x40, {6, 0, 1, 0, 17, 0x35, 5, 0x1A, 0, 0, 1, 0, 3, 0xF0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0}, 9); } } }
+      else if (cid == 0x80) l2(xc, V(d, d + n));
       else if (cid == 0x70) sdpAns = V(d, d + n);
       else if (cid == 0x71) { if (d[0] == 1 && d[1] == 1) { V want = {1, 1, 2, 0x11, 0x16, 0x11, 0x15}; CK(V(d, d + n) == want); l2(panCid, {1, 3, 0, 0}); l2(panCid, {1, 2, 0, 0}); }
         else if (d[0] == 0 && shy > 0) { shy--; sig(6, 77, {panCid, (uint8_t)0, 0x71, 0}); }
@@ -82,6 +88,12 @@ int main() {
   CK(sdpAns.size() > 60 && sdpAns[0] == 7 && sdpAns[4] == sdpAns.size() - 5 && sdpAns[6] == sdpAns.size() - 8 && sdpAns[8] == sdpAns.size() - 10);
   run(6); CK(c.st == PAN_UP);                                                               // goes on to the network link
   run(100); CK(c.st == PAN_UP && arps >= 1 && c.ip[3] == 7 && c.gw[3] == 1 && dh == 2 && echo >= 3 && (int)c.pongs == echo);
+  { c.extReady = [](uint16_t p) { CK(p == 3); xready++; c.extSend(3, (const uint8_t *)"abc", 3); };   // a channel of another service, the net stays
+    c.extData = [](uint16_t p, const uint8_t *d, int n) { CK(p == 3 && n == 3 && d[0] == 'a'); xdata++; }; c.onSco = [](int s, uint16_t, uint8_t) { xsco = s; };
+    CK(c.extOpen(3)); world(); CK(xready == 1 && xdata == 1 && c.st == PAN_UP);
+    ev(4, mac({0, 4, 0x24, 2})); world(); CK(scoAcc == 0 && scoNo == 1); c.scoYes = true;
+    ev(4, mac({0, 4, 0x24, 2})); world(); CK(scoAcc == 1 && xsco == 0); ev(5, {0, 0x0C, 0, 0x13}); CK(xsco == -1 && c.st == PAN_UP);
+    c.extShut(3); world(); CK(xshut == 1); c.scoYes = false; run(5); CK(c.st == PAN_UP); }
   { V q = {2, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1, 1, 1, 1, 1, 1, 1, 172, 20, 10, 1, 0, 0, 0, 0, 0, 0, 172, 20, 10, 7}; l2(panCid, q); world(); CK(replies == 1); }
   printf("%s\n", c.trace);
   { static V got; c.onFrame = [](const uint8_t *e, const uint8_t *d, int n) { got = V(e, e + 14); got.insert(got.end(), d, d + n); };

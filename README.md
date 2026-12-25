@@ -124,6 +124,20 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 - CoreS3 SE は対応見込みです（未確認）。
 - PC から書き込む方法とソースは [Display_Plus_Sub_Unit_CoreS3](https://github.com/xcygnus764/Display_Plus_Sub_Unit_CoreS3) にあります。
 
+## iPhone のテザリングを触らずに起こす（ハンズフリー）
+
+2026-12-25 のリリース版から。USB の Bluetooth ドングルを Tab5 の USB-A に挿すと、Tab5 が Bluetooth のハンズフリー機器として iPhone の Siri を呼び、
+「インターネット共有をオンにして」と**無音で**頼みます。iPhone はロックしたままで構いません。
+
+1. 「設定 → ネットワーク → Wi-Fi・テザリング」の「スマホの Wi-Fi」に、iPhone の Wi-Fi とパスワードを登録
+2. 同じ画面の「ハンズフリーと Siri」で「ドングルをハンズフリー機器にする」をオン
+3. 「iPhone とのペアリング」を開き、iPhone の Bluetooth 画面を開いたまま、Tab5 の一覧で iPhone を選ぶ
+4. 「共有をオン」で試し、うまくいったら「自動で Siri を呼ぶ」「家に着いたら共有をオフ」をオン
+
+- ドングルは RTL8761B 系で確認しています。iPhone は、ロック中の Siri を許可しておいてください。
+- 自動のオン・オフは試験中の機能です。通話中は頼みません。
+- 音声は Open JTalk と HTS Voice "Mei"（CC BY 3.0）で作りました。詳しくは [`ota/voice/README.md`](ota/voice/README.md)。
+
 ## どのガイドを読めばいい？
 
 | あなた | 読むもの | 書き込み方法 |

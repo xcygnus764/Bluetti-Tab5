@@ -469,7 +469,9 @@ void bluetti_wifi_begin(void) {
     ic.static_tx_buf_num = 24;
     ic.rx_ba_win = 16;
     if (s_freeKept == 1) {  // no Bluetooth links to leave room for
-      ic.dynamic_rx_buf_num = 64;
+      // 64 left the C6 only 4 KB while passing the net on at 21 Mbps (nonchan 2026-12-25,
+      // 88 KB free at rest); 40 of them are 66 KB at most, and still more than the window.
+      ic.dynamic_rx_buf_num = 40;
       ic.static_tx_buf_num = 32;
       ic.rx_ba_win = 32;
     }
@@ -481,7 +483,7 @@ void bluetti_wifi_begin(void) {
     esp_wifi_deinit();
     wifi_init_config_t nc = WIFI_INIT_CONFIG_DEFAULT();
     e = esp_wifi_init(&nc);
-  } else if (s_big) wev("wifi: big buffers for sharing (window %d)", (int)ic.rx_ba_win);
+  } else if (s_big) wev("wifi: big buffers for sharing (window %d, %d receive)", (int)ic.rx_ba_win, (int)ic.dynamic_rx_buf_num);
   if (e != ESP_OK) {
     ESP_LOGW(TAG, "esp_wifi_init: %d (co-processor may be BLE-only)", e);
     return;

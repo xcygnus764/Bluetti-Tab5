@@ -5,6 +5,12 @@
 //   Never in the quiet hours, nor while the clock is not set.
 #pragma once
 #include <stdint.h>
+// 8-bit mu-law to 16 bit
+static inline int16_t ulaw16(uint8_t u) {
+  u = ~u;
+  const int v = (((u & 15) << 3) + 132) << (u >> 4 & 7);
+  return (int16_t)(u & 0x80 ? 132 - v : v - 132);
+}
 struct VoiceLogic {
   int64_t since = -1, last = 0;
   int calls = 0;

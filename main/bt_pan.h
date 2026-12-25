@@ -255,6 +255,7 @@ class PanCore {
         break;
       case 0x04:  // somebody calls
         if (len >= 10 && p[9] != 1) {  // the sound link of a headset: 8 kHz, plain
+          note("sound link asked for, kind", p[9]);
           if (scoYes && !memcmp(p, mac, 6) && handle != 0xFFFF) {
             uint8_t q[21] = {0, 0, 0, 0, 0, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 0xFF, 0xFF, 0x60, 0x00, 0xFF, 0xBF, 0x03};
             memcpy(q, p, 6);

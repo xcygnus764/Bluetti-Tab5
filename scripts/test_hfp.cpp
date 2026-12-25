@@ -27,8 +27,8 @@ static void go() { told = false; cmds.clear(); siri = off = disc = shuts = opens
 int main() {
   h.open = [](uint16_t p) { opens++; h.ready(p); return true; }; h.send = [](uint16_t p, const uint8_t *d, int n) { out.push_back({p, V(d, d + n)}); }; h.shut = [](uint16_t) { shuts++; };
   go(); run(3); CK(h.st == HfpCore::SIRI && h.result == 1 && siri == 1 && off == 0 && msc == 1 && credits >= 6); CK(cmds.size() == 5 && cmds[3] == "AT+CMER=3,0,0,1");
-  run(12); CK(!h.busy() && off == 1 && disc == 2 && h.result == 1 && shuts == 2);
-  CK(!early); late = 1; go(); run(5); CK(h.result == 1 && siri == 1); run(12); CK(!h.busy());  // the first word was not heard
+  run(15); CK(!h.busy() && off == 1 && disc == 2 && h.result == 1 && shuts == 2);
+  CK(!early); late = 1; go(); run(5); CK(h.result == 1 && siri == 1); run(15); CK(!h.busy());  // the first word was not heard
   endsItself = true; go(); run(6); CK(!h.busy() && siri == 1 && h.result == 1); endsItself = false;
   refuseSiri = true; go(); run(5); CK(!h.busy() && h.result == -10); refuseSiri = false;
   noSdp = true; go(); run(1); CK(!h.busy() && h.result == -4 && opens == 1); noSdp = false;

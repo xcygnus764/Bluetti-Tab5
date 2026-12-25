@@ -68,6 +68,33 @@ bool bluetti_voice_quiet(void) {
   bluetti_voice_hours(&a, &b);
   return VoiceLogic::quiet(t > 1700000000 ? l.tm_hour : -1, a, b);
 }
+// "インターネット共有をオンにして", 16 kHz mu-law, HTS Voice "Mei" (see ota/voice/README.md)
+extern const uint8_t siri_cmd_start[] asm("_binary_siri_cmd_bin_start");
+extern const uint8_t siri_cmd_end[] asm("_binary_siri_cmd_bin_end");
+static void ask(void *) {
+  bluetti_power_job(true);
+  const size_t n = siri_cmd_end - siri_cmd_start;
+  bool ok = false;
+  if (int16_t *b = (int16_t *)heap_caps_malloc(n * 6, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) {
+    for (size_t i = 0; i < n; i++) {  // three for one, on a straight line
+      const int x = ulaw16(siri_cmd_start[i]), y = i + 1 < n ? ulaw16(siri_cmd_start[i + 1]) : 0;
+      for (int k = 0; k < 3; k++) b[i * 3 + k] = (int16_t)(x + (y - x) * k / 3);
+    }
+    ok = bluetti_sound_voice(b, n * 3, bluetti_voice_vol());
+    heap_caps_free(b);
+  }
+  bluetti_power_job(false);
+  ui_event(-1, ok ? "voice: asked Siri for the hotspot (machine voice)" : "voice: could not be played", "");
+  s_at = esp_timer_get_time() / 1000;
+  s_busy = false;
+  vTaskDeleteWithCaps(nullptr);
+}
+bool bluetti_voice_ask(void) {
+  if (s_busy) return false;
+  s_busy = true;
+  if (xTaskCreateWithCaps(ask, "voice", 6144, nullptr, 3, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) { s_busy = false; return false; }
+  return true;
+}
 static void play(void *) {
   bluetti_power_job(true);
   bool ok = false;

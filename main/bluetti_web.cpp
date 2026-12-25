@@ -1620,7 +1620,7 @@ static esp_err_t h_voicepage(httpd_req_t *req) {
   h += std::string("<p>自分の声：<b>") + (own ? "あり" : "なし") + "</b>　機械の声：<b>" + (mac ? "あり" : "なし") + "</b>　使う声：<b>" + (!have ? "-" : which ? "機械の声" : "自分の声") + "</b></p>";
   h += "<h3>1. 声を入れる</h3><p><b>自分の声</b>（おすすめ。「Hey Siri」は本人の声に反応します）<br>ボイスメモなどで録音し、「ファイル」に保存してから選んでください（10 秒まで）。</p>"
        "<p><input type=file id=f accept='audio/*,video/*,.m4a'></p><button class=b onclick=up()>Tab5 に入れる</button>"
-       "<p><b>機械の声</b>（録音しなくてよい。「Hey Siri」に反応しないことがあります）<br><select id=mv><option value=1>女性の声<option value=2>女性の声・ゆっくり<option value=3>低い声</select></p>"
+       "<p><b>機械の声</b>（iPhone の「Hey Siri」は反応しないことが多いです。ドングルがあれば、本体の「Bluetooth で Siri を呼ぶ」がおすすめ。声を入れなくても使えます）<br><select id=mv><option value=1>女性の声<option value=2>女性の声・ゆっくり<option value=3>低い声</select></p>"
        "<button class=b onclick=mac()>この声を入れる</button>";
   if (have) {
     h += "<h3>2. 試す</h3><button class=b onclick=\"go('play','流しました。90 秒のあいだ iPhone の Wi-Fi を探します')\">いま流す</button>"

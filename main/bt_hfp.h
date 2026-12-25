@@ -20,7 +20,7 @@ class HfpCore {
   St st = IDLE;
   int result = 0;       // 0 none yet, 1 Siri was called, below 0: where it ended
   bool audio = false;   // the iPhone opened the sound link
-  int siriSec = 12;     // how long Siri is kept
+  int siriSec = 15;     // how long Siri is kept
   char trace[160] = "";  // the iPhone's frames: kind.line.length
 
   bool busy() const { return st != IDLE; }

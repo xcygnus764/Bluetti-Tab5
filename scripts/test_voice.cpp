@@ -4,6 +4,7 @@ static int bad = 0;
 #define T(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); bad++; } } while (0)
 static int run(VoiceLogic &v, int64_t &ms, int s, bool want, bool quiet = false) { int n = 0; for (int i = 0; i < s; i++, ms += 1000) n += v.step(ms, want, false, false, quiet); return n; }
 int main() {
+  T(ulaw16(0xFF) == 0 && ulaw16(0x80) == 32124 && ulaw16(0x00) == -32124);
   T(VoiceLogic::quiet(23, 22, 7) && VoiceLogic::quiet(6, 22, 7) && !VoiceLogic::quiet(7, 22, 7) && !VoiceLogic::quiet(21, 22, 7));
   T(VoiceLogic::quiet(13, 12, 14) && !VoiceLogic::quiet(14, 12, 14) && VoiceLogic::quiet(-1, 22, 7) && !VoiceLogic::quiet(-1, 5, 5));
   VoiceLogic v; int64_t ms = 1000000;

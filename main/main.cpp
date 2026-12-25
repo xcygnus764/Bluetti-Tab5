@@ -4947,7 +4947,7 @@ static void showSettings() {
       p = setRow(list, y, "CALL SIRI", have ? "plays your recording to the iPhone, then looks for its Wi-Fi" : "first put your recording in: bluetti.local/voice", have ? C_LIGHT : C_GRAYTX, false, have ? (lv_event_cb_t)[](lv_event_t *) {
         if (!bluetti_voice_play("button")) bluetti_sound_error();
       } : nullptr);
-      if (have) {
+      if (have || (dg.state == DG_READY && dg.paired)) {
         p = setRow(list, y, "CALL SIRI BY ITSELF", "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
           bluetti_voice_set_auto(!bluetti_voice_auto());
           showSettings();
@@ -4957,7 +4957,7 @@ static void showSettings() {
     }
     if (dg.state == DG_READY && dg.paired) {  // the same over the dongle, as a headset does it
       const int ss = bluetti_dongle_siri_state();
-      p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, without any sound  (trial)", C_LIGHT, false, [](lv_event_t *) {
+      p = setRow(list, y, "CALL SIRI BY BLUETOOTH", "as a headset's button does, then the Tab5 asks for the hotspot  (trial)", C_LIGHT, false, [](lv_event_t *) {
         bluetti_dongle_siri();
         showSettings();
       });

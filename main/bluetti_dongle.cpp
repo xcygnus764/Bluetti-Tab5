@@ -687,6 +687,7 @@ static volatile int64_t s_siriUntil = 0;  // asked for: waits that long for the 
 static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 on it, 3 called, 4 did not work
 static void siri_step(PanCore &c, int64_t ms) {
   static bool was = false;
+  static int64_t askAt = 0;
   if (s_siriUntil && !s_hf.busy()) {
     if (c.st == PAN_UP && ms - c.upSince > 1500) {
       s_siriUntil = 0;
@@ -703,7 +704,14 @@ static void siri_step(PanCore &c, int64_t ms) {
   }
   if (c.st != PAN_UP && s_hf.busy()) s_hf.lost();
   s_hf.tick(ms);
-  if (s_hf.busy() && s_hf.result == 1 && s_siriSt == 2) { s_siriSt = 3; bluetti_voice_mark(); }  // the search for its Wi-Fi begins now
+  if (s_hf.busy() && s_hf.result == 1 && s_siriSt == 2) { s_siriSt = 3; askAt = ms + 700; bluetti_voice_mark(); }  // the search for its Wi-Fi begins now
+  // Siri is on the screen and listens with the iPhone's own microphone: ask from the speaker
+  // (the voice itself begins half a second later). With a sound link it listens to us instead.
+  if (askAt && ms >= askAt) {
+    askAt = 0;
+    if (s_hf.busy() && !s_hf.audio) bluetti_voice_ask();
+    else evlog("siri: not asked, sound link %d", (int)s_hf.audio);
+  }
   if (was && !s_hf.busy()) {
     was = false;
     c.scoYes = false;

@@ -844,3 +844,15 @@ JA.update({"CALL SIRI": "Siri を呼ぶ", "plays your recording to the iPhone, t
            "CALL SIRI BY ITSELF": "自動で Siri を呼ぶ", "when the phone's Wi-Fi is not there: up to 3 times, not at night": "スマホの Wi-Fi が見つからないとき、最大 3 回。夜は鳴らしません"})
 JA.update({"CALL SIRI BY BLUETOOTH": "Bluetooth で Siri を呼ぶ", "as a headset's button does, then asks for the hotspot by voice  (trial)": "ヘッドセットのふりで呼び、声も Bluetooth で送ります（試験）",
            "called": "呼びました", "did not work": "できませんでした"})
+JA.update({
+"HANDS-FREE": "ハンズフリー",
+"pairing with the iPhone, to call Siri": "iPhone とのペアリング（Siri を呼ぶため）",
+"paired": "登録済み", "not paired": "未登録",
+"DONGLE AS HANDS-FREE": "ドングルをハンズフリー機器にする",
+"only wakes the iPhone's hotspot by Siri, no net over Bluetooth": "Siri でテザリングを起こすだけ。BT テザリングは使いません",
+"not near": "iPhone が近くにない", "in a call": "通話中",
+"Paired: links only while it calls Siri": "登録済み：Siri を呼ぶときだけつなぎます",
+"CALL SIRI": "Siri を呼ぶ",
+"1. If the iPhone already lists this Tab5: Settings > Bluetooth > (i) > Forget This Device.": "1. iPhone に前の登録があれば先に消す：設定 → Bluetooth → ⓘ →「このデバイスの登録を解除」",
+"2. PAIR IPHONE, keep Settings > Bluetooth open on the iPhone, then tap the iPhone in the list here. Compare the number and press YES on both.": "2.「ペアリング」を押し、iPhone の 設定 → Bluetooth を開いたまま、この画面の一覧で iPhone を選ぶ。番号が同じなら両方で「はい」",
+})

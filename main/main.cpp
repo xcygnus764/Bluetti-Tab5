@@ -4929,10 +4929,18 @@ static void showSettings() {
     bluetti_dongle_info(&dg);
     const bool cable = dg.state == DG_PHONE;
     const bool ok = dg.state == DG_READY || cable;  // no dongle: shown, but it cannot be opened
-    lv_obj_t *p = setRow(list, y, cable ? "USB HOTSPOT" : "BT HOTSPOT", cable ? "the iPhone's net over the cable on USB-A" : ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
+    const bool hfr = ok && !cable && bluetti_dongle_hfree();
+    lv_obj_t *p = setRow(list, y, cable ? "USB HOTSPOT" : hfr ? "HANDS-FREE" : "BT HOTSPOT", cable ? "the iPhone's net over the cable on USB-A" : hfr ? "pairing with the iPhone, to call Siri" : ok ? "the iPhone's net over Bluetooth" : "plug the Bluetooth dongle into USB-A to use this",
                          !ok ? C_GRAYTX : dg.pan == 4 || (cable && dg.phone == PH_UP) ? C_GREEN : C_LIGHT, ok, ok ? (lv_event_cb_t)[](lv_event_t *) { showDongle(); } : nullptr);
-    lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : bluetti_dongle_is_on() ? "ON" : "OFF",
+    lv_obj_align(lbl(p, dg.state == DG_ASKING ? "checking..." : !ok ? "no dongle" : dg.pan == 4 || (cable && dg.phone == PH_UP) ? "linked" : cable ? "..." : hfr ? dg.paired && !dg.keyLost ? "paired" : "not paired" : bluetti_dongle_is_on() ? "ON" : "OFF",
                      ok ? C_SKY : C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, ok ? -70 : -24, 0);
+    if (dg.state == DG_READY) {
+      p = setRow(list, y, "DONGLE AS HANDS-FREE", "only wakes the iPhone's hotspot by Siri, no net over Bluetooth", C_LIGHT, false, [](lv_event_t *) {
+        bluetti_dongle_set_hfree(!bluetti_dongle_hfree());
+        showSettings();
+      });
+      lv_obj_align(lbl(p, bluetti_dongle_hfree() ? "ON" : "OFF", bluetti_dongle_hfree() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+    }
     if (bluetti_tether_on_hotspot())  // on the phone's Wi-Fi, home saved: without waiting for the search
       setRow(list, y, "TO HOME", "leave the phone's Wi-Fi and join the home one now", C_GREEN, false, [](lv_event_t *) { bluetti_tether_go_home(); showSettings(); });
     p = setRow(list, y, "IPHONE: USB OR WI-FI", "with the iPhone on the cable. Tap to change", C_LIGHT, false, [](lv_event_t *) {
@@ -4961,7 +4969,7 @@ static void showSettings() {
         bluetti_dongle_siri();
         showSettings();
       });
-      lv_obj_align(lbl(p, ss == 1 || ss == 2 ? "..." : ss == 3 ? "called" : ss == 4 ? "did not work" : "", ss == 4 ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+      lv_obj_align(lbl(p, ss == 1 || ss == 2 ? "..." : ss == 3 ? "called" : ss == 4 ? "did not work" : ss == 5 ? "not near" : ss == 6 ? "in a call" : "", ss >= 4 ? C_AMBER : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
     const bool on = bluetti_share_running();
     p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
@@ -7582,7 +7590,8 @@ static void showDongle() {
   dongle_info_t d;
   bluetti_dongle_info(&d);
   if (d.state == DG_PHONE) { showPhoneCable(scr, d); return; }
-  lbl(scr, "BT HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  const bool hfr = bluetti_dongle_hfree();
+  lbl(scr, hfr ? "HANDS-FREE" : "BT HOTSPOT", C_CYAN, &lv_font_montserrat_48, 250, 56);
   g_dongleSig = d.sig;
   const bool ok = d.state == DG_READY;
   const char *m = "";
@@ -7602,6 +7611,8 @@ static void showDongle() {
       else if (d.pairing) m = d.nph ? "Tap your iPhone" : "Open Settings > Bluetooth on the iPhone. Listening...";
       else if (d.keyLost) m = "The iPhone has forgotten Display Plus: pair again";
       else if (!d.paired) m = "The dongle works - pair the iPhone";
+      else if (hfr && d.pan) { m = "Calling the iPhone..."; col = C_SKY; }
+      else if (hfr) { m = "Paired: links only while it calls Siri"; col = C_GREEN; }
       else if (d.pan == 4) { snprintf(b, sizeof(b), "Linked to the iPhone's hotspot for %d s", d.upSec / 10 * 10); m = b; col = C_GREEN; }
       else if (d.pan) { m = "Calling the iPhone..."; col = C_SKY; }
       else if (d.home) { m = "Paired. On the home Wi-Fi the iPhone is left alone"; col = C_GREEN; }
@@ -7618,7 +7629,10 @@ static void showDongle() {
   } else if (ok) {
     clk(tetherBtn(scr, 250, 190, 240, "PAIR IPHONE", d.pairing ? C_GREEN : C_CYAN, !d.paired), [](lv_event_t *) { bluetti_dongle_pair(); },
         LV_EVENT_CLICKED, nullptr);
-    if (d.paired) {
+    if (d.paired && hfr) {
+      clk(tetherBtn(scr, 506, 190, 330, "CALL SIRI", C_CYAN, true), [](lv_event_t *) { bluetti_dongle_siri(); }, LV_EVENT_CLICKED, nullptr);
+      clk(tetherBtn(scr, 952, 648, 308, "FORGET (HOLD)", C_AMBER, false), [](lv_event_t *) { bluetti_dongle_forget(); }, LV_EVENT_LONG_PRESSED, nullptr);
+    } else if (d.paired) {
       clk(tetherBtn(scr, 506, 190, 330, d.on ? "LINK BY ITSELF: ON" : "LINK BY ITSELF: OFF", d.on ? C_GREEN : C_GRAY, false),
           [](lv_event_t *) {
             dongle_info_t n;
@@ -7630,7 +7644,7 @@ static void showDongle() {
     }
   }
   int y = d.ask ? 360 : 270;
-  if (ok && d.paired && !d.ask && !d.pairing && bluetti_wifi_mode() == 5) {  // the other choices do it anyway, or never ("phone ...")
+  if (ok && d.paired && !hfr && !d.ask && !d.pairing && bluetti_wifi_mode() == 5) {  // the other choices do it anyway, or never ("phone ...")
     clk(tetherBtn(scr, 250, 266, 586, d.homeOff ? "OFF ON THE HOME WI-FI: ON" : "OFF ON THE HOME WI-FI: OFF", d.homeOff ? C_GREEN : C_GRAY, false),
         [](lv_event_t *) {
           dongle_info_t n;
@@ -7660,7 +7674,7 @@ static void showDongle() {
     else snprintf(b, sizeof(b), "Asking the iPhone for an address...");
     line(b, C_LIGHT);
   }
-  else if (d.panErr && ok && !d.keyLost) { dongleErr(b, sizeof(b), d.panErr); line(b, C_AMBER); }
+  else if (d.panErr && ok && !d.keyLost && (!hfr || d.pairing)) { dongleErr(b, sizeof(b), d.panErr); line(b, C_AMBER); }
   if (d.err[0]) line(d.err, C_AMBER);
   if (d.pan != 4 && d.lastUpSec >= 0 && ok && d.panErr) { snprintf(b, sizeof(b), "The last link lasted %d s", d.lastUpSec); line(b, C_LIGHT); }
   if (ok && d.paired && !d.ask && !d.pairing && d.trace[0]) {
@@ -7668,7 +7682,10 @@ static void showDongle() {
     lv_obj_set_width(l, 680);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
   }
-  if (ok && !d.ask && !(d.paired && !d.pairing)) {
+  if (ok && hfr && !d.ask && (!d.paired || d.pairing || d.keyLost)) {
+    line("1. If the iPhone already lists this Tab5: Settings > Bluetooth > (i) > Forget This Device.", C_LIGHT);
+    line("2. PAIR IPHONE, keep Settings > Bluetooth open on the iPhone, then tap the iPhone in the list here. Compare the number and press YES on both.", C_LIGHT);
+  } else if (ok && !hfr && !d.ask && !(d.paired && !d.pairing)) {
     line("1. PAIR IPHONE, open Settings > Bluetooth on the iPhone, then tap the iPhone in the list here (not Display Plus on the iPhone). Compare the number and press YES on both.", C_LIGHT);
     line("2. On the iPhone leave Personal Hotspot > Allow Others to Join on.", C_LIGHT);
     line("3. LINK NOW links for 15 minutes even at home (to try it). LINK BY ITSELF: always when the home Wi-Fi is not there.", C_LIGHT);

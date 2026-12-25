@@ -18,14 +18,16 @@ class HfpCore {
   void (*log)(const char *what, int v) = nullptr;
   // ---- to read ----
   St st = IDLE;
-  int result = 0;       // 0 none yet, 1 Siri was called, below 0: where it ended
+  int result = 0;       // 0 none yet, 1 Siri was called, 2 only said hello, -12 a call is going on, below 0: where it ended
   bool audio = false;   // the iPhone opened the sound link
   int siriSec = 20;     // how long Siri is kept
   char trace[330] = "";  // the iPhone's frames: kind.line.length
 
   bool busy() const { return st != IDLE; }
-  void start(int64_t ms) {
+  // press false: only the greeting, so that the iPhone knows the headset after pairing
+  void start(int64_t ms, bool press_ = true) {
     if (st != IDLE) return;
+    press = press_; callAt = setupAt = -1; inCall = false;
     now = t0 = ms;
     result = 0; audio = false; chan = 0; lineN = 0; txCr = 0; owe = 0; step = 0; bvra = false; said = false; asmN = 0;
     mscIn = mscOut = false; pend[0] = 0; again = 0; trace[0] = 0;
@@ -39,6 +41,7 @@ class HfpCore {
     flush();
     if (st == GREET && step == 0 && !heardAny && again < 2 && now - t0 > 1500 * (again + 1)) { again++; at("AT+BRSF=24"); }  // not heard?
     if (st == GREET && step >= 4 && now - t0 > 1200) { if (log) log("greeting done without all answers, step", step); go(SIRI); }  // Apple's own words: no need
+    if (st == SIRI && !press) { if (now - t0 > 4000) { result = 2; go(LEAVE); } return; }
     // a new headset takes the iPhone a moment: asked at once, Siri came but listened with its own microphone
     if (st == SIRI && !said && now - t0 > 1500) { said = true; at("AT+BVRA=1"); }
     if (st == SIRI && now - t0 > siriSec * 1000) { leave(); return; }
@@ -110,7 +113,8 @@ class HfpCore {
   int64_t now = 0, t0 = 0;
   int chan = 0, txCr = 0, owe = 0, step = 0, lineN = 0, asmN = 0;
   bool bvra = false, said = false, mscIn = false, mscOut = false, heardAny = false;
-  int again = 0;
+  int again = 0, callAt = -1, setupAt = -1;
+  bool press = true, inCall = false;
   char pend[48] = "";
   void tr(int c, int dl, int l) {
     char b[16];
@@ -188,7 +192,25 @@ class HfpCore {
       else if (lineN < (int)sizeof(line) - 1) line[lineN++] = (char)d[k];
     }
   }
+  // "+CIND: ("service",(0,1)),("call",(0,1)),..." names the places, "+CIND: 1,0,0,..." fills them
+  void cind(const char *s) {
+    if (strchr(s, '"')) {
+      int k = 0;
+      for (const char *q = strchr(s, '"'); q; k++) {
+        const char *e = strchr(q + 1, '"');
+        if (!e) break;
+        if (e - q == 5 && !strncmp(q, "\"call\"", 6)) callAt = k;
+        if (e - q == 10 && !strncmp(q, "\"callsetup\"", 11)) setupAt = k;
+        q = strchr(e + 1, '"');
+      }
+    } else if (callAt >= 0) {
+      int k = 0;
+      for (const char *q = strchr(s, ':'); q; q = strchr(q + 1, ','), k++)
+        if (k == callAt || k == setupAt) { const char *v = q + 1; while (*v == ' ') v++; if (*v > '0' && *v <= '9') inCall = true; }
+    }
+  }
   void said_(const char *s) {
+    if (st == GREET && !strncmp(s, "+CIND:", 6)) cind(s);
     if (st == GREET && log && (!strncmp(s, "+BRSF", 5) || !strcmp(s, "OK") || !strcmp(s, "ERROR") || !strncmp(s, "+APLSIRI", 8))) { char m[40]; snprintf(m, sizeof(m), "heard %.20s, step", s); log(m, step); t0 = now; }
     const bool ok = !strcmp(s, "OK"), no = !strcmp(s, "ERROR") || !strncmp(s, "+CME", 4);
     if ((st == SIRI || st == LEAVE) && log) { char m[32]; snprintf(m, sizeof(m), "it says %.12s, ms", s); log(m, (int)(now - t0)); }
@@ -202,6 +224,7 @@ class HfpCore {
       if (no && step < 3) { if (log) log("greeting refused, step", step); end(-8); return; }
       static const char *const NEXT[5] = {"AT+CIND=?", "AT+CIND?", "AT+CMER=3,0,0,1", "AT+XAPL=0000-0000-0100,0", "AT+APLSIRI?"};
       if (step < 5) at(NEXT[step++]);
+      else if (press && inCall) { if (log) log("a call is going on: not now", 0); result = -12; go(LEAVE); }
       else { if (log) log("greeting done", 0); go(SIRI); }
       return;
     }

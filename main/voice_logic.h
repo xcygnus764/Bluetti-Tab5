@@ -12,19 +12,28 @@ static inline int16_t ulaw16(uint8_t u) {
   return (int16_t)(u & 0x80 ? 132 - v : v - 132);
 }
 struct VoiceLogic {
-  int64_t since = -1, last = 0;
+  int64_t since = -1, last = 0, rest = 0, awayAt = 0;
   int calls = 0;
   static bool quiet(int hour, int from, int to) {  // from == to: no quiet hours
     if (from == to) return false;
     if (hour < 0) return true;
     return from < to ? hour >= from && hour < to : hour >= from || hour < to;
   }
+  // The phone was not reached: it is not here. That was no call, and it may come any time:
+  // looked for once a minute, after half an hour every 3 minutes.
+  void away(int64_t ms) {
+    calls = 0;
+    if (!awayAt) awayAt = ms;
+    rest = ms + (ms - awayAt > 1800000 ? 180000 : 60000);
+  }
+  void here() { awayAt = 0; }
+  int wait = 45000;
   bool step(int64_t ms, bool want, bool online, bool phoneNow, bool isQuiet) {
     if (online || phoneNow) calls = 0;
     if (!want) { since = -1; return false; }
     if (since < 0) since = ms;
     static const int64_t REST[3] = {0, 180000, 600000};
-    if (calls >= 3 || isQuiet || ms - since < 45000) return false;
+    if (calls >= 3 || isQuiet || ms - since < wait || ms < rest) return false;
     if (calls && ms - last < REST[calls]) return false;
     calls++;
     last = ms;

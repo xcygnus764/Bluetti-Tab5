@@ -120,6 +120,12 @@ int main() {
   xsco = -9; c.scoOpen(0); world(); CK(xsco == 0 && c.scoHandle() == 0x0C); c.scoShut(); world(); CK(c.scoHandle() == 0xFFFF && linked);
   c.extShut(3); world(); refusePan = false; c.setHold(false); run(8); CK(c.st == PAN_UP && c.ip[3] == 7);     // switched on meanwhile: the net on the same link
   c.setHold(true); sig(6, 78, {(uint8_t)panCid, 0, 0x71, 0}); world(); run(3); CK(linked && c.linked() && c.st == PAN_OPENING && !c.ip[0]); c.setHold(false); run(8); CK(c.st == PAN_UP);
+  // hands-free only: linked while held, never asks for the net, lets go afterwards, offers just that service
+  c.setWant(false); world(); run(8); CK(!linked); c.reset(); c.have = true; c.noNet = true; xready = 0; c.setHold(true); c.setWant(true); { int d0 = dh; run(4); CK(linked && c.sideReady());
+    sdpAns.clear(); sig(2, 5, {1, 0, 0x70, 0}); world(); l2(0x40, {6, 0, 1, 0, 15, 0x35, 3, 0x19, 0x11, 0x1E, 3, 0xF0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0}); world(); CK(sdpAns.size() > 60 && sdpAns[0] == 7); 
+    sdpAns.clear(); l2(0x40, {6, 0, 2, 0, 15, 0x35, 3, 0x19, 0x11, 0x15, 3, 0xF0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0}); world(); CK(sdpAns.size() == 10); sig(6, 6, {0x40, 0, 0x70, 0}); world(); CK(c.extOpen(3)); world(); CK(xready == 1);
+    run(30); CK(linked && dh == d0 && c.st == PAN_OPENING); c.extShut(3); world(); c.setHold(false); world(); CK(!linked); c.setWant(false); run(20); CK(!linked && c.st == PAN_IDLE); }
+  c.noNet = false; c.setWant(true); run(8); CK(c.st == PAN_UP);
   srand(1); for (int k = 0; k < 300000; k++) { V a(rand() % 60 + 1); for (auto &b : a) b = rand(); if (a.size() > 8 && k % 2) { a[0] = 0x0B; a[1] = 0x20; a[2] = a.size() - 4; a[3] = 0; a[4] = a.size() - 8; a[5] = 0; a[6] = k % 4 == 0 ? 0x40 + k % 3 : k % 4 == 1 ? 1 : 0x40; if (a.size() > 40 && k % 3 == 0) { a[8] = 2; a[9] = 8; a[10] = k & 8 ? 6 : 0; a[11] = 0x45; a[20] = k & 16 ? 17 : 1; } a[7] = 0; } c.onAcl(a.data(), a.size()); acls.clear(); cmds.clear(); c.credits = 4; } c.credits = 0; c.reset(); complete(0); CK(c.credits == c.aclNum);
   printf(bad ? "%d NG\n" : "all OK\n", bad); return bad;
 }

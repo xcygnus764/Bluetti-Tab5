@@ -43,6 +43,7 @@ typedef struct {
   int pan;                // PanSt: 0 not linked, 1 calling, 2 securing, 3 opening, 4 up
   int panErr;             // why not (0 = nothing wrong yet)
   bool homeOff;           // choice: on the home Wi-Fi never, also with "multihoming"
+  bool hfree;  // a hands-free device: links only to call Siri
   bool home;              // resting: the Tab5 is on another Wi-Fi than the hotspot
   int lastUpSec;          // how long the last link was up, -1 = none yet
   uint8_t ip[4];          // given by the iPhone
@@ -94,8 +95,11 @@ void bluetti_dongle_pair(void);    // listen for phones for 2 min
 void bluetti_dongle_pick(int k);   // pair with that one
 void bluetti_dongle_answer(bool yes);
 void bluetti_dongle_forget(void);
-void bluetti_dongle_siri(void);       // trial: presses the Siri button of a headset on the iPhone linked over Bluetooth
-int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work
+bool bluetti_dongle_hfree(void);         // the dongle is a hands-free device for the iPhone: links only to call Siri, no net
+void bluetti_dongle_set_hfree(bool on);
+bool bluetti_dongle_hfree_ready(void);   // ... and in use, with a phone paired
+void bluetti_dongle_siri(bool byItself = false);  // presses the Siri button of a headset on the iPhone linked over Bluetooth
+int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work, 5 the iPhone was not reached, 6 it is in a call
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)
 void bluetti_dongle_info(dongle_info_t *out);
 

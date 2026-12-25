@@ -494,9 +494,18 @@ static void task(void *) {
     if (smart && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
     {  // calling Siri by itself, and what came of it
       static VoiceLogic vl;
-      const bool want = bluetti_voice_auto() && (bt || bluetti_voice_have()) && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
+      const bool hfr = bluetti_dongle_hfree_ready();  // works with the sharing switched off too
+      static bool mine = false;
+      vl.wait = hfr ? 25000 : 45000;
+      if (mine) {  // how that call went
+        const int r = bluetti_dongle_siri_state();
+        if (r == 5) { mine = false; vl.away(ms); }
+        else if (r == 6) { mine = false; vl.calls = 0; vl.rest = ms + 60000; }
+        else if (r == 3 || r == 4 || r == 0) { mine = false; vl.here(); }
+      }
+      const bool want = bluetti_voice_auto() && (bt || hfr || bluetti_voice_have()) && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
                         !in.nearHome && !in.homeTrying && !(btWay && !bt) && !bluetti_wifi_seen(1, 10) && bluetti_ota_state() != OTA_UPDATING;
-      if (vl.step(ms, want, online, in.phoneNow, !bluetti_voice_auto() || bluetti_voice_quiet())) { if (bt) bluetti_dongle_siri(); else bluetti_voice_play("by itself, no Wi-Fi of the phone"); }
+      if (vl.step(ms, want, online, in.phoneNow, !bluetti_voice_auto() || bluetti_voice_quiet())) { if (bt || hfr) { bluetti_dongle_siri(true); mine = hfr; } else bluetti_voice_play("by itself, no Wi-Fi of the phone"); }
       static int64_t told = 0, heard = 0;
       const int64_t va = bluetti_voice_at();
       if (va && told != va) {
@@ -779,7 +788,7 @@ void bluetti_tether_forget(void) {
 }
 void bluetti_tether_pause(bool on) {  // called about once a second
   s_pause = on;
-  if (bluetti_wifi_mode() >= 4 || bluetti_dongle_way()) start_task();
+  if (bluetti_wifi_mode() >= 4 || bluetti_dongle_way() || (bluetti_voice_auto() && bluetti_dongle_hfree())) start_task();
 }
 bool bluetti_tether_on_hotspot(void) { return s_onHs; }
 void bluetti_tether_go_home(void) { s_goHome = true; }

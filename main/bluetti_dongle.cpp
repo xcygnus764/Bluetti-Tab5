@@ -40,6 +40,8 @@ static volatile bool s_started = false;
 static volatile bool s_reqPair = false, s_reqForget = false;
 static volatile int s_reqPick = -1;
 static volatile int s_reqAnswer = 0;  // 1 yes, 2 no
+static volatile bool s_hfree = false;  // a hands-free device: only to call Siri
+static volatile bool s_hello = false;  // just paired: greet once, so that the iPhone knows what we are
 static volatile bool s_on = true;     // the iPhone's net over the dongle: on unless switched off
 static volatile int64_t s_forceUntil = 0;
 static volatile int s_phOrder = 0;  // the iPhone on the cable: 0 cable only, 1 its Wi-Fi first and the cable waits, 2 the cable first and the Wi-Fi waits
@@ -531,11 +533,13 @@ static bool set1(const char *what, uint16_t op, const uint8_t *p, int n) {
 }
 static bool setup_radio() {
   static const uint8_t MASK[8] = {0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D};  // also the pairing events
+  static const uint8_t HFCOD[3] = {0x08, 0x04, 0x20};  // sound, "hands-free"
   static const uint8_t COD[3] = {0x0C, 0x01, 0x2A};  // a computer, as a notebook says it: the iPhone lists those
   static const uint8_t ONE = 1;
   static const uint8_t PAGE[2] = {0x00, 0x20};       // call for 5 s
   static const uint8_t POLICY[2] = {0x05, 0x00};     // role switch and sniff allowed
-  static const uint8_t SCAN = 2;
+  const bool hf = s_hfree;
+  const uint8_t SCAN = hf ? 0 : 2;  // hands-free: the iPhone never links by itself, so its calls stay with it
   bool ok = set1("event mask", 0x0C01, MASK, 8) & set1("simple pairing", 0x0C56, &ONE, 1);
   if (!ok) return false;
   uint8_t big[248];
@@ -545,13 +549,14 @@ static bool setup_radio() {
   memcpy(big, me, ml);
   set1("name", 0x0C13, big, 248);
   memset(big, 0, sizeof(big));
-  static const uint8_t PANU[4] = {3, 0x03, 0x15, 0x11};
+  const uint8_t PANU[4] = {3, 0x03, (uint8_t)(hf ? 0x1E : 0x15), 0x11};
   big[1] = (uint8_t)(ml + 1);
   big[2] = 0x09;
   memcpy(big + 3, me, ml);
   memcpy(big + 3 + ml, PANU, 4);
   set1("name in the answer", 0x0C52, big, 241);
-  set1("class", 0x0C24, COD, 3);
+  set1("class", 0x0C24, hf ? HFCOD : COD, 3);
+  if (hf) evlog("dongle: a hands-free device for the iPhone, only to call Siri");
   set1("page time", 0x0C18, PAGE, 2);
   set1("link policy", 0x080F, POLICY, 2);
   static const uint8_t VOICE[2] = {0x60, 0x00};  // 16 bit from us, CVSD on the air
@@ -796,6 +801,7 @@ static void siri_step(PanCore &c, int64_t ms) {
   static int ph = 0, tries = 0;  // ph: 0 nothing, 1 the iPhone may open the sound link, 2 and 3 we ask for it, 4 it is there, 5 we talk, 9 no more to do
   static int64_t at = 0;
   c.setHold(s_siriUntil || s_hf.busy());
+  c.scoTake = s_hf.st >= HfpCore::SIRI;
   if (s_siriUntil && !s_hf.busy()) {
     if ((c.st == PAN_UP && ms - c.upSince > 1500) || c.sideReady()) {
       s_siriUntil = 0;
@@ -805,11 +811,13 @@ static void siri_step(PanCore &c, int64_t ms) {
       s_scoEnd = false;
       ph = 0;
       evlog("siri: pressing the button over Bluetooth, %s", c.st == PAN_UP ? "beside the net" : "without the net");
-      s_hf.start(ms);
+      s_hf.start(ms, !s_hello);
+      s_hello = false;
       was = true;
     } else if (ms > s_siriUntil) {
       s_siriUntil = 0;
-      s_siriSt = 4;
+      s_siriSt = s_hello ? 0 : 5;
+      s_hello = false;
       tries = 0;
       evlog("siri: no Bluetooth link to the iPhone (step %d, %d)", (int)c.st, c.lastErr);
     }
@@ -858,7 +866,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     ph = 0;
     c.scoShut();
     c.scoYes = false;
-    s_siriSt = s_hf.result == 1 ? 3 : 4;
+    s_siriSt = s_hf.result == 1 ? 3 : s_hf.result == 2 ? 0 : s_hf.result == -12 ? 6 : 4;
     evlog("siri: over, result %d, sound link %s", s_hf.result, s_hf.audio ? "came" : "did not come");
     const char *t = s_hf.trace;
     for (int k = 0, l = (int)strlen(t); k < l; k += 110) evlog("siri: frames %.110s", t + k);
@@ -869,11 +877,12 @@ static void siri_step(PanCore &c, int64_t ms) {
     } else tries = 0;
   }
 }
-void bluetti_dongle_siri(void) {
+void bluetti_dongle_siri(bool byItself) {
   if (s_siriUntil || s_hf.busy()) return;
   s_siriSt = 1;
-  s_siriUntil = esp_timer_get_time() / 1000 + 40000;
-  if (s_i.pan != PAN_UP) bluetti_dongle_now();
+  s_hello = false;
+  s_siriUntil = esp_timer_get_time() / 1000 + (byItself && s_hfree ? 15000 : 40000);
+  if (!s_hfree && s_i.pan != PAN_UP) bluetti_dongle_now();
 }
 int bluetti_dongle_siri_state(void) { return s_siriSt; }
 
@@ -905,6 +914,7 @@ static void run_link() {
   s_hf.shut = [](uint16_t p) { s_pan->extShut(p); };
   s_hf.log = [](const char *w, int v) { evlog("siri: %s (%d)", w, v); };
   c.scoYes = false;
+  c.noNet = s_hfree;
   s_run = true;
   s_reqPair = s_reqForget = false;
   s_reqAnswer = 0;
@@ -1012,7 +1022,8 @@ static void run_link() {
     const bool mayRest = (wm != 1 && wm != 3 && wm != 5) || (wm == 5 && s_homeOff && homeAt && ms - homeAt > 20000);
     const bool home = mayRest && bluetti_wifi_real() && strncmp(bluetti_wifi_ip(), "172.20.10.", 10) != 0 && ms > s_forceUntil;
     if (s_bye) { c.setWant(false); continue; }
-    if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil && !(calm >= 2 && bluetti_wifi_real()));
+    if (s_hfree) { if (!c.pairing) c.setWant(c.have && (s_siriUntil || s_hf.busy())); }
+    else if (!c.pairing) c.setWant((s_on || ms < s_forceUntil) && c.have && !home && ms >= s_pauseUntil && ms >= s_quietUntil && !(calm >= 2 && bluetti_wifi_real()));
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
@@ -1025,10 +1036,11 @@ static void run_link() {
     }
     hadLink = linkNow;
     if (phSig != c.phSig || memcmp(o.ip, c.ip, 4) || o.pan != c.st || o.panErr != c.lastErr || o.paired != c.have || o.pairing != c.pairing || o.ask != c.ask || o.number != c.number ||
-        o.leOn != s_leOn || o.leUp != (s_leOn && !s_netOnly && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) || o.leDeaf != s_deaf ||
+        o.hfree != s_hfree || o.leOn != s_leOn || o.leUp != (s_leOn && !s_netOnly && o.le) || o.leLinks != le.links() || o.leMax != le.limit || o.leErr != le.scanErr || (o.leAdv > 0) != (le.advs > 0) || o.leDeaf != s_deaf ||
         o.keyLost != c.keyLost || o.home != home || o.on != s_on || o.homeOff != s_homeOff || o.upSec / 10 != up / 10)
       put([&](dongle_info_t &i) {
         i.leOn = s_leOn;
+        i.hfree = s_hfree;
         i.leUp = s_leOn && !s_netOnly && i.le;
         i.leLinks = le.links();
         i.leMax = le.limit;
@@ -1118,6 +1130,7 @@ static void load_on() {
   if (nvs_open("dongle", NVS_READONLY, &h) != ESP_OK) return;
   if (nvs_get_i32(h, "on", &v) == ESP_OK) s_on = v == 1;
   if (nvs_get_i32(h, "ble", &v) == ESP_OK) s_leOn = v == 1;
+  if (nvs_get_i32(h, "hfree", &v) == ESP_OK) s_hfree = v == 1;
   if (nvs_get_i32(h, "hoff", &v) == ESP_OK) s_homeOff = v == 1;
   if (nvs_get_i32(h, "btway", &v) == ESP_OK && v >= 0 && v < BV_N) s_varKept = v;
   if (nvs_get_i32(h, "phwf", &v) == ESP_OK && v >= 0 && v <= 2) s_phOrder = v;
@@ -1150,6 +1163,7 @@ void bluetti_dongle_start(void) {
     s_pan->sendAcl = send_acl;
     s_pan->saveKey = [](const uint8_t *, const uint8_t *) {
       save_all();
+      if (s_hfree) { s_hello = true; s_siriUntil = esp_timer_get_time() / 1000 + 20000; return; }
       bluetti_dongle_now();  // show at once that it links, also at home
     };
     s_pan->log = [](const char *w, int v) { evlog("dongle: %s (%d)", w, v); };
@@ -1180,7 +1194,7 @@ void bluetti_dongle_start(void) {
 }
 void bluetti_dongle_boot(void) {
   load_on();
-  if (!s_on && !s_leOn) return;
+  if (!s_on && !s_leOn && !s_hfree) return;
   // Late: should it ever crash the Tab5, there is time to switch it off.
   xTaskCreateWithCaps([](void *) {
     vTaskDelay(pdMS_TO_TICKS(12000));
@@ -1190,7 +1204,7 @@ void bluetti_dongle_boot(void) {
 }
 bool bluetti_dongle_start_net(void) {  // the update start found no Wi-Fi: the iPhone over Bluetooth, if it is set up
   load_on();
-  if (!s_on) return false;
+  if (!s_on || s_hfree) return false;
   s_netOnly = true;
   bluetti_dongle_start();
   bluetti_dongle_now();
@@ -1246,7 +1260,21 @@ void bluetti_dongle_set_phone_order(int k) {
 }
 bool bluetti_dongle_usb(void) { return s_i.state == DG_PHONE; }
 void bluetti_dongle_phone_again(void) { s_phAgain = true; }
-bool bluetti_dongle_way(void) { return bluetti_dongle_usb() ? s_pnUp : s_claimed && s_run && s_on && s_i.paired; }
+bool bluetti_dongle_way(void) { return bluetti_dongle_usb() ? s_pnUp : s_claimed && s_run && s_on && !s_hfree && s_i.paired; }
+bool bluetti_dongle_hfree(void) { return s_hfree; }
+bool bluetti_dongle_hfree_ready(void) { return s_hfree && s_claimed && s_run && s_i.state == DG_READY && s_i.paired && !s_i.keyLost; }
+void bluetti_dongle_set_hfree(bool on) {
+  if (s_hfree == on) return;
+  s_hfree = on;
+  s_siriSt = 0;
+  nvs_handle_t h;
+  if (nvs_open("dongle", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_i32(h, "hfree", on ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  s_again = true;  // the dongle says anew what it is
+}
 void bluetti_dongle_scan_rest(bool on) { s_leRest = on; }
 void bluetti_dongle_pause(int sec) { s_pauseUntil = sec ? esp_timer_get_time() / 1000 + sec * 1000 : 0; }
 void bluetti_dongle_calm(int mode, int sec) {

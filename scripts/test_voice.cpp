@@ -19,5 +19,8 @@ int main() {
   T(run(v, ms, 1000, true) >= 1);
   v = VoiceLogic(); T(run(v, ms, 5000, true, true) == 0); T(run(v, ms, 2, true) == 1);  // the night is over
   v = VoiceLogic(); for (int k = 0; k < 20; k++) { T(run(v, ms, 40, true) == 0); T(run(v, ms, 3, false) == 0); }
+  v = VoiceLogic(); v.wait = 25000; T(run(v, ms, 25, true) == 0 && run(v, ms, 2, true) == 1); v.away(ms); T(run(v, ms, 50, true) == 0 && run(v, ms, 12, true) == 1);  // not near: once a minute, no call used up
+  for (int k = 0; k < 60; k++) { v.away(ms); run(v, ms, 61, true); } v.away(ms); T(run(v, ms, 170, true) == 0 && run(v, ms, 12, true) == 1); v.here();
+  T(run(v, ms, 170, true) == 0 && run(v, ms, 15, true) == 1);
   puts(bad ? "FAILED" : "voice all OK"); return bad != 0;
 }

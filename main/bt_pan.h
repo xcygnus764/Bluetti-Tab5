@@ -22,6 +22,8 @@ class PanCore {
   void (*extReady)(uint16_t psm) = nullptr;
   void (*extData)(uint16_t psm, const uint8_t *d, int n) = nullptr;
   void (*extClosed)(uint16_t psm) = nullptr;
+  bool noNet = false;         // a hands-free device only: never asks for the phone's net, offers no other service
+  bool scoTake = true;        // ... but not before Siri was called (a call's sound is not ours)
   bool scoYes = false;        // take the sound link the iPhone opens
   void (*onSco)(int status, uint16_t handle, uint8_t air) = nullptr;  // status -1: it ended
   // ---- set before start ----
@@ -142,6 +144,9 @@ class PanCore {
       tries = 0;
       if (nextTry > now) nextTry = now;
       reAt = 0;
+    } else if (noNet) {  // done: let go
+      nextTry = now + 5000;
+      if (st == PAN_OPENING && handle != 0xFFFF) { st = PAN_IDLE; hangup(); }
     } else if (st == PAN_OPENING && handle != 0xFFFF) {
       t0 = now;
       reopens = 0;
@@ -216,7 +221,7 @@ class PanCore {
     if (inq && now - inqAt > 9000) inq = false;
     if (reAt && now >= reAt) {
       reAt = 0;
-      if (st == PAN_OPENING && handle != 0xFFFF) openPan();
+      if (st == PAN_OPENING && handle != 0xFFFF && !noNet) openPan();
     }
     if (openAt && now >= openAt) {
       openAt = 0;
@@ -287,7 +292,7 @@ class PanCore {
       case 0x04:  // somebody calls
         if (len >= 10 && p[9] != 1) {  // the sound link of a headset: 8 kHz, plain
           note("sound link asked for, kind", p[9]);
-          if (scoYes && !memcmp(p, mac, 6) && handle != 0xFFFF) {
+          if (scoYes && scoTake && !memcmp(p, mac, 6) && handle != 0xFFFF) {
             uint8_t q[21] = {0, 0, 0, 0, 0, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 0xFF, 0xFF, 0x60, 0x00, 0xFF, 0xBF, 0x03};
             memcpy(q, p, 6);
             cmd(0x0429, q, 21);
@@ -612,7 +617,7 @@ class PanCore {
       }
     return nullptr;
   }
-  void goNet() { if (hold) go(PAN_OPENING); else openPan(); }
+  void goNet() { if (hold || noNet) go(PAN_OPENING); else openPan(); }
   void openPan() {
     go(PAN_OPENING);
     Ch *c = newCh(0x000F);
@@ -739,8 +744,9 @@ class PanCore {
     }
   }
   // ---- SDP: one record, "network user" ----
-  static bool hasUuid(const uint8_t *d, int n) {  // does the search pattern hold only what our record has
-    static const uint16_t OURS[] = {0x1115, 0x0100, 0x000F, 0x1002};
+  static bool hasUuid(const uint8_t *d, int n, bool hf = false) {  // does the search pattern hold only what our record has
+    static const uint16_t PANU[] = {0x1115, 0x0100, 0x000F, 0x1002, 0x1115}, HF[] = {0x111E, 0x1203, 0x0100, 0x0003, 0x1002};
+    const uint16_t *OURS = hf ? HF : PANU;
     if (n < 2) return false;
     int l, o;
     if (d[0] == 0x35) { l = d[1]; o = 2; }
@@ -758,7 +764,7 @@ class PanCore {
         u = be16(d + k + 3);
       } else return false;
       bool in = false;
-      for (uint16_t x : OURS) in |= x == u;
+      for (int i = 0; i < 5; i++) in |= OURS[i] == u;
       if (!in) return false;
       k += z;
     }
@@ -802,6 +808,7 @@ class PanCore {
   }
   // While the headset part is in use (scoYes) also "hands-free", for whom asks for just that.
   bool asksHf(const uint8_t *d, int n) const {
+    if (noNet) return hasUuid(d, n, true);
     if (!scoYes || n < 5 || d[0] != 0x35) return false;
     if (d[2] == 0x19) return be16(d + 3) == 0x111E;
     return (d[2] == 0x1A || d[2] == 0x1C) && n >= 7 && !be16(d + 3) && be16(d + 5) == 0x111E;
@@ -809,9 +816,9 @@ class PanCore {
   static int hfRecord(uint8_t *o, const uint8_t *ids, int n) {
     static const uint8_t A0[] = {0x0A, 0, 1, 0, 1}, A1[] = {0x35, 6, 0x19, 0x11, 0x1E, 0x19, 0x12, 0x03};
     static const uint8_t A4[] = {0x35, 12, 0x35, 3, 0x19, 0x01, 0x00, 0x35, 5, 0x19, 0x00, 0x03, 0x08, 1};
-    static const uint8_t A9[] = {0x35, 8, 0x35, 6, 0x19, 0x11, 0x1E, 0x09, 0x01, 0x06}, AF[] = {0x09, 0x00, 0x18};
+    static const uint8_t A9[] = {0x35, 8, 0x35, 6, 0x19, 0x11, 0x1E, 0x09, 0x01, 0x06}, AF[] = {0x09, 0x00, 0x18}, A5[] = {0x35, 3, 0x19, 0x10, 0x02};
     static const struct { uint16_t id; const uint8_t *d; uint8_t n; } R[] = {
-        {0x0000, A0, sizeof(A0)}, {0x0001, A1, sizeof(A1)}, {0x0004, A4, sizeof(A4)}, {0x0009, A9, sizeof(A9)}, {0x0311, AF, sizeof(AF)}};
+        {0x0000, A0, sizeof(A0)}, {0x0001, A1, sizeof(A1)}, {0x0004, A4, sizeof(A4)}, {0x0005, A5, sizeof(A5)}, {0x0009, A9, sizeof(A9)}, {0x0311, AF, sizeof(AF)}};
     int w = 2;
     for (auto &r : R)
       if (wantsAttr(ids, n, r.id)) {
@@ -831,13 +838,13 @@ class PanCore {
     const uint8_t *p = d + 5;
     int l = n - 5, w = 5;
     if (pdu == 0x02) {
-      const bool hf = asksHf(p, l), hit = hf || hasUuid(p, l);
+      const bool hf = asksHf(p, l), hit = hf || (!noNet && hasUuid(p, l));
       o[0] = 0x03;
       o[w++] = 0; o[w++] = hit; o[w++] = 0; o[w++] = hit;
       if (hit) { o[w++] = 0; o[w++] = 1; o[w++] = 0; o[w++] = hf; }
       o[w++] = 0;
     } else if (pdu == 0x04 && l >= 6) {
-      if (be16(p) == 1 && be16(p + 2) <= (scoYes ? 1 : 0)) {
+      if (be16(p) == 1 && be16(p + 2) <= (scoYes || noNet ? 1 : 0)) {
         o[0] = 0x05;
         const int r = be16(p + 2) ? hfRecord(o + w + 2, p + 6, l - 6) : record(o + w + 2, p + 6, l - 6);
         o[w] = 0; o[w + 1] = (uint8_t)r;
@@ -851,7 +858,7 @@ class PanCore {
         o[0] = 0x07;
         int r = 0;
         if (asksHf(p, l)) r = hfRecord(o + w + 4, p + sl + 2, l - sl - 2);
-        else if (hasUuid(p, l)) r = record(o + w + 4, p + sl + 2, l - sl - 2);
+        else if (!noNet && hasUuid(p, l)) r = record(o + w + 4, p + sl + 2, l - sl - 2);
         o[w] = 0; o[w + 1] = (uint8_t)(r + 2);
         o[w + 2] = 0x35; o[w + 3] = (uint8_t)r;
         w += 4 + r;

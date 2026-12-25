@@ -862,3 +862,9 @@ JA.update({
 "after 1 minute on the home Wi-Fi Siri switches it off, silently": "自宅の Wi-Fi に 1 分つながったら、Siri に無音で頼みます",
 })
 JA.update({"when there is no net, day and night, silently": "ネットがないとき、昼も夜も無音で呼びます"})
+JA.update({
+"automatic": "自動（自宅を優先）",
+"home Wi-Fi when it is there, else the iPhone's, woken by Siri": "自宅の Wi-Fi があれば自宅、なければ Siri で起こした iPhone",
+"Wi-Fi, waking the iPhone's hotspot, Siri": "Wi-Fi、iPhone のテザリングを起こす、Siri",
+"home, iPhone, waking its hotspot, which one to use": "自宅、iPhone、テザリングを起こす、切り替え",
+})

@@ -4819,7 +4819,7 @@ static void showSettings() {
       lv_obj_t *r = setRow(list, y, SP_NAME[p], what, col, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)p);
       if (now[0]) lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     };
-    topic(SP_NET, "Wi-Fi, BT hotspot, sharing the net, Siri", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_AMBER);
+    topic(SP_NET, bluetti_dongle_hfree() ? "Wi-Fi, waking the iPhone's hotspot, Siri" : "Wi-Fi, BT hotspot, sharing the net, Siri", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_AMBER);
     topic(SP_SCREEN, "brightness, volume, colours, when it goes dark", "", C_LIGHT);
     topic(SP_UNITS, "password, link over USB, CoreS3 sub unit", "", C_LIGHT);
     topic(SP_STORE, "clock, outside temperature, SD card, backup", "", C_LIGHT);
@@ -4866,7 +4866,7 @@ static void showSettings() {
       lv_obj_t *r = setRow(list, y, title, what, col, true, cb, LV_EVENT_CLICKED, (void *)(intptr_t)data);
       lv_obj_align(lbl(r, now, C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     };
-    row("WI-FI & HOTSPOT", "home, phone, BT hotspot, which one to use, sharing", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, onSetPage, SP_WIFI);
+    row("WI-FI & HOTSPOT", bluetti_dongle_hfree() ? "home, iPhone, waking its hotspot, which one to use" : "home, phone, BT hotspot, which one to use, sharing", wconn ? bluetti_wifi_ip() : "Not connected", wconn ? C_GREEN : C_LIGHT, onSetPage, SP_WIFI);
     bluetti_dongle_start();  // looks what is plugged into USB-A
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
@@ -4946,6 +4946,7 @@ static void showSettings() {
     if (dg.state == DG_READY || bluetti_dongle_hfree()) {
       p = setRow(list, y, "DONGLE AS HANDS-FREE", "only wakes the iPhone's hotspot by Siri, no net over Bluetooth", C_LIGHT, false, [](lv_event_t *) {
         bluetti_dongle_set_hfree(!bluetti_dongle_hfree());
+        if (bluetti_dongle_hfree() && bluetti_wifi_mode() >= 2) bluetti_wifi_set_mode(5);  // "automatic"
         showSettings();
       });
       lv_obj_align(lbl(p, bluetti_dongle_hfree() ? "ON" : "OFF", bluetti_dongle_hfree() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
@@ -4960,7 +4961,7 @@ static void showSettings() {
     lv_obj_align(lbl(p, bluetti_dongle_phone_order() == 1 ? "Wi-Fi first, USB waits" : bluetti_dongle_phone_order() ? "USB first, Wi-Fi waits" : "USB only", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
-    lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    lv_obj_align(lbl(p, bluetti_dongle_hfree() && bluetti_wifi_mode() >= 2 ? "automatic" : WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
     {  // the owner's recorded "Hey Siri ..." wakes the hotspot
       const bool have = bluetti_voice_have();
       p = setRow(list, y, "CALL SIRI", have ? "plays your recording to the iPhone, then looks for its Wi-Fi" : "first put your recording in: bluetti.local/voice", have ? C_LIGHT : C_GRAYTX, false, have ? (lv_event_cb_t)[](lv_event_t *) {
@@ -5019,6 +5020,8 @@ static void showSettings() {
                                         "",
                                         "Wi-Fi and the iPhone's Bluetooth together  (needs a USB dongle)"};
     static const uint8_t ORDER[5] = {2, 5, 3, 0, 1};  // 4, hotspot mode, is part of 5 now
+    // Hands-free: no net over Bluetooth, so "home first", "phone first" and "multihoming" are one and the same
+    const bool lean = bluetti_dongle_hfree();
     char now[96];
     const char *m0 = bluetti_wifi_saved(0), *m1 = bluetti_wifi_saved(1);
     snprintf(now, sizeof(now), "home: %s   phone: %s", m0[0] ? m0 : "-", m1[0] ? m1 : "-");
@@ -5029,6 +5032,16 @@ static void showSettings() {
     dongle_info_t dg;
     bluetti_dongle_info(&dg);
     for (int k : ORDER) {
+      if (lean) {
+        if (k == 2 || k == 3) continue;
+        const bool in = k == 5 ? cur >= 2 : k == cur;
+        lv_obj_t *r = setRow(list, y, k == 5 ? "automatic" : WIFI_MODES[k], k == 5 ? "home Wi-Fi when it is there, else the iPhone's, woken by Siri" : WHAT[k], in ? C_GREEN : C_LIGHT, false, [](lv_event_t *e) {
+          bluetti_wifi_set_mode((int)(intptr_t)lv_event_get_user_data(e));
+          showSettings();
+        }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+        if (in) lv_obj_align(lbl(r, "in use", C_GREEN, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+        continue;
+      }
       if (k == 5 && k != cur && dg.state != DG_READY && dg.state != DG_PHONE) {  // needs the dongle: shown, but not to choose
         lv_obj_t *r = setRow(list, y, WIFI_MODES[k], "plug the Bluetooth dongle into USB-A to use this", C_GRAYTX, false, nullptr);
         lv_obj_align(lbl(r, "no dongle", C_GRAYTX, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);

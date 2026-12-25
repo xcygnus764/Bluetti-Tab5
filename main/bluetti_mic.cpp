@@ -9,6 +9,7 @@
 #include "bluetti_voice.h"
 #include "bluetti_wake.h"
 #include "bluetti_wifi.h"
+#include "esp_attr.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -153,7 +154,7 @@ static void ask(int from, int to) {
   esp_http_client_set_header(c, "Authorization", auth.c_str());
   esp_http_client_set_header(c, "Content-Type", (std::string("multipart/form-data; boundary=") + B).c_str());
   int st = -1, got = 0;
-  static char a[2048];
+  EXT_RAM_BSS_ATTR static char a[2048];
   if (esp_http_client_open(c, (int)(h.size() + 44 + bytes + tail.size())) == ESP_OK && put(c, h.data(), h.size()) && put(c, (const char *)w, 44) &&
       put(c, (const char *)(s_pcm + from), bytes) && put(c, tail.data(), tail.size())) {
     esp_http_client_fetch_headers(c);
@@ -178,9 +179,11 @@ static void ask(int from, int to) {
   s_state = MIC_TEXT;
 }
 static bool s_rec = false;
+static volatile int64_t s_restTill = 0;
+static volatile bool s_holds = false;  // the engine or the microphones run
 static bool loading() {
   int pct = 0;
-  return bluetti_ota_state() == OTA_UPDATING || bluetti_ota_prefetch(&pct) == 1;
+  return esp_timer_get_time() < s_restTill || bluetti_ota_state() == OTA_UPDATING || bluetti_ota_prefetch(&pct) == 1;
 }
 static bool recOn() {
   if (s_rec) return true;
@@ -231,7 +234,7 @@ static void task(void *) {
   uint32_t r = 0;
   int opened = 0, lost = 0, lagged = 0, loudest = 0;
   float room = 0;  // the quietest level lately
-  static int16_t x[2048];
+  EXT_RAM_BSS_ATTR alignas(16) static int16_t x[2048];
   for (;;) {
     ulTaskNotifyTake(pdTRUE, s_call || s_req ? pdMS_TO_TICKS(20) : portMAX_DELAY);
     if (opened && opened != s_call) { bluetti_wake_close(); opened = 0; }
@@ -249,6 +252,7 @@ static void task(void *) {
       s_hears = false;
       if (opened) { bluetti_wake_close(); opened = 0; ui_event(-1, "wake word: rests while an update is downloaded", ""); }
       recOff();
+      s_holds = false;
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
@@ -256,6 +260,7 @@ static void task(void *) {
     if (!opened) {
       if (!bluetti_wake_open()) continue;
       opened = s_call;
+      s_holds = true;
       r = s_w;
     }
     if (s_tst) {
@@ -337,6 +342,11 @@ void bluetti_mic_set_call(int v) {
   }
   if (v && bluetti_wake_state() == WAKE_NONE) bluetti_wake_fetch();
   if (s_task) xTaskNotifyGive(s_task);
+}
+void bluetti_mic_rest(void) {
+  if (!s_holds) return;
+  s_restTill = esp_timer_get_time() + 20000000LL;
+  for (int i = 0; i < 40 && s_holds; i++) vTaskDelay(pdMS_TO_TICKS(25));
 }
 void bluetti_mic_selftest(void) { bluetti_wake_test_begin(); s_tst = true; if (s_task) xTaskNotifyGive(s_task); }
 bool bluetti_mic_hears(void) { return s_hears; }

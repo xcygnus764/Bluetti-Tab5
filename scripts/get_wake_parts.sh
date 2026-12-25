@@ -18,3 +18,6 @@ for a,b in (('        spiffs\n        cjson\n        )','        spiffs\n       
     assert s.count(a)==1; s=s.replace(a,b)
 open(p,'w').write(s)
 P
+# The list that comes with esp-sr 3.0.0 leaves out every Add and Mul routine: the network then
+# skips those sums and gives about 0.40 for any sound. Ours names them (and more Conv ones).
+cp "$(dirname "$0")/wake_req.yml" espressif__esp-sr/tool/esp-sr-req.yml 2>/dev/null || echo "copy scripts/wake_req.yml to components/espressif__esp-sr/tool/esp-sr-req.yml"

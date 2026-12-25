@@ -534,7 +534,7 @@ static TimeEst timeEstimate(int i, const bluetti_live_t &L, int cap) {
 // /api/unit for another Tab5: all that its single-unit screen shows
 int ui_unit_json(int st, char *b, int n) {
   const int i = st - 1;
-  static bluetti_live_t L;  // the link's task only
+  EXT_RAM_BSS_ATTR static bluetti_live_t L;  // the link's task only
   if (i < 0 || i >= BLUETTI_MAX_UNITS) return snprintf(b, n, "{\"ok\":false}");
   bluetti_ble_get_live(i, &L);
   const Unit u = units[i];

@@ -1,5 +1,6 @@
 #include "bluetti_camhold.h"
 #include "bluetti_ota.h"
+#include "bluetti_mic.h"
 #include "bluetti_power.h"
 
 #include <string.h>
@@ -294,6 +295,7 @@ static void prefetch_task(void *) {
   vTaskDelete(nullptr);
 }
 static void prefetch_task_body(void) {
+  bluetti_mic_rest();  // before the first connection takes what is there
   heapNote("at the background download start");
   char url[200], leaf[48];
   latest_leaf(leaf, sizeof(leaf));
@@ -349,6 +351,12 @@ static void prefetch_task_body(void) {
   }
   ui_event(-1, m, "");
 }
+// A stack in the fast memory. No room: the listening for its name gives its part back first.
+static bool startTask(TaskFunction_t fn, const char *name, int stack, int prio) {
+  if (xTaskCreate(fn, name, stack, nullptr, prio, nullptr) == pdPASS) return true;
+  bluetti_mic_rest();
+  return xTaskCreate(fn, name, stack, nullptr, prio, nullptr) == pdPASS;
+}
 static void prefetch_start(void) {
   if (s_pre == 1 || (s_pre == 2 && strcmp(s_preVer, s_latest) == 0)) return;
   if (bluetti_wifi_state() != BW_CONNECTED) return;  // also over the Bluetooth hotspot (about a minute)
@@ -377,7 +385,7 @@ static void prefetch_start(void) {
   s_pre = 1;
   s_prePct = 0;
   // internal-RAM stack: it writes the flash (a PSRAM stack is not allowed then - assert, restart)
-  if (xTaskCreate(prefetch_task, "ota_pre", 6144, nullptr, 2, nullptr) != pdPASS) s_pre = 3;
+  if (!startTask(prefetch_task, "ota_pre", 6144, 2)) s_pre = 3;
 }
 
 // ---- download + write ----
@@ -593,7 +601,7 @@ void bluetti_ota_check(void) {
   s_busy = true;
   s_state = OTA_CHECKING;  // show immediately; the task refines it
   // TLS needs a generous stack; the handshake buffers go to PSRAM.
-  if (xTaskCreate(check_task, "ota_check", 9216, nullptr, 4, nullptr) != pdPASS) start_failed();
+  if (!startTask(check_task, "ota_check", 9216, 4)) start_failed();
 }
 
 static void apply_start(void) {
@@ -610,7 +618,7 @@ static void apply_start(void) {
   s_busy = true;
   s_state = OTA_UPDATING;
   s_progress = 0;
-  if (xTaskCreate(apply_task, "ota_apply", 9216, nullptr, 4, nullptr) != pdPASS) start_failed();
+  if (!startTask(apply_task, "ota_apply", 9216, 4)) start_failed();
 }
 
 // ---- update after a restart ----

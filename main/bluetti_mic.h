@@ -12,6 +12,7 @@ void bluetti_mic_tick(void);             // UI loop
 int bluetti_mic_call(void);              // called by name: 0 off, 1 on, 2 on and eager
 void bluetti_mic_set_call(int v);
 void bluetti_mic_selftest(void);
+void bluetti_mic_rest(void);              // give the memory back for 20 s, returns when it is done
 bool bluetti_mic_hears(void);            // it listens for its name now
 bool bluetti_mic_called(void);           // once after a call: a sentence is being listened to
 bool bluetti_mic_by_name(void);          // the one now began with a call

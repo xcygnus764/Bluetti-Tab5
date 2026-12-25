@@ -315,7 +315,7 @@ static int unitsBody(char *b, int n) {
   int c = 0;
   for (int i = 0; i < BLUETTI_MAX_UNITS && c < DPC_UNITS && o < n - 260; i++) {
     if (!bluetti_ble_slot_valid(i)) continue;
-    static bluetti_live_t L;  // this task only
+    EXT_RAM_BSS_ATTR static bluetti_live_t L;  // this task only
     bluetti_ble_get_live(i, &L);
     if (!L.connected) continue;  // the other Tab5 may hold it itself
     const int in = L.isCharger ? (L.cgAltW > 0 ? L.cgAltW : 0) + L.cgSolarW : L.dcIn, out = L.isCharger ? (L.cgOutW > 0 ? L.cgOutW : 0) : L.dcOut;
@@ -332,7 +332,7 @@ static int answer(char *path, char *b, int n) {
   auto is = [&](const char *r) { const size_t l = strlen(r); return !strncmp(path, r, l) && (path[l] == 0 || path[l] == '?'); };
   if (is("/api/units")) return unitsBody(b, n);
   if (!ok) return snprintf(b, n, "{\"ok\":false}");
-  static bluetti_live_t L;
+  EXT_RAM_BSS_ATTR static bluetti_live_t L;
   bluetti_ble_get_live(i, &L);
   if (is("/api/unit")) return ui_unit_json(st, b, n);
   if (is("/api/cells")) {
@@ -368,7 +368,7 @@ static int stickAll(char *b, int n) {
   localtime_r(&now, &t);
   int o = snprintf(b, n, "T %d %d %d %d %d %d\n", bluetti_tab_no_saved(), now > 1700000000 ? t.tm_hour : -1, bluetti_tether_on_hotspot() ? 1 : 0,
                    bluetti_dongle_hfree_ready() ? 1 : 0, bluetti_dongle_siri_state(), bluetti_light_get());
-  static bluetti_live_t L;
+  EXT_RAM_BSS_ATTR static bluetti_live_t L;
   for (int i = 0; i < BLUETTI_MAX_UNITS && o < n - 96; i++) {
     if (!bluetti_ble_slot_valid(i)) continue;
     bluetti_ble_get_live(i, &L);
@@ -377,7 +377,7 @@ static int stickAll(char *b, int n) {
                   c ? (L.cgAltW > 0 ? L.cgAltW : 0) + L.cgSolarW : L.acIn + L.dcIn, c ? (L.cgOutW > 0 ? L.cgOutW : 0) : L.acOut + L.dcOut,
                   c ? -1 : (int)L.acOn, c ? -1 : (int)L.dcOn, L.model[0] ? L.model : "-");
   }
-  static dpc_unit_t u[DPC_UNITS];
+  EXT_RAM_BSS_ATTR static dpc_unit_t u[DPC_UNITS];
   for (int k = 0; k < s_nreg; k++) {
     if (s_reg[k].net != DPC_NET_BLE && s_reg[k].net != DPC_NET_WIFI) continue;
     const int nu = bluetti_dpc_units(k, u, DPC_UNITS);
@@ -395,7 +395,7 @@ static int stickAnswer(char *path, char *b, int n) {
     const int c = peer_arg(path, "c", -1);
     if (c >= 1000) return snprintf(b, n, bluetti_dpc_switch((c - 1000) / 100, (c - 1000) % 100, ac, on != 0) ? "ok" : "no");
     if (c < 0 || c >= BLUETTI_MAX_UNITS || !bluetti_ble_slot_valid(c)) return snprintf(b, n, "no");
-    static bluetti_live_t L;
+    EXT_RAM_BSS_ATTR static bluetti_live_t L;
     bluetti_ble_get_live(c, &L);
     if (!L.connected || L.isCharger) return snprintf(b, n, "no");
     if ((ac ? L.acOn : L.dcOn) != (on != 0)) {
@@ -444,7 +444,7 @@ static void adopt(int k, uint16_t conn) {  // the peer that called us: ask it ov
 }
 static void srvTick(int64_t now) {
   static char *out = nullptr;
-  static char q[400];
+  EXT_RAM_BSS_ATTR static char q[400];
   if (!s_srv) return;
   if (!out) out = (char *)heap_caps_malloc(RX_MAX + 32, MALLOC_CAP_SPIRAM);
   if (!out) return;

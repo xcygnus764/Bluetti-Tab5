@@ -1,0 +1,269 @@
+# Generated for WakeNet10 via esp-dl spec/resolve.py (esp-dl >= 3.3.17).
+# Registered from esp-sr CMakeLists.txt via esp_dl_strip_add() when CONFIG_ESPDL_COMPILE_STRIP=y.
+spec_version: "0.1"
+targets:
+  esp32p4, esp32s31:
+    modules:
+      Add:
+        register: true
+        kernels:
+          - dl_esp32p4_s16_add_n_1
+          - dl_esp32p4_s16_add_n_1_unaligned
+          - dl_esp32p4_s16_add_n_n
+          - dl_esp32p4_s16_add_n_n_unaligned
+          - dl_esp32p4_s8_add_n_1
+          - dl_esp32p4_s8_add_n_1_unaligned
+          - dl_esp32p4_s8_add_n_n
+          - dl_esp32p4_s8_add_n_n_unaligned
+      AveragePool:
+        register: true
+        kernels: []
+      Conv:
+        register: true
+        kernels:
+          - dl_esp32p4_s16_conv_1x1
+          - dl_esp32p4_s16_conv_1x1_bias
+          - dl_esp32p4_s16_conv_1x1_bias_unaligned
+          - dl_esp32p4_s16_conv_1x1_unaligned
+          - dl_esp32p4_s16_conv_per_channel_1x1
+          - dl_esp32p4_s16_conv_per_channel_1x1_bias
+          - dl_esp32p4_s16_conv_per_channel_1x1_bias_unaligned
+          - dl_esp32p4_s16_conv_per_channel_1x1_unaligned
+          - dl_esp32p4_s16_dwconv_hw
+          - dl_esp32p4_s16_dwconv_hw_bias
+          - dl_esp32p4_s16_dwconv_hw_bias_unaligned
+          - dl_esp32p4_s16_dwconv_hw_pad
+          - dl_esp32p4_s16_dwconv_hw_pad_bias
+          - dl_esp32p4_s16_dwconv_hw_pad_bias_unaligned
+          - dl_esp32p4_s16_dwconv_hw_pad_unaligned
+          - dl_esp32p4_s16_dwconv_hw_unaligned
+          - dl_esp32p4_s16_dwconv_per_channel_hw
+          - dl_esp32p4_s16_dwconv_per_channel_hw_bias
+          - dl_esp32p4_s16_dwconv_per_channel_hw_bias_unaligned
+          - dl_esp32p4_s16_dwconv_per_channel_hw_pad
+          - dl_esp32p4_s16_dwconv_per_channel_hw_pad_bias
+          - dl_esp32p4_s16_dwconv_per_channel_hw_pad_bias_unaligned
+          - dl_esp32p4_s16_dwconv_per_channel_hw_pad_unaligned
+          - dl_esp32p4_s16_dwconv_per_channel_hw_unaligned
+          - dl_esp32p4_s8_conv_1x1_bias
+          - dl_esp32p4_s8_conv_per_channel_1x1_bias
+          - dl_esp32p4_s8_dwconv_hw_bias
+          - dl_esp32p4_s8_dwconv_per_channel_hw_bias
+          - dl_esp32p4_w8a16_conv_1x1
+          - dl_esp32p4_w8a16_conv_1x1_bias
+          - dl_esp32p4_w8a16_conv_1x1_bias_unaligned
+          - dl_esp32p4_w8a16_conv_1x1_unaligned
+          - dl_esp32p4_w8a16_conv_per_channel_1x1
+          - dl_esp32p4_w8a16_conv_per_channel_1x1_bias
+          - dl_esp32p4_w8a16_conv_per_channel_1x1_bias_unaligned
+          - dl_esp32p4_w8a16_conv_per_channel_1x1_unaligned
+      LUT:
+        register: true
+        kernels: []
+      LpNormalization:
+        register: true
+        kernels: []
+      Mul:
+        register: true
+        kernels:
+          - dl_esp32p4_s16_mul_n_1
+          - dl_esp32p4_s16_mul_n_1_unaligned
+          - dl_esp32p4_s16_mul_n_n
+          - dl_esp32p4_s16_mul_n_n_unaligned
+          - dl_esp32p4_s8_mul_n_1
+          - dl_esp32p4_s8_mul_n_1_unaligned
+          - dl_esp32p4_s8_mul_n_n
+          - dl_esp32p4_s8_mul_n_n_unaligned
+      RMSNormalization:
+        register: true
+        kernels: []
+      RequantizeLinear:
+        register: true
+        kernels: []
+      Sigmoid:
+        register: true
+        kernels: []
+      Split:
+        register: true
+        kernels: []
+      StreamingCache:
+        register: true
+        kernels: []
+      Swish:
+        register: true
+        kernels: []
+  esp32s3:
+    modules:
+      Add:
+        register: true
+        kernels: []
+      AveragePool:
+        register: true
+        kernels: []
+      Conv:
+        register: true
+        kernels:
+          - dl_tie728_s16_conv_1x1
+          - dl_tie728_s16_conv_1x1_bias
+          - dl_tie728_s16_conv_1x1_unaligned
+          - dl_tie728_s16_dwconv_hw_bias
+          - dl_tie728_s8_conv_1x1
+          - dl_tie728_s8_dwconv_hw
+          - dl_tie728_w8a16_conv_1x1
+          - dl_tie728_w8a16_conv_1x1_bias
+      LUT:
+        register: true
+        kernels: []
+      LpNormalization:
+        register: true
+        kernels: []
+      Mul:
+        register: true
+        kernels: []
+      RMSNormalization:
+        register: true
+        kernels: []
+      RequantizeLinear:
+        register: true
+        kernels: []
+      Sigmoid:
+        register: true
+        kernels: []
+      Split:
+        register: true
+        kernels: []
+      StreamingCache:
+        register: true
+        kernels: []
+      Swish:
+        register: true
+        kernels: []
+  esp32:
+    modules:
+      Add:
+        register: true
+        kernels: []
+      AveragePool:
+        register: true
+        kernels: []
+      Conv:
+        register: true
+        kernels:
+          - dl_c_s8_dwconv_4ch
+          - dl_xtensa_mac16_s16_conv_1x1
+          - dl_xtensa_mac16_s16_dwconv
+          - dl_xtensa_mac16_s8_conv_1x1
+          - dl_xtensa_mac16_w8a16_conv_1x1
+      LUT:
+        register: true
+        kernels: []
+      LpNormalization:
+        register: true
+        kernels: []
+      Mul:
+        register: true
+        kernels: []
+      RMSNormalization:
+        register: true
+        kernels: []
+      RequantizeLinear:
+        register: true
+        kernels: []
+      Sigmoid:
+        register: true
+        kernels: []
+      Split:
+        register: true
+        kernels: []
+      StreamingCache:
+        register: true
+        kernels: []
+      Swish:
+        register: true
+        kernels: []
+  esp32s2:
+    modules:
+      Add:
+        register: true
+        kernels: []
+      AveragePool:
+        register: true
+        kernels: []
+      Conv:
+        register: true
+        kernels:
+          - dl_c_s16_conv_1x1
+          - dl_c_s16_dwconv_4ch
+          - dl_c_s8_dwconv_4ch
+          - dl_xtensa_s8_conv_1x1
+          - dl_xtensa_w8a16_conv_1x1
+      LUT:
+        register: true
+        kernels: []
+      LpNormalization:
+        register: true
+        kernels: []
+      Mul:
+        register: true
+        kernels: []
+      RMSNormalization:
+        register: true
+        kernels: []
+      RequantizeLinear:
+        register: true
+        kernels: []
+      Sigmoid:
+        register: true
+        kernels: []
+      Split:
+        register: true
+        kernels: []
+      StreamingCache:
+        register: true
+        kernels: []
+      Swish:
+        register: true
+        kernels: []
+  esp32c3, esp32c5, esp32c6:
+    modules:
+      Add:
+        register: true
+        kernels: []
+      AveragePool:
+        register: true
+        kernels: []
+      Conv:
+        register: true
+        kernels:
+          - dl_c_s16_dwconv_4ch
+          - dl_c_s8_dwconv_4ch
+          - dl_riscv_s16_conv_1x1
+          - dl_riscv_s8_conv_1x1
+          - dl_riscv_w8a16_conv_1x1
+      LUT:
+        register: true
+        kernels: []
+      LpNormalization:
+        register: true
+        kernels: []
+      Mul:
+        register: true
+        kernels: []
+      RMSNormalization:
+        register: true
+        kernels: []
+      RequantizeLinear:
+        register: true
+        kernels: []
+      Sigmoid:
+        register: true
+        kernels: []
+      Split:
+        register: true
+        kernels: []
+      StreamingCache:
+        register: true
+        kernels: []
+      Swish:
+        register: true
+        kernels: []

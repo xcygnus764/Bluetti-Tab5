@@ -2,11 +2,13 @@
 #include "bluetti_wake.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "bluetti_ota.h"
 #include "bluetti_wifi.h"
+#include "esp_attr.h"
 #include "esp_crt_bundle.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
@@ -34,7 +36,7 @@ static volatile wake_state_t s_state = WAKE_NONE;
 static volatile int s_pct = 0;
 static char s_err[48] = "";
 static uint32_t s_off = 0;
-static volatile int s_limit = 38;  // percent; the model's own 58 was too strict for a real voice across the table
+static volatile int s_limit = 50;  // percent; the model's own is 58
 static const esp_wn_iface_t *s_wn = nullptr;
 static model_iface_data_t *s_md = nullptr;
 static srmodel_list_t *s_list = nullptr;
@@ -55,7 +57,7 @@ void bluetti_wake_begin(void) {
   nvs_handle_t h;
   int32_t v = 0;
   if (nvs_open("mic", NVS_READONLY, &h) == ESP_OK) {
-    if (nvs_get_i32(h, "lim", &v) == ESP_OK && v >= 20 && v <= 70) s_limit = (int)v;
+    if (nvs_get_i32(h, "lim2", &v) == ESP_OK && v >= 20 && v <= 70) s_limit = (int)v;
     nvs_close(h);
   }
   uint32_t sz = 0;
@@ -114,7 +116,7 @@ void bluetti_wake_fetch(void) {
 void bluetti_wake_tick(void) {
   if (s_state != WAKE_STORE || bluetti_ota_state() == OTA_UPDATING) return;
   const uint32_t n = sizeof(Head) + ((Head *)s_buf)->size, secs = (n + 4095) / 4096;
-  static uint8_t sec[4096];
+  EXT_RAM_BSS_ATTR static uint8_t sec[4096];
   const uint32_t k = s_off == 0 ? 0 : s_off == secs ? 0 : s_off;
   bool ok = esp_flash_erase_region(nullptr, AT + k * 4096, 4096) == ESP_OK;
   if (ok && s_off > 0) {
@@ -150,16 +152,48 @@ bool bluetti_wake_load(void) {
   s_list = srmodel_load(b + sizeof(Head));
   return s_list != nullptr;
 }
+// What the engine complains about while it is made goes into EVENTS: nobody has a serial line here.
+static vprintf_like_t s_oldLog = nullptr;
+static volatile int s_logLeft = 0;
+static TaskHandle_t s_logTask = nullptr;
+static int logCatch(const char *f, va_list a) {
+  if (s_logLeft > 0 && xTaskGetCurrentTaskHandle() == s_logTask) {
+    s_logLeft = s_logLeft - 1;
+    char b[120];
+    va_list c;
+    va_copy(c, a);
+    vsnprintf(b, sizeof(b), f, c);
+    va_end(c);
+    char o[130] = "wake log: ";
+    int n = strlen(o);
+    for (const char *p = b; *p && n < 125; p++) if ((unsigned char)*p >= ' ' && *p != 0x7F) o[n++] = *p;
+    o[n] = 0;
+    ui_event(-1, o, "");
+  }
+  return s_oldLog ? s_oldLog(f, a) : 0;
+}
+static void logOn(int lines) {
+  s_logTask = xTaskGetCurrentTaskHandle();
+  s_logLeft = lines;
+  if (!s_oldLog) s_oldLog = esp_log_set_vprintf(logCatch);
+}
 bool bluetti_wake_open(void) {
   if (s_md) return true;
   if (!s_list) return false;
   char *name = esp_srmodel_filter(s_list, "wn", nullptr);
   s_wn = name ? esp_wn_handle_from_name(name) : nullptr;
   const int64_t t0 = esp_timer_get_time();
+  logOn(14);
+  // Everything it asks for goes to PSRAM where it does not insist: it took 22 KB of the fast
+  // memory, and an update over the net took 7 min instead of 1 or did not start.
+  const int before = (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  heap_caps_malloc_extmem_enable(32);
   s_md = s_wn ? s_wn->create(name, DET_MODE_95) : nullptr;  // from PSRAM
+  heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
+  const int took = before - (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!s_md) { fail("the words do not start"); return false; }
-  char b[80];
-  snprintf(b, sizeof(b), "wake word: listening (%s, %d ms to start, limit %d, its own %.2f)", name, (int)((esp_timer_get_time() - t0) / 1000), s_limit, s_wn->get_det_threshold(s_md, 1));
+  char b[128];
+  snprintf(b, sizeof(b), "wake word: listening (%s, %d ms to start, limit %d, its own %.2f, %d B of fast memory)", name, (int)((esp_timer_get_time() - t0) / 1000), s_limit, s_wn->get_det_threshold(s_md, 1), took);
   ui_event(-1, b, "");
   return true;
 }
@@ -177,6 +211,24 @@ static float score() {
   if (!tr || !tr[0] || !tr[0][0] || !win || win[0] < 1 || win[0] > 200) return 0;
   const float v = tr[0][0][0] / win[0];
   return v > 0 && v < 1.01f ? v : 0;
+}
+// for the self-test: the numbers inside, same places as above
+static void inside(const char *when) {
+  const uint8_t *x = *(const uint8_t *const *)s_md;
+  auto I = [&](int o) { return *(const int *)(x + o); };
+  const int dim = I(12), frames = I(68);
+  const int16_t *f = *(const int16_t *const *)(x + 108);
+  int lo = 32767, hi = -32768;
+  long long sum = 0;
+  const int n = dim * frames;
+  if (!f || n < 1 || n > 4096) return;
+  for (int i = 0; i < n; i++) { if (f[i] < lo) lo = f[i]; if (f[i] > hi) hi = f[i]; sum += f[i]; }
+  const uint8_t *in = *(const uint8_t *const *)(x + 88), *out = *(const uint8_t *const *)(x + 92);
+  const int16_t *od = *(const int16_t *const *)(out + 52);
+  char b[150];
+  snprintf(b, sizeof(b), "wake inside %s: %dx%d len %d step %d stage %d/%d feat %d..%d mean %d e%d out n%d e%d: %d %d %d %d", when, frames, dim, I(32), I(36), I(164), I(160), lo, hi, (int)(sum / n),
+           *(const int *)(in + 24), *(const int *)(out + 4), *(const int *)(out + 24), od[0], od[1], od[2], od[3]);
+  ui_event(-1, b, "");
 }
 static volatile int s_best = 0, s_usMax = 0;
 static int64_t s_bestAt = 0;
@@ -217,7 +269,7 @@ void bluetti_wake_set_limit(int v) {
   s_limit = v < 20 ? 20 : v > 70 ? 70 : v;
   nvs_handle_t h;
   if (nvs_open("mic", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_i32(h, "lim", s_limit);
+  nvs_set_i32(h, "lim2", s_limit);
   nvs_commit(h);
   nvs_close(h);
 }
@@ -228,11 +280,12 @@ extern const uint8_t tstStart[] asm("_binary_wake_test_bin_start");
 void bluetti_wake_selftest(void) {
   if (!s_md) return;
   const int n = bluetti_wake_chunk();
-  static int16_t x[2048];
+  EXT_RAM_BSS_ATTR alignas(16) static int16_t x[2048];
   int len[3];
   memcpy(len, tstStart, sizeof(len));
   int o = 0;
   char res[64] = "";
+  logOn(8);
   s_usMax = 0;
   for (int loud = 0; loud < 2; loud++) {  // as it is, and as quiet as from across the room
     const int8_t *p = (const int8_t *)tstStart + sizeof(len);
@@ -252,6 +305,7 @@ void bluetti_wake_selftest(void) {
         us += esp_timer_get_time() - t0;
         const float sc = score();
         if (sc > best) best = sc;
+        if (!loud && v == 0 && (k == 20 || k == 45 || k == 46 || k == 47)) inside(k == 20 ? "silence" : "speech");
         if (r > 0) hit = true;
       }
       p += len[v];

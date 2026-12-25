@@ -80,7 +80,7 @@ JA = {
 "a C6 (esp-hosted) firmware update is needed for Wi-Fi.": "Wi-Fi には C6 (esp-hosted) の更新が必要です。",
 "SCAN": "検索", "BACK": "戻る", "(none)": "（なし）", "SHOW": "表示", "CONNECT": "接続", "FORGET": "削除",
 # siri / web
-"SIRI / WEB": "Siri / Web",
+"WEB": "ブラウザ",
 "Open in a browser:": "ブラウザで開く：",
 "or  http://bluetti.local/": "または  http://bluetti.local/",
 "Wi-Fi not connected (see WI-FI screen)": "Wi-Fi 未接続（Wi-Fi 画面を見てください）",
@@ -312,7 +312,7 @@ JA = {
 "DONE": "完了", "no clock": "時計なし",
 }
 # shown in the big title font (montserrat_48)
-BIG = ["CHARGER 1  TYPE", "ALL UNITS", "LIGHT", "SET CLOCK", "WI-FI", "SIRI / WEB", "FIRMWARE UPDATE", "C6 RADIO",
+BIG = ["CHARGER 1  TYPE", "ALL UNITS", "LIGHT", "SET CLOCK", "WI-FI", "WEB", "FIRMWARE UPDATE", "C6 RADIO",
        "FIRMWARE VERSIONS", "SETTINGS", "OUTSIDE TEMP", "SET", "AUTO DIM  (NIGHT)", "STATS", "BLUETOOTH PASSWORD",
        "CORES3 SUB UNIT", "DEVICE", "UNIT PASSWORD", "DONE"]
 JA.update({
@@ -990,3 +990,4 @@ JA.update({
 JA.update({"fit %d of %d": "合い具合 %d / %d", "TEST": "テスト"})
 JA.update({"Rests while an update is downloaded": "更新のダウンロード中は休みます"})
 JA.update({"Fit now": "合い具合", "Called from": "反応する点数", "Testing...": "テスト中..."})
+JA.update({"operate it from the phone's browser": "スマホのブラウザで操作する"})

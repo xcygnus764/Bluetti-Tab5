@@ -1032,7 +1032,7 @@ static uint32_t g_cpwCol = 0;
 static void showUpdate();
 static void showStats();
 static void showWifi();
-static void showSiri();
+static void showWeb();
 static void showZip();
 static void onMic(lv_event_t *);
 static void showMicSetup();
@@ -4373,8 +4373,7 @@ static lv_obj_t *tetherBtn(lv_obj_t *scr, int x, int y, int w, const char *t, ui
   return p;
 }
 
-// ---- on-device QR (iCloud Siri shortcut) rendered as an LVGL image ----
-static const char *SIRI_SHORTCUT_URL = "https://www.icloud.com/shortcuts/8c1cdf497e0949328f3370f88861e1ef";
+// ---- on-device QR rendered as an LVGL image ----
 EXT_RAM_BSS_ATTR static uint8_t g_qrm[64 * 64];
 static int g_qrn = 0;
 static void qrModuleCb(esp_qrcode_handle_t h) {
@@ -4420,19 +4419,21 @@ static lv_obj_t *makeQr(lv_obj_t *parent, const char *data, int scale) {
   return img;
 }
 
-// ---- SIRI / WEB screen: access URL + shortcut install QR ----
-static void showSiri() {
-  g_pendingShow = showSiri;
+// ---- WEB screen: the address for a browser and its QR ----
+static void showWeb() {
+  g_pendingShow = showWeb;
   g_screen = 2;
   lv_obj_t *scr = resetScreen();
   statusBar(scr);
   sidebar(scr, true);
-  lbl(scr, "SIRI / WEB", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  lbl(scr, "WEB", C_CYAN, &lv_font_montserrat_48, 250, 56);
+  char qu[48] = "";
 
   bool conn = bluetti_wifi_state() == BW_CONNECTED;
   if (conn) {
     char url[40];
     snprintf(url, sizeof(url), "http://%s/", bluetti_wifi_ip());
+    strcpy(qu, url);
     lbl(scr, "Open in a browser:", C_DIM, &lv_font_montserrat_28, 250, 130);
     lbl(scr, url, C_GREEN, &lv_font_montserrat_28, 250, 170);
     char host[48];
@@ -4446,6 +4447,7 @@ static void showSiri() {
     lbl(scr, "From a device on the Tab5's own Wi-Fi:", C_DIM, &lv_font_montserrat_28, 250, 130);
     char host[48];
     snprintf(host, sizeof(host), "http://%s/", bluetti_share_ip());
+    snprintf(qu, sizeof(qu), "%s", host);
     lbl(scr, host, C_GREEN, &lv_font_montserrat_28, 250, 170);
     snprintf(host, sizeof(host), "or  http://%s.local/", bluetti_web_host()[0] ? bluetti_web_host() : bluetti_tab_host());
     lbl(scr, host, C_SKY, &lv_font_montserrat_28, 250, 214);
@@ -4453,21 +4455,9 @@ static void showSiri() {
     lbl(scr, "Wi-Fi not connected (see WI-FI screen)", C_AMBER, &lv_font_montserrat_28, 250, 150);
   }
 
-  lbl(scr, "Add the Siri shortcut:", C_DIM, &lv_font_montserrat_28, 250, 290);
-  lv_obj_t *qr = makeQr(scr, SIRI_SHORTCUT_URL, 7);
-  if (qr) {
+  if (lv_obj_t *qr = qu[0] ? makeQr(scr, qu, 8) : nullptr) {
     lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 250, 334);
-  } else {
-    lbl(scr, "(QR failed)", C_AMBER, &lv_font_montserrat_28, 250, 334);
-  }
-  lbl(scr, "Scan this QR with the iPhone camera", C_LIGHT, &lv_font_montserrat_28, 640, 360);
-  lbl(scr, "-> Add Shortcut", C_LIGHT, &lv_font_montserrat_28, 640, 404);
-  lbl(scr, "-> say \"Hey Siri, dengen\"", C_LIGHT, &lv_font_montserrat_28, 640, 448);
-  {  // every phrase the Tab5 understands after "Hey Siri, dengen" (bluetti_web.cpp voice)
-    static const char *const SAY[] = {"Unit 1 ... Unit 13  (switch)", "next unit", "level  (read out)", "AC on / AC off",
-                                      "DC on / DC off", "brightness 0-10  (ext. light, 0 = off)", "light on / light off"};
-    lbl(scr, "SAY AFTER \"Hey Siri, dengen\":", C_SKY, &lv_font_montserrat_20, 760, 124);
-    for (int i = 0; i < 7; i++) lbl(scr, SAY[i], C_LIGHT, &lv_font_montserrat_20, 776, 154 + i * 28);
+    lbl(scr, "Scan this QR with the iPhone camera", C_LIGHT, &lv_font_montserrat_28, 640, 360);
   }
 
   lv_obj_t *back = panel(scr, 250, 626, 240, 64, 0x0C141B, C_PANEL_BD);
@@ -5236,7 +5226,7 @@ static void showSettings() {
     }
     row("LINK WITH OTHER TAB5s", "see and switch their units here, without any Wi-Fi", "", C_LIGHT, [](lv_event_t *) { showDpc(); });
     row("VOICE COMMAND", "speak to this Tab5: units, light, hotspot", "", C_LIGHT, [](lv_event_t *) { showMicSetup(); });
-    row("SIRI / WEB", "operate it by voice or from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showSiri(); });
+    row("WEB", "operate it from the phone's browser", "", C_LIGHT, [](lv_event_t *) { showWeb(); });
   } else if (page == SP_WIFI) {
     for (int k = 0; k < 2; k++) {
       const char *name = bluetti_wifi_saved(k);

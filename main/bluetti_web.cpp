@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "esp_http_server.h"
+#include "lwip/sockets.h"
 #include "bluetti_zip.h"
 #include <time.h>
 #include "esp_log.h"
@@ -1370,7 +1371,9 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "const one=async()=>{try{while(performance.now()-s<ms){const r=await fetch(u+(u.includes('?')?'&':'?')+'x='+Math.random(),{signal:ac.signal,cache:'no-store'});if(!r.ok)return;const d=r.body.getReader();"
        "for(;;){const v=await d.read();if(v.done)break;got+=v.value.length;const t=performance.now();if(!t0&&t-s>1500){t0=t;base=got}}}}catch(e){}};"
        "await Promise.all(Array.from({length:n},one));clearTimeout(stop);const e=performance.now();return t0&&e>t0?(got-base)*8/(e-t0):0}"
-       "async function run(){$('go').disabled=true;for(const i of 'abc')$(i).textContent='-';let a=0;$('a').textContent='測定中…';try{await fetch('/speed/net?start=1');"
+       "async function who(o){let w='';try{w=await(await fetch('/speed/c6?do=who',{headers:{'X-DP':'1'}})).text()}catch(e){}if(w=='own'||w=='?')return true;"
+       "o.textContent=(w=='phone'?'この機器は、ネットを出している iPhone 側にいます。':'この機器は、別の Wi-Fi（自宅など）につながっています。')+'Tab5 の「ネットの中継」の Wi-Fi につなぎ、このページを開き直してから測ってください。';return false}"
+       "async function run(){if(!await who($('w')))return;$('go').disabled=true;for(const i of 'abc')$(i).textContent='-';let a=0;$('a').textContent='測定中…';try{await fetch('/speed/net?start=1');"
        "for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1){$('w').textContent=j.way;break}}}catch(e){}$('a').textContent=a?mb(a):'測れませんでした';"
        "$('b').textContent='測定中…';const b=await dl('/speed/data',1,8000);$('b').textContent=b?mb(b):'測れませんでした';await nap(1500);"
        "$('c').textContent='測定中…';const c=await dl('https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/beta/bluetti-tab5.bin',3,10000);$('c').textContent=c?mb(c):'測れませんでした';"
@@ -1382,20 +1385,20 @@ static esp_err_t h_speed(httpd_req_t *req) {
        "try{await fetch('/speed/net?hold=0&on='+av(r.d0)+'&off='+av(r.d1)+'&ion='+av(r.e0)+'&ioff='+av(r.e1))}catch(e){}$('ab').disabled=$('go').disabled=false}"
        "const c6=async u=>{try{return await(await fetch('/speed/c6?do='+u,{headers:{'X-DP':'1'}})).text()}catch(e){return ''}};"
        "async function chf(){const b=$('chb'),o=$('cho');b.disabled=true;o.textContent='調べています…';let t=await c6('chfind');if(t=='ok'){for(let i=0;i<15;i++){await nap(2000);t=await c6('chsay');if(t&&t!='busy')break}}o.textContent=(t&&t!='busy')?t:'つながるまで待って、もう一度押してください';b.disabled=false}"
-       "async function det(){const B=['cb','go','ab','sw'];B.forEach(i=>$(i).disabled=true);const o=$('co');o.textContent='';const add=t=>o.textContent+=t+'\\n';const s=await c6('start');"
-       "if(s!='ok'){add(s=='old'?'C6 のプログラムが古いので測れません（C6 RADIO で 2.13.83 を書き込んでください）':'C6 から答えがありません');B.forEach(i=>$(i).disabled=false);return}"
+       "async function det(){if(!await who($('co')))return;const B=['cb','go','ab','sw'];B.forEach(i=>$(i).disabled=true);const o=$('co');o.textContent='';const add=t=>o.textContent+=t+'\\n';const s=await c6('start');"
+       "if(s!='ok'){add(s=='old'?'C6 のプログラムが古いので測れません（C6 RADIO で 2.13.84 を書き込んでください）':'C6 から答えがありません');B.forEach(i=>$(i).disabled=false);return}"
        "add('測定中（約 1 分）…');let r='';const one=async(t,w,f)=>{await c6('start');const k=Math.round(await f());r+='■ '+t+'　'+mb(k)+'\\n'+await c6('tell&what='+w+'&k='+k)+'\\n\\n';o.textContent=r;await nap(1500)};"
        "await one('Tab5 → この機器',1,()=>dl('/speed/data',1,7000));await one('インターネット → この機器',2,()=>dl(BIN,3,9000));"
-       "await one('インターネット → Tab5',3,async()=>{let a=0;try{await fetch('/speed/net?start=1');for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1)break}}catch(e){}return a});"
+       "await one('インターネット → Tab5（Tab5 自身の受信。中継の速さとは別）',3,async()=>{let a=0;try{await fetch('/speed/net?start=1');for(let i=0;i<40;i++){await nap(1000);const j=await(await fetch('/speed/net')).json();a=j.kbps;if(j.state!=1)break}}catch(e){}return a});"
        "add('おわり');B.forEach(i=>$(i).disabled=false)}"
-       "async function sweep(){const B=['cb','go','ab','sw','sb'];B.forEach(i=>$(i).disabled=true);const o=$('so');"
+       "async function sweep(){if(!await who($('so')))return;const B=['cb','go','ab','sw','sb'];B.forEach(i=>$(i).disabled=true);const o=$('so');"
        "if(await c6('start')!='ok'){o.textContent='C6 から答えがありません';B.forEach(i=>$(i).disabled=false);return}let r='',S=[];"
        "const one=async(t,m,w,wait)=>{o.textContent=r+t+' 準備中…';await c6('calm'+m);await nap(wait);const st=await c6('calm');r+=t+'（'+st+'）\\n';o.textContent=r+'測定中…';"
        "await c6('start');const k=Math.round(await dl('/speed/data',1,7000));r+='　Tab5 → この機器　'+mb(k)+'　'+await c6('tell&what='+w+'&k='+k)+'\\n';o.textContent=r+'測定中…';await nap(1000);"
        "await c6('start');const g=Math.round(await dl(BIN,3,10000));r+='　ネット → この機器　'+mb(g)+'　'+await c6('tell&what='+(w+1)+'&k='+g)+'\\n'};"
        "await one('① ふだん',0,12,1500);await one('② BT テザリングを待機',1,14,9000);await one('③ BT テザリングを切る',2,16,5000);await one('④ ③＋BLUETTI もゆっくり',3,18,5000);await one('⑤ ふだん（2 回目）',0,20,15000);"
        "o.textContent=r+'おわり';B.forEach(i=>$(i).disabled=false)}"
-       "async function bw(n){if(!confirm('Tab5 を再起動して、電波の設定を切り替えますか？'))return;$('co').textContent=await c6('bw'+n)=='ok'?'再起動しています。1 分ほどたって Wi-Fi がつながったら、もう一度「くわしく測る」を押してください':'切り替えできませんでした'}</script><p><a href='/'>戻る</a></p></body></html>";
+       "async function bw(n){if(!confirm('Tab5 を再起動して、電波の設定を切り替えますか？'))return;const o=$('co');if(await c6('bw'+n)!='ok'){o.textContent='切り替えできませんでした';return}o.textContent='再起動しています（約 1 分）。Tab5 の Wi-Fi につながると、このページは自動で開き直します';o.scrollIntoView();await nap(20000);for(;;){await nap(3000);const ac=new AbortController(),t=setTimeout(()=>ac.abort(),4000);try{const r=await fetch('/speed/c6?do=who',{headers:{'X-DP':'1'},signal:ac.signal,cache:'no-store'});if(r.ok&&await r.text()=='own'){location.reload();return}}catch(e){}clearTimeout(t)}}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
 extern "C" int bluetti_antenna(int how);  // main.cpp
@@ -1409,6 +1412,18 @@ void bluetti_web_tick(void) {  // about once a second: the page was closed in th
 }
 // The C6 in numbers: ?do=start | tell&what=1..4&k=<kbps the device measured> | rest (dongle) | ant0 | ant2 (antenna switch held / as before) | bw40 | bw20 | bwax (restarts).
 // Only from our own page: the extra header keeps other sites out.
+static const char *speed_who(httpd_req_t *req) {  // which way does this device come in?
+  sockaddr_storage a = {};
+  socklen_t n = sizeof(a);
+  if (getpeername(httpd_req_to_sockfd(req), (sockaddr *)&a, &n) != 0) return "?";
+  uint32_t ip = 0;
+  if (a.ss_family == AF_INET) ip = ntohl(((sockaddr_in *)&a)->sin_addr.s_addr);
+#if CONFIG_LWIP_IPV6
+  else if (a.ss_family == AF_INET6) { const uint8_t *b = ((sockaddr_in6 *)&a)->sin6_addr.s6_addr; ip = (uint32_t)b[12] << 24 | b[13] << 16 | b[14] << 8 | b[15]; }
+#endif
+  if (ip >> 8 == ntohl(esp_ip4addr_aton(bluetti_share_ip())) >> 8) return "own";
+  return ip >> 8 == 0xAC140A ? "phone" : "other";  // 172.20.10.x: the iPhone that gives the net
+}
 static esp_err_t h_speedc6(httpd_req_t *req) {
   char q[64] = "", d[8] = "", v[12], x[4] = "";
   httpd_req_get_url_query_str(req, q, sizeof(q));
@@ -1416,6 +1431,7 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
   httpd_resp_set_type(req, "text/plain; charset=utf-8");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   if (httpd_req_get_hdr_value_str(req, "X-DP", x, sizeof(x)) != ESP_OK) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "header");
+  if (!strcmp(d, "who")) return httpd_resp_sendstr(req, speed_who(req));
   if (!strcmp(d, "start")) return httpd_resp_sendstr(req, bluetti_c6_stat_start() ? "ok" : bluetti_c6_stat_ok() ? "busy" : "old");
   if (!strcmp(d, "rest") || !strcmp(d, "back")) {
     bluetti_dongle_quiet(d[0] == 'r' ? 20 : 0);
@@ -1521,9 +1537,9 @@ static esp_err_t h_speedc6(httpd_req_t *req) {
            "C6 の忙しさ %u%%（Wi-Fi %u、送り %u、受け %u、線 %u、ほか %u）\n"
            "送信バッファの空き待ち %u%%（%u 回、あきらめ %u）\n"
            "電波で送っていた時間 %s、1 回にまとめた数 %u.%u 個、送り直し %u%%\n"
-           "送信バッファ %u 個、C6 のメモリ残り %u KB（最低 %u KB）、電波 %d / %d dBm、%u MHz、この機器は Wi-Fi %d、%u パケット",
+           "送信バッファ %u 個、C6 のメモリ残り %u KB（最低 %u KB）、電波 %d / %d dBm、%u MHz、つながっている機器：%s、%u パケット",
            (unsigned)(s.idle > 1000 ? 0 : (1000 - s.idle) / 10), (unsigned)s.wifi / 10, (unsigned)s.recv / 10, (unsigned)s.send / 10, (unsigned)s.sdio / 10, (unsigned)s.other / 10, wt, (unsigned)s.waited, (unsigned)s.dropped, as,
-           agg10 / 10, agg10 % 10, rty, (unsigned)s.tx_num, (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (int)s.ap_rssi, (int)s.sta_rssi, (unsigned)s.ap_bw, s.ap_phy & 8 ? 6 : 4, n);
+           agg10 / 10, agg10 % 10, rty, (unsigned)s.tx_num, (unsigned)s.free_b / 1024, (unsigned)s.min_b / 1024, (int)s.ap_rssi, (int)s.sta_rssi, (unsigned)s.ap_bw, !s.ap_phy ? "なし" : s.ap_phy & 8 ? "Wi-Fi 6" : "Wi-Fi 4", n);
   return httpd_resp_sendstr(req, o);
 }
 static esp_err_t h_speednet(httpd_req_t *req) {

@@ -1781,10 +1781,7 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   g_cgShownSig = cgSig(L);
   snprintf(t, sizeof(t), "Unit %d  Charger 2", cur + 1);
   lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, mx, 71);
-  if (!live) snprintf(t, sizeof(t), "CONN");
-  else if (L.soc >= 0) snprintf(t, sizeof(t), "BATTERY %d%%", L.soc);
-  else snprintf(t, sizeof(t), "NO BATTERY");
-  lv_obj_t *st = lbl(scr, t, live ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
+  lv_obj_t *st = lbl(scr, live ? "CONNECTED" : "CONN", live ? C_GREEN : C_AMBER, &lv_font_montserrat_28, 0, 0);
   lv_obj_align(st, LV_ALIGN_TOP_RIGHT, -12, 84);
   // left: inputs
   snprintf(big, sizeof(big), "%d W", L.cgSolarW);
@@ -1819,7 +1816,12 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   cgBox(scr, 940, 134, 337, 150, C_GREEN, "PPS (CHG)", big, sub);
   snprintf(big, sizeof(big), "%+d W", L.cgBatW);
   snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgBatDV / 10.0f, L.cgBatW > 5 ? "charging" : L.cgBatW < -5 ? "discharging" : "idle");
+  if (L.soc < 0) snprintf(sub, sizeof(sub), "NO BATTERY");
   cgBox(scr, 940, 300, 337, 150, 0xC58CFF, "BATTERY PORT", big, sub);
+  if (live && L.soc >= 0) {  // the % is the expansion battery's on this port (masapp 2026-12-25)
+    snprintf(t, sizeof(t), "%d%%", L.soc);
+    lbl(scr, t, C_GREEN, &lv_font_montserrat_28, 940 + 18, 300 + 62);
+  }
   // arrows: which way the power flows now
   cgArrow(scr, 562, 214, L.cgSolarW > 5 ? 1 : 0, C_AMBER);
   cgArrow(scr, 562, 356, L.cgAltW > 5 ? 1 : L.cgAltW < -5 ? -1 : 0, C_AMBER);
@@ -3021,7 +3023,8 @@ static void showOverview() {
         continue;
       }
       char soc[16];
-      snprintf(soc, sizeof(soc), "%d%%", ru.soc);
+      if (ru.soc >= 0) snprintf(soc, sizeof(soc), "%d%%", ru.soc);
+      else snprintf(soc, sizeof(soc), "--");  // a Charger 2 without a battery on its BAT port
       int in = ru.acIn + ru.dcIn, out = ru.acOut + ru.dcOut;
       lbl(c, soc, in > 0 ? C_GREEN : (ru.soc <= 15 ? C_AMBER : C_LIGHT), &lv_font_montserrat_48, 24, 66);
       lv_obj_t *sl = lbl(c, in > 0 ? "CHG" : out > 0 ? "DISCHG" : "STANDBY", in > 0 ? C_GREEN : out > 0 ? C_AMBER : C_DIM,

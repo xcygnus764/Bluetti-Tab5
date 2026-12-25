@@ -2096,7 +2096,9 @@ static void poll_one_charger(Link &lk) {
   }
   if (okS) {
     int soc = bluetti::u16(s, 15584, 15584);
-    v.soc = (soc >= 0 && soc <= 100) ? soc : -1;  // 0xFFFF = no station reported
+    // It is the expansion battery on the BAT port, not the station on PPS (masapp 2026-12-25:
+    // nothing there, 0 % in the BLUETTI app too). 0 with no pack voltage and no watts: none.
+    v.soc = (soc > 0 && soc <= 100) || (soc == 0 && (v.cgBatDV >= 400 || abs(v.cgBatW) > 5)) ? soc : -1;
   }
   if (okC) {
     bool on, silent;

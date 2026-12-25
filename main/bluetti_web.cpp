@@ -171,7 +171,7 @@ static std::string sayStatus(int i) {
   bluetti_live_t L;
   bluetti_ble_get_live(i, &L);
   if (!L.connected) return stationName(i) + " に接続していません";
-  std::string t = stationName(i) + "、残量 " + std::to_string(L.soc) + " パーセント。";
+  std::string t = stationName(i) + "、" + (L.soc >= 0 ? "残量 " + std::to_string(L.soc) + " パーセント。" : std::string("電池なし。"));
   float rem = ui_remwh(i);
   if (rem >= 0) t += "残り約 " + std::to_string((int)(rem + 0.5f)) + " ワットアワー。";
   t += std::string("AC は") + (L.acOn ? "オン" : "オフ");
@@ -233,7 +233,7 @@ static std::string childName(int code) {
 static std::string childSay(int code) {
   dpc_unit_t u;
   if (!childUnit(code, &u) || !u.connected) return childName(code) + " はつながっていません";
-  std::string t = childName(code) + "、残量 " + std::to_string(u.soc) + " パーセント。";
+  std::string t = childName(code) + "、" + (u.soc >= 0 ? "残量 " + std::to_string(u.soc) + " パーセント。" : std::string("電池なし。"));
   t += std::string("AC は") + (u.ac > 0 ? "オン" : "オフ");
   if (u.ac > 0) t += "、出力 " + std::to_string(u.acOut) + " ワット";
   t += std::string("。DC は") + (u.dc > 0 ? "オン" : "オフ");
@@ -421,7 +421,7 @@ static esp_err_t h_root(httpd_req_t *req) {
     bluetti_ble_get_live(k, &L);
     std::string q = "&st=" + std::to_string(k + 1);
     h += "<p><b>" + std::to_string(k + 1) + "号機 " + modelOf(k) + "</b> " +
-         (L.connected ? std::to_string(L.soc) + "% ・入力 " + std::to_string(L.acIn + L.dcIn) + "W ・出力 " +
+         (L.connected ? (L.soc >= 0 ? std::to_string(L.soc) : std::string("-")) + "% ・入力 " + std::to_string(L.acIn + L.dcIn) + "W ・出力 " +
                             std::to_string(L.acOut + L.dcOut) + "W"
                       : std::string("（つながっていません）")) +
          "<br><a href='/api/ac?on=" + (L.acOn ? "0" : "1") + q + "'>AC " + (L.acOn ? "オン → オフ" : "オフ → オン") +
@@ -444,7 +444,7 @@ static esp_err_t h_root(httpd_req_t *req) {
       for (int j = 0; j < nu; j++) {
         std::string q = "&c=" + std::to_string(num) + "&st=" + std::to_string(u[j].st);
         h += "<p><b>子機" + std::to_string(num) + "-" + std::to_string(u[j].st) + " " + u[j].model + "</b> " +
-             (u[j].connected ? std::to_string(u[j].soc) + "% ・入力 " + std::to_string(u[j].acIn + u[j].dcIn) +
+             (u[j].connected ? (u[j].soc >= 0 ? std::to_string(u[j].soc) : std::string("-")) + "% ・入力 " + std::to_string(u[j].acIn + u[j].dcIn) +
                                    "W ・出力 " + std::to_string(u[j].acOut + u[j].dcOut) + "W"
                              : std::string("（つながっていません）")) +
              "<br><a href='/api/ac?on=" + (u[j].ac > 0 ? "0" : "1") + q + "'>AC " +
@@ -826,7 +826,7 @@ static esp_err_t h_stats(httpd_req_t *req) {
     bluetti_ble_get_live(i, &L);
     float rem = ui_remwh(i);
     int cap = bluetti_ble_slot_cap_wh(i);
-    h += "<tr><td>" + stationName(i) + "</td><td>" + std::to_string(L.soc) + "%</td><td>" +
+    h += "<tr><td>" + stationName(i) + "</td><td>" + (L.soc >= 0 ? std::to_string(L.soc) : std::string("-")) + "%</td><td>" +
          (rem >= 0 ? std::to_string((int)rem) : std::string("-")) + "</td><td>" + std::to_string(cap) +
          "</td><td>" + std::to_string(L.acIn + L.dcIn) + "</td><td>" + std::to_string(L.acOut + L.dcOut) +
          "</td></tr>";

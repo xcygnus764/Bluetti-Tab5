@@ -22,11 +22,15 @@ int main() {
   out("サブ1の2号機のACを消して", 2, true, false, 'C', 1); out("タブ2の1号機、ACオン", 1, true, true, 'T', 2); out("２号機のＡＣを止めて", 2, true, false); out("三号機のacをonにして", 3, true, true);
   out("2ごうきのAC切って", 2, true, false);
   is("全部のACを切って", K::OUT_ALL);
+  out("2番のDCオン", 2, false, true); out("2番目のDCつけて", 2, false, true); out("二台目のDCつけて", 2, false, true); out("2号のDCをオン", 2, false, true); out("ACを1号機だけ切って", 1, true, false); out("1号機のAC電源を落としといて", 1, true, false);
+  out("1号機のコンセント切って", 1, true, false); out("3号機のシガーつけて", 3, false, true); out("1号機のACを使えるようにして", 1, true, true); out("サブ1の2番のAC切って", 2, true, false, 'C', 1);
+  is("2のDCオン", K::NONE); is("AC2をオン", K::NONE); is("ACを5分後に切って", K::NONE); is("1号機のACを10分後に切って", K::NONE); is("1号機切って", K::NONE); is("1号機の電源切って", K::NONE); is("次の号機のAC切って", K::NONE); is("全号機のACオフ", K::OUT_ALL);
+  is("明るさを半分に", K::LIGHT, 5); is("真っ暗にして", K::LIGHT, 0); is("3号機の充電どう？", K::STATUS, -1, 3);
   is("1号機のAC切らないで", K::NONE); is("ACオンオフ", K::NONE); is("ACとDCを切って", K::NONE); is("1号機と2号機のAC切って", K::NONE); is("号機のACを切って", K::NONE); is("AC", K::NONE);
   is("全部切って", K::NONE); is("切って", K::NONE); is("ご視聴ありがとうございました", K::NONE); is("", K::NONE); is("サブのACを切って", K::NONE); is("1号機の全部のACを切って", K::NONE);
   is("明るさ5", K::LIGHT, 5); is("明るさを10にして", K::LIGHT, 10); is("明るさ八", K::LIGHT, 8); is("照明を消して", K::LIGHT, 0); is("消灯", K::LIGHT, 0); is("電気つけて", K::LIGHT, -1); is("ライトをつけて", K::LIGHT, -1); is("明るさ0", K::LIGHT, 0); is("明るさ50", K::NONE);
   is("もっと明るくして", K::LIGHT_STEP, 1); is("少し暗く", K::LIGHT_STEP, -1); is("1号機のライトをつけて", K::NONE);
-  is("残量は？", K::STATUS); is("3号機の残りは何パーセント", K::STATUS, -1, 3); is("2号機", K::SHOW, -1, 2); is("次の号機", K::NONE); is("次", K::NEXT);
+  is("残量は？", K::STATUS); is("3号機の残りは何パーセント", K::STATUS, -1, 3); is("2号機", K::SHOW, -1, 2); is("次の号機", K::NEXT); is("次", K::NEXT);
   { SayCmd c = say_parse("テザリングをオンにして"); CK(c.kind == K::HOT && c.on); c = say_parse("インターネット共有を切って"); CK(c.kind == K::HOT && !c.on); c = say_parse("テザリング"); CK(c.kind == K::HOT && c.on); }
   std::string s;
   CK(say_json("{\"text\":\" 1号機のAC\",\"x\":1}", &s) && s == " 1号機のAC"); CK(say_json("{\"text\": \"\\u0041C\\u5207\\u3063\\u3066 \\\"a\\\"\"}", &s) && s == "AC切って \"a\""); CK(!say_json("{\"error\":1}", &s) && !say_json("{\"text\":\"abc", &s) && !say_json("{\"text\":\"\\u12", &s));

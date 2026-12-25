@@ -28,7 +28,7 @@ static inline std::string say_norm(std::string t) {
   static const char *const R[][2] = {
       {"０", "0"}, {"１", "1"}, {"２", "2"}, {"３", "3"}, {"４", "4"}, {"５", "5"}, {"６", "6"}, {"７", "7"}, {"８", "8"}, {"９", "9"},
       {"Ａ", "A"}, {"Ｃ", "C"}, {"Ｄ", "D"}, {" ", ""}, {"　", ""}, {"、", ""}, {"。", ""}, {",", ""}, {".", ""}, {"！", ""}, {"!", ""}, {"？", ""}, {"?", ""}, {"・", ""},
-      {"エーシー", "AC"}, {"エイシー", "AC"}, {"エーシ", "AC"}, {"えーしー", "AC"}, {"交流", "AC"}, {"ディーシー", "DC"}, {"ディシー", "DC"}, {"デーシー", "DC"}, {"デイシー", "DC"}, {"でぃーしー", "DC"}, {"直流", "DC"},
+      {"エーシー", "AC"}, {"エイシー", "AC"}, {"エーシ", "AC"}, {"えーしー", "AC"}, {"交流", "AC"}, {"コンセント", "AC"}, {"シガーソケット", "DC"}, {"シガー", "DC"}, {"ディーシー", "DC"}, {"ディシー", "DC"}, {"デーシー", "DC"}, {"デイシー", "DC"}, {"でぃーしー", "DC"}, {"直流", "DC"},
       {"ac", "AC"}, {"Ac", "AC"}, {"dc", "DC"}, {"Dc", "DC"}, {"BC", "DC"},
       {"号器", "号機"}, {"合機", "号機"}, {"合気", "号機"}, {"号期", "号機"}, {"号記", "号機"}, {"合計機", "号機"}, {"ごうき", "号機"}, {"ゴウキ", "号機"}, {"号車", "号機"}, {"番機", "号機"},
       {"転倒", "点灯"}, {"店頭", "点灯"}, {"商店", "消灯"}, {"サブ", "子機"}, {"さぶ", "子機"}, {"こき", "子機"}, {"タブ", "タブ"}, {"たぶ", "タブ"}, {"Tab5の", "タブ"}, {"T", "タブ"}};
@@ -61,19 +61,35 @@ static inline SayCmd say_parse(const std::string &text) {
   const std::string t = say_norm(text);
   // "切らないで", "オフにしない": never guessed at
   if (say_has(t, {"ないで", "しない", "らない", "やめて", "やめろ", "取り消", "キャンセル"})) return c;
-  const bool off = say_has(t, {"オフ", "おふ", "OFF", "Off", "off", "切", "きって", "止め", "とめて", "停止", "消"}) || say_has(t, {"けして"});
-  const bool on = say_has(t, {"オン", "おん", "ON", "On", "on", "入れ", "いれて", "点け", "付け", "つけ", "点灯", "開始"});
+  const bool off = say_has(t, {"オフ", "おふ", "OFF", "Off", "off", "切", "きって", "止め", "とめて", "停止", "消", "落と", "おとし", "オフ"}) || say_has(t, {"けして"});
+  const bool on = say_has(t, {"オン", "おん", "ON", "On", "on", "入れ", "いれて", "点け", "付け", "つけ", "点灯", "開始", "使えるように", "起動"});
   if (size_t p = t.find("子機"); p != std::string::npos) { c.dev = 'C'; c.devNo = say_numAfter(t, p + 6); }
   else if (size_t q = t.find("タブ"); q != std::string::npos) { c.dev = 'T'; c.devNo = say_numAfter(t, q + 6); }
   if (c.dev && c.devNo < 1) return SayCmd();
-  int marks = 0;
-  for (size_t p = 0; (p = t.find("号機", p)) != std::string::npos; p += 6) {
+  // "2号機", "2号", "2番", "2番目", "2台目": all name a unit
+  int marks = 0, digits = 0;
+  bool open = false;  // "号機" without a number
+  for (size_t p = 0; p + 2 < t.size(); p++) {
+    const bool go = !t.compare(p, 3, "号"), ban = !t.compare(p, 3, "番"), dai = !t.compare(p, 6, "台目");
+    if (!go && !ban && !dai) continue;
     const int n = say_numBefore(t, p);
-    if (n < 1) return SayCmd();  // a unit was named, but which?
+    if (n < 1) {
+      const bool all = p >= 3 && !t.compare(p - 3, 3, "全");
+      if (go && !all) open = true;
+      continue;
+    }
     if (marks && n != c.unit) return SayCmd();  // two units: not guessed at
     c.unit = n;
     marks++;
+    if (p > 0 && t[p - 1] >= '0' && t[p - 1] <= '9') digits++;
   }
+  if (open && !marks) {
+    if (say_has(t, {"次", "つぎ"}) && !on && !off) { c.kind = SayCmd::NEXT; return c; }
+    return SayCmd();  // a unit was named, but which?
+  }
+  if (c.dev) for (size_t p = t.find(c.dev == 'C' ? "子機" : "タブ") + 6; p < t.size() && t[p] >= '0' && t[p] <= '9'; p++) if (p + 1 >= t.size() || t[p + 1] < '0' || t[p + 1] > '9') digits++;
+  int groups = 0;
+  for (size_t p = 0; p < t.size(); p++) if (t[p] >= '0' && t[p] <= '9' && (p == 0 || t[p - 1] < '0' || t[p - 1] > '9')) groups++;
   const bool ac = t.find("AC") != std::string::npos, dc = t.find("DC") != std::string::npos;
   if (say_has(t, {"テザリング", "デザリング", "インターネット共有", "ホットスポット"})) {
     if (on && off) return SayCmd();
@@ -83,6 +99,7 @@ static inline SayCmd say_parse(const std::string &text) {
   }
   if (ac || dc) {
     if (ac && dc) return SayCmd();
+    if (groups > digits) return SayCmd();  // a number that names no unit: never the one on the screen instead
     if (on == off) {
       if (!on && say_has(t, {"残", "何", "状態"})) { c.kind = SayCmd::STATUS; return c; }
       return SayCmd();
@@ -94,7 +111,7 @@ static inline SayCmd say_parse(const std::string &text) {
     c.on = on;
     return c;
   }
-  if (say_has(t, {"明るさ", "照明", "ライト", "明かり", "あかり", "電気", "点灯", "消灯", "明るく", "暗く"})) {
+  if (say_has(t, {"明るさ", "照明", "ライト", "明かり", "あかり", "電気", "点灯", "消灯", "明るく", "暗く", "真っ暗"})) {
     if (marks) return SayCmd();  // the light on the units themselves is not switched this way
     c = SayCmd();
     size_t p = std::string::npos;
@@ -107,14 +124,15 @@ static inline SayCmd say_parse(const std::string &text) {
     if (n >= 0 && n <= 10) { c.kind = SayCmd::LIGHT; c.level = n; }
     else if (n > 10) return SayCmd();
     else if (say_has(t, {"最大", "全開"})) { c.kind = SayCmd::LIGHT; c.level = 10; }
-    else if (off && !on) { c.kind = SayCmd::LIGHT; c.level = 0; }
+    else if (say_has(t, {"半分"})) { c.kind = SayCmd::LIGHT; c.level = 5; }
+    else if ((off && !on) || say_has(t, {"真っ暗"})) { c.kind = SayCmd::LIGHT; c.level = 0; }
     else if (say_has(t, {"明るく"})) { c.kind = SayCmd::LIGHT_STEP; c.level = 1; }
     else if (say_has(t, {"暗く"})) { c.kind = SayCmd::LIGHT_STEP; c.level = -1; }
     else if (on && !off) c.kind = SayCmd::LIGHT;
     return c;
   }
   if (on || off) return SayCmd();  // on / off of what?
-  if (say_has(t, {"残量", "残り", "ざんりょう", "バッテリー", "電池", "パーセント", "%", "状態", "どのくらい"})) { c.kind = SayCmd::STATUS; return c; }
+  if (say_has(t, {"残量", "残り", "ざんりょう", "バッテリー", "電池", "パーセント", "%", "状態", "どのくらい", "どれくらい", "どれぐらい", "充電"})) { c.kind = SayCmd::STATUS; return c; }
   if (marks || (c.dev && c.devNo > 0)) { c.kind = SayCmd::SHOW; return c; }
   if (say_has(t, {"次", "つぎ"})) { c.kind = SayCmd::NEXT; return c; }
   return SayCmd();

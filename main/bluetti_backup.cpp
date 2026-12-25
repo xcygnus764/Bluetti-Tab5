@@ -39,7 +39,7 @@ static const Entry ENTRIES[] = {
     {"btslots", "s11", 'b'}, {"btlock", "l11", 'i'}, {"btroute", "r11", 'i'}, {"benergy", "u11", 'b'},
     {"btslots", "s12", 'b'}, {"btlock", "l12", 'i'}, {"btroute", "r12", 'i'}, {"benergy", "u12", 'b'},
     {"tab", "no", 'i'},          // which Tab5 this is, of several
-    {"voice", "auto", 'i'}, {"voice", "vol", 'i'}, {"voice", "from", 'i'}, {"voice", "to", 'i'},
+    {"voice", "auto", 'i'}, {"voice", "which", 'i'}, {"voice", "vol", 'i'}, {"voice", "from", 'i'}, {"voice", "to", 'i'},
     {"logsend", "nick", 's'},   // the nickname the logs are sent under
     {"uisettings", "lang", 'i'},  // screen language
     {"uisettings", "hicon", 'i'},  // text contrast

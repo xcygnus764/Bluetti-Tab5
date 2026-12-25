@@ -4,7 +4,10 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-bool bluetti_voice_have(void);
+bool bluetti_voice_have(void);             // the chosen voice is on the SD card
+bool bluetti_voice_has(int k);             // 0: the owner's own voice, 1: a machine voice
+int bluetti_voice_which(void);
+void bluetti_voice_set_which(int k);
 bool bluetti_voice_play(const char *why);  // false: nothing recorded, or playing already
 bool bluetti_voice_busy(void);
 int64_t bluetti_voice_at(void);            // ms since the start when it was last played, 0 = never
@@ -15,5 +18,5 @@ void bluetti_voice_set_vol(int pct);
 void bluetti_voice_hours(int *from, int *to);  // quiet hours for playing by itself
 void bluetti_voice_set_hours(int from, int to);
 bool bluetti_voice_quiet(void);            // now
-bool bluetti_voice_save(const int16_t *pcm, size_t n);  // 48 kHz mono
-void bluetti_voice_delete(void);
+bool bluetti_voice_save(int k, const int16_t *pcm, size_t n);  // 48 kHz mono
+void bluetti_voice_delete(void);           // the own recording

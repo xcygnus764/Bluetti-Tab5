@@ -1603,6 +1603,8 @@ static esp_err_t h_voicepage(httpd_req_t *req) {
       bluetti_voice_hours(&a, &b);
       bluetti_voice_set_hours(num("a", a), num("b", b));
       bluetti_voice_set_vol(num("vol", bluetti_voice_vol()));
+      const int w = num("w", bluetti_voice_which());
+      if (w != bluetti_voice_which() && bluetti_voice_has(w)) bluetti_voice_set_which(w);
       const int on = num("auto", bluetti_voice_auto());
       if ((on == 1) != bluetti_voice_auto()) bluetti_voice_set_auto(on == 1 && bluetti_voice_have());
       return httpd_resp_sendstr(req, "ok");
@@ -1611,30 +1613,35 @@ static esp_err_t h_voicepage(httpd_req_t *req) {
   }
   int a, b;
   bluetti_voice_hours(&a, &b);
-  const bool have = bluetti_voice_have();
+  const bool have = bluetti_voice_have(), own = bluetti_voice_has(0), mac = bluetti_voice_has(1);
+  const int which = bluetti_voice_which();
   std::string h = PAGE_HEAD;
   h += "<h2>Siri に声で頼む</h2><p>録音した「Hey Siri、インターネット共有をオンにして」を Tab5 のスピーカーから流し、眠っている iPhone のテザリングを起こします（試験）。</p>";
-  h += std::string("<p>録音：<b>") + (have ? "あり" : "まだありません") + "</b></p>";
-  h += "<h3>1. 録音を入れる</h3><p>ボイスメモなどで録音し、「ファイル」に保存してから選んでください（10 秒まで）。</p>"
-       "<p><input type=file id=f accept='audio/*,video/*,.m4a'></p><button class=b onclick=up()>Tab5 に入れる</button>";
+  h += std::string("<p>自分の声：<b>") + (own ? "あり" : "なし") + "</b>　機械の声：<b>" + (mac ? "あり" : "なし") + "</b>　使う声：<b>" + (!have ? "-" : which ? "機械の声" : "自分の声") + "</b></p>";
+  h += "<h3>1. 声を入れる</h3><p><b>自分の声</b>（おすすめ。「Hey Siri」は本人の声に反応します）<br>ボイスメモなどで録音し、「ファイル」に保存してから選んでください（10 秒まで）。</p>"
+       "<p><input type=file id=f accept='audio/*,video/*,.m4a'></p><button class=b onclick=up()>Tab5 に入れる</button>"
+       "<p><b>機械の声</b>（録音しなくてよい。「Hey Siri」に反応しないことがあります）<br><select id=mv><option value=1>女性の声<option value=2>女性の声・ゆっくり<option value=3>低い声</select></p>"
+       "<button class=b onclick=mac()>この声を入れる</button>";
   if (have) {
     h += "<h3>2. 試す</h3><button class=b onclick=\"go('play','流しました。90 秒のあいだ iPhone の Wi-Fi を探します')\">いま流す</button>"
-         "<h3>3. 設定</h3><p>自動で流す（iPhone の Wi-Fi が見つからないとき、最大 3 回）<br><select id=au><option value=0>しない<option value=1";
+         "<h3>3. 設定</h3><p>使う声 <select id=wh><option value=0>自分の声<option value=1" + std::string(which ? " selected" : "") + ">機械の声</select></p><p>自動で流す（iPhone の Wi-Fi が見つからないとき、最大 3 回）<br><select id=au><option value=0>しない<option value=1";
     h += std::string(bluetti_voice_auto() ? " selected" : "") + ">する</select></p><p>自動で流さない時間 <input id=qa type=number min=0 max=23 style='width:4em' value=" + std::to_string(a) +
          "> 時から <input id=qb type=number min=0 max=23 style='width:4em' value=" + std::to_string(b) + "> 時まで</p><p>音量 <input id=vo type=number min=30 max=100 style='width:4em' value=" +
-         std::to_string(bluetti_voice_vol()) + "> （30〜100）</p><button class=b onclick=st()>保存</button> <button class=b onclick=\"if(confirm('録音を消しますか？'))go('del','消しました').then(()=>location.reload())\">録音を消す</button>";
+         std::to_string(bluetti_voice_vol()) + "> （30〜100）</p><button class=b onclick=st()>保存</button> <button class=b onclick=\"if(confirm('自分の声の録音を消しますか？'))go('del','消しました').then(()=>location.reload())\">自分の声を消す</button>";
   }
-  h += "<p id=m style='white-space:pre-wrap'></p><p class=s>録音はこの Tab5 の SD カードだけに置きます。ログや設定のバックアップには入りません。</p>"
+  h += "<p id=m style='white-space:pre-wrap'></p><p class=s>機械の声：HTS Voice \"Mei\"（名古屋工業大学、<a href=https://creativecommons.org/licenses/by/3.0/>CC BY 3.0</a>）を Open JTalk で合成。録音はこの Tab5 の SD カードだけに置きます。ログや設定のバックアップには入りません。</p>"
        "<script>const $=i=>document.getElementById(i),say=t=>$('m').textContent=t;"
        "const get=async u=>{const r=await fetch('/voice?do='+u,{headers:{'X-DP':'1'},cache:'no-store'});return await r.text()=='ok'};"
        "async function go(d,t){let ok=false;try{ok=await get(d)}catch(e){}say(ok?t:'できませんでした')}"
-       "function st(){return go('set&a='+$('qa').value+'&b='+$('qb').value+'&vol='+$('vo').value+'&auto='+$('au').value,'保存しました')}"
+       "function st(){return go('set&a='+$('qa').value+'&b='+$('qb').value+'&vol='+$('vo').value+'&auto='+$('au').value+'&w='+$('wh').value,'保存しました').then(()=>setTimeout(()=>location.reload(),1000))}"
        "function pcm(x){let p=0;for(const v of x)p=Math.max(p,Math.abs(v));if(p<0.005)return null;let a=0,b=x.length-1;const t=p*0.04;while(a<b&&Math.abs(x[a])<t)a++;while(b>a&&Math.abs(x[b])<t)b--;"
        "a=Math.max(0,a-7200);b=Math.min(x.length,b+7200);const o=new Int16Array(b-a),g=0.95/p;for(let i=a;i<b;i++)o[i-a]=Math.max(-32767,Math.min(32767,Math.round(x[i]*g*32767)));return o}"
-       "async function up(){const f=$('f').files[0];if(!f){say('先に録音のファイルを選んでください');return}say('変換しています…');let o;try{const A=window.AudioContext||window.webkitAudioContext,O=window.OfflineAudioContext||window.webkitOfflineAudioContext;"
-       "const c=new A(),s=await c.decodeAudioData(await f.arrayBuffer());c.close();if(s.duration>30){say('長すぎます。10 秒までにしてください');return}const r=new O(1,Math.ceil(s.duration*48000),48000),n=r.createBufferSource();n.buffer=s;n.connect(r.destination);n.start();"
+       "async function up(){const f=$('f').files[0];if(!f){say('先に録音のファイルを選んでください');return}await put(0,()=>f.arrayBuffer())}"
+       "function mac(){return put(1,async()=>{const r=await fetch('https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/voice/siri'+$('mv').value+'.m4a');if(!r.ok)throw 0;return r.arrayBuffer()})}"
+       "async function put(k,src){say('変換しています…');let d,o;try{d=await src()}catch(e){say(k?'声を取りに行けませんでした。インターネットにつながっているか確かめてください':'このファイルは読めませんでした');return}try{const A=window.AudioContext||window.webkitAudioContext,O=window.OfflineAudioContext||window.webkitOfflineAudioContext;"
+       "const c=new A(),s=await c.decodeAudioData(d);c.close();if(s.duration>30){say('長すぎます。10 秒までにしてください');return}const r=new O(1,Math.ceil(s.duration*48000),48000),n=r.createBufferSource();n.buffer=s;n.connect(r.destination);n.start();"
        "o=pcm((await r.startRendering()).getChannelData(0))}catch(e){say('このファイルは読めませんでした');return}if(!o){say('音が入っていないようです');return}if(o.length>480000){say('長すぎます。10 秒までにしてください');return}if(o.length<24000){say('短すぎます');return}"
-       "say('送っています…');let ok=false;try{const r=await fetch('/voice',{method:'POST',headers:{'X-DP':'1','Content-Type':'application/octet-stream'},body:o.buffer});ok=await r.text()=='ok'}catch(e){}"
+       "say('送っています…');let ok=false;try{const r=await fetch('/voice?s='+k,{method:'POST',headers:{'X-DP':'1','Content-Type':'application/octet-stream'},body:o.buffer});ok=await r.text()=='ok'}catch(e){}"
        "if(ok){say('入りました');setTimeout(()=>location.reload(),1200)}else say('入れられませんでした。SD カードが入っているか確かめてください')}</script><p><a href='/'>戻る</a></p></body></html>";
   return sendHtml(req, h);
 }
@@ -1652,7 +1659,10 @@ static esp_err_t h_voicepost(httpd_req_t *req) {
     if (k == HTTPD_SOCK_ERR_TIMEOUT && ++slow < 4) continue;
     break;
   }
-  const bool ok = got == n && bluetti_voice_save((const int16_t *)b, (size_t)n / 2);
+  char q[16] = "", s[4] = "0";
+  httpd_req_get_url_query_str(req, q, sizeof(q));
+  httpd_query_key_value(q, "s", s, sizeof(s));
+  const bool ok = got == n && bluetti_voice_save(s[0] == '1', (const int16_t *)b, (size_t)n / 2);
   heap_caps_free(b);
   if (got != n) return ESP_FAIL;
   httpd_resp_set_type(req, "text/plain");

@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-25.181803（リリース版）"
+FW_VER = "fw 2026-12-25.192312（リリース版）"
 
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -713,7 +713,7 @@ def body():
                  marks_list([(1, 'この機能全体のオン・オフ。オンにすると BT テザリングは使いません。'),
                              (2, 'iPhone の「設定 → Bluetooth」を開いたまま「ペアリング」を押し、Tab5 の一覧で iPhone を選びます。番号が同じなら両方で「はい」。前に Tab5 を登録していたら、先に iPhone 側で登録を解除します。'),
                              (3, 'ネットがなくなって 15〜25 秒たつと自動で頼みます。通話中は頼みません。'),
-                             (4, '自宅の Wi-Fi に 1 分つながったら「オフにして」と頼みます。'),
+                             (4, '自宅の Wi-Fi に 1 分つながったら「オフにして」と頼みます。そのあと本当に切れたかを確かめ、まだオンなら最大 3 回頼み直します。'),
                              (5, '今すぐ頼むボタン。下に「共有をオフ」もあります。')])])
     b(['先に「スマホの Wi-Fi」に iPhone の Wi-Fi とパスワードを登録しておきます。',
        'iPhone の Siri を、ロック中でも使えるようにしておきます。',

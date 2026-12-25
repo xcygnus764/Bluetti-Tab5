@@ -1,0 +1,27 @@
+// When the Tab5 plays the owner's recorded words to the iPhone by itself ("Hey Siri,
+// Personal Hotspot on"). Pure logic, run on a PC by scripts/test_voice.cpp.
+//   the phone's Wi-Fi is wanted and not there for 45 s -> call; again after 3 and 10 min;
+//   then no more until some Wi-Fi was joined or the phone has just linked over Bluetooth.
+//   Never in the quiet hours, nor while the clock is not set.
+#pragma once
+#include <stdint.h>
+struct VoiceLogic {
+  int64_t since = -1, last = 0;
+  int calls = 0;
+  static bool quiet(int hour, int from, int to) {  // from == to: no quiet hours
+    if (from == to) return false;
+    if (hour < 0) return true;
+    return from < to ? hour >= from && hour < to : hour >= from || hour < to;
+  }
+  bool step(int64_t ms, bool want, bool online, bool phoneNow, bool isQuiet) {
+    if (online || phoneNow) calls = 0;
+    if (!want) { since = -1; return false; }
+    if (since < 0) since = ms;
+    static const int64_t REST[3] = {0, 180000, 600000};
+    if (calls >= 3 || isQuiet || ms - since < 45000) return false;
+    if (calls && ms - last < REST[calls]) return false;
+    calls++;
+    last = ms;
+    return true;
+  }
+};

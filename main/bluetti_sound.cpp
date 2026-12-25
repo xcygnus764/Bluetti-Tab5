@@ -108,18 +108,47 @@ void bluetti_sound_begin(void) {
   post(0);  // startup test beep — confirms the speaker works at boot
 }
 
+static volatile bool s_voice = false;
+static volatile int s_vol = 90;
 void bluetti_sound_set_volume(int pct) {
   if (!s_ok) return;
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
+  s_vol = pct;
+  if (s_voice) return;  // set when the voice is through
   espp::M5StackTab5::get().volume((float)pct);
 }
 
 static void post(int id) {
-  if (s_ok && s_q) xQueueSend(s_q, &id, 0);
+  if (s_ok && s_q && !s_voice) xQueueSend(s_q, &id, 0);
 }
 void bluetti_sound_tap(void) { post(0); }
 void bluetti_sound_ac(void) { post(1); }
 void bluetti_sound_dc(void) { post(2); }
 void bluetti_sound_led(void) { post(3); }
 void bluetti_sound_error(void) { post(4); }
+bool bluetti_sound_voice(const int16_t *mono, size_t n, int vol) {
+  if (!s_ok || s_voice) return false;
+  s_voice = true;
+  vTaskDelay(pdMS_TO_TICKS(500));  // a beep still playing ends
+  auto &t = espp::M5StackTab5::get();
+  t.volume((float)vol);
+  static int16_t two[2 * 480];
+  size_t off = 0;
+  int idle = 0;
+  while (off < n && idle < 200) {
+    const size_t k = n - off < 480 ? n - off : 480;
+    for (size_t i = 0; i < k; i++) two[2 * i] = two[2 * i + 1] = mono[off + i];
+    size_t done = 0;
+    while (done < k * 4 && idle < 200) {
+      const size_t a = t.play_audio((const uint8_t *)two + done, (uint32_t)(k * 4 - done));
+      if (a) { done += a; idle = 0; }
+      else { vTaskDelay(pdMS_TO_TICKS(10)); idle++; }
+    }
+    off += k;
+  }
+  vTaskDelay(pdMS_TO_TICKS(150));
+  t.volume((float)s_vol);
+  s_voice = false;
+  return idle < 200;
+}

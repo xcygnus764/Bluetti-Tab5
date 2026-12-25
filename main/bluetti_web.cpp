@@ -7,6 +7,7 @@
 #include "esp_attr.h"
 #include "bluetti_web.h"
 #include "bluetti_sdpath.h"
+#include "bluetti_voice.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -1585,6 +1586,79 @@ static esp_err_t h_speeddata(httpd_req_t *req) {  // as fast as it goes, 9 s at 
   return e;
 }
 
+// /voice: the owner's recording for Siri. The browser turns any sound file into 48 kHz mono
+// and trims it; it is kept on the SD card only.
+static esp_err_t h_voicepage(httpd_req_t *req) {
+  char q[64] = "", d[8] = "", v[12];
+  httpd_req_get_url_query_str(req, q, sizeof(q));
+  if (httpd_query_key_value(q, "do", d, sizeof(d)) == ESP_OK) {
+    char x[4] = "";
+    if (httpd_req_get_hdr_value_str(req, "X-DP", x, sizeof(x)) != ESP_OK) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "header");
+    auto num = [&](const char *k, int o) { return httpd_query_key_value(q, k, v, sizeof(v)) == ESP_OK ? atoi(v) : o; };
+    httpd_resp_set_type(req, "text/plain");
+    if (!strcmp(d, "play")) return httpd_resp_sendstr(req, bluetti_voice_play("web page") ? "ok" : "no");
+    if (!strcmp(d, "del")) { bluetti_voice_delete(); return httpd_resp_sendstr(req, "ok"); }
+    if (!strcmp(d, "set")) {
+      int a, b;
+      bluetti_voice_hours(&a, &b);
+      bluetti_voice_set_hours(num("a", a), num("b", b));
+      bluetti_voice_set_vol(num("vol", bluetti_voice_vol()));
+      const int on = num("auto", bluetti_voice_auto());
+      if ((on == 1) != bluetti_voice_auto()) bluetti_voice_set_auto(on == 1 && bluetti_voice_have());
+      return httpd_resp_sendstr(req, "ok");
+    }
+    return httpd_resp_sendstr(req, "no");
+  }
+  int a, b;
+  bluetti_voice_hours(&a, &b);
+  const bool have = bluetti_voice_have();
+  std::string h = PAGE_HEAD;
+  h += "<h2>Siri に声で頼む</h2><p>録音した「Hey Siri、インターネット共有をオンにして」を Tab5 のスピーカーから流し、眠っている iPhone のテザリングを起こします（試験）。</p>";
+  h += std::string("<p>録音：<b>") + (have ? "あり" : "まだありません") + "</b></p>";
+  h += "<h3>1. 録音を入れる</h3><p>ボイスメモなどで録音し、「ファイル」に保存してから選んでください（10 秒まで）。</p>"
+       "<p><input type=file id=f accept='audio/*,video/*,.m4a'></p><button class=b onclick=up()>Tab5 に入れる</button>";
+  if (have) {
+    h += "<h3>2. 試す</h3><button class=b onclick=\"go('play','流しました。90 秒のあいだ iPhone の Wi-Fi を探します')\">いま流す</button>"
+         "<h3>3. 設定</h3><p>自動で流す（iPhone の Wi-Fi が見つからないとき、最大 3 回）<br><select id=au><option value=0>しない<option value=1";
+    h += std::string(bluetti_voice_auto() ? " selected" : "") + ">する</select></p><p>自動で流さない時間 <input id=qa type=number min=0 max=23 style='width:4em' value=" + std::to_string(a) +
+         "> 時から <input id=qb type=number min=0 max=23 style='width:4em' value=" + std::to_string(b) + "> 時まで</p><p>音量 <input id=vo type=number min=30 max=100 style='width:4em' value=" +
+         std::to_string(bluetti_voice_vol()) + "> （30〜100）</p><button class=b onclick=st()>保存</button> <button class=b onclick=\"if(confirm('録音を消しますか？'))go('del','消しました').then(()=>location.reload())\">録音を消す</button>";
+  }
+  h += "<p id=m style='white-space:pre-wrap'></p><p class=s>録音はこの Tab5 の SD カードだけに置きます。ログや設定のバックアップには入りません。</p>"
+       "<script>const $=i=>document.getElementById(i),say=t=>$('m').textContent=t;"
+       "const get=async u=>{const r=await fetch('/voice?do='+u,{headers:{'X-DP':'1'},cache:'no-store'});return await r.text()=='ok'};"
+       "async function go(d,t){let ok=false;try{ok=await get(d)}catch(e){}say(ok?t:'できませんでした')}"
+       "function st(){return go('set&a='+$('qa').value+'&b='+$('qb').value+'&vol='+$('vo').value+'&auto='+$('au').value,'保存しました')}"
+       "function pcm(x){let p=0;for(const v of x)p=Math.max(p,Math.abs(v));if(p<0.005)return null;let a=0,b=x.length-1;const t=p*0.04;while(a<b&&Math.abs(x[a])<t)a++;while(b>a&&Math.abs(x[b])<t)b--;"
+       "a=Math.max(0,a-7200);b=Math.min(x.length,b+7200);const o=new Int16Array(b-a),g=0.95/p;for(let i=a;i<b;i++)o[i-a]=Math.max(-32767,Math.min(32767,Math.round(x[i]*g*32767)));return o}"
+       "async function up(){const f=$('f').files[0];if(!f){say('先に録音のファイルを選んでください');return}say('変換しています…');let o;try{const A=window.AudioContext||window.webkitAudioContext,O=window.OfflineAudioContext||window.webkitOfflineAudioContext;"
+       "const c=new A(),s=await c.decodeAudioData(await f.arrayBuffer());c.close();if(s.duration>30){say('長すぎます。10 秒までにしてください');return}const r=new O(1,Math.ceil(s.duration*48000),48000),n=r.createBufferSource();n.buffer=s;n.connect(r.destination);n.start();"
+       "o=pcm((await r.startRendering()).getChannelData(0))}catch(e){say('このファイルは読めませんでした');return}if(!o){say('音が入っていないようです');return}if(o.length>480000){say('長すぎます。10 秒までにしてください');return}if(o.length<24000){say('短すぎます');return}"
+       "say('送っています…');let ok=false;try{const r=await fetch('/voice',{method:'POST',headers:{'X-DP':'1','Content-Type':'application/octet-stream'},body:o.buffer});ok=await r.text()=='ok'}catch(e){}"
+       "if(ok){say('入りました');setTimeout(()=>location.reload(),1200)}else say('入れられませんでした。SD カードが入っているか確かめてください')}</script><p><a href='/'>戻る</a></p></body></html>";
+  return sendHtml(req, h);
+}
+static esp_err_t h_voicepost(httpd_req_t *req) {
+  char x[4] = "";
+  if (httpd_req_get_hdr_value_str(req, "X-DP", x, sizeof(x)) != ESP_OK) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "header");
+  const int n = (int)req->content_len;
+  if (n < 9600 || n > 960000 || n % 2) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "size");
+  char *b = (char *)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!b) return httpd_resp_send_500(req);
+  int got = 0, slow = 0;
+  while (got < n) {
+    const int k = httpd_req_recv(req, b + got, n - got < 16384 ? n - got : 16384);
+    if (k > 0) { got += k; slow = 0; continue; }
+    if (k == HTTPD_SOCK_ERR_TIMEOUT && ++slow < 4) continue;
+    break;
+  }
+  const bool ok = got == n && bluetti_voice_save((const int16_t *)b, (size_t)n / 2);
+  heap_caps_free(b);
+  if (got != n) return ESP_FAIL;
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_sendstr(req, ok ? "ok" : "no");
+}
+
 static void reg(const char *path, httpd_method_t m, esp_err_t (*fn)(httpd_req_t *)) {
   httpd_uri_t u = {};
   u.uri = path;
@@ -1660,6 +1734,8 @@ void bluetti_web_begin(void) {
   reg("/api/days", HTTP_GET, h_apidays);
   reg("/api/csv", HTTP_GET, h_apicsv);
   reg("/speed", HTTP_GET, h_speed);
+  reg("/voice", HTTP_GET, h_voicepage);
+  reg("/voice", HTTP_POST, h_voicepost);
   reg("/speed/net", HTTP_GET, h_speednet);
   reg("/speed/c6", HTTP_GET, h_speedc6);
   reg("/speed/data", HTTP_GET, h_speeddata);

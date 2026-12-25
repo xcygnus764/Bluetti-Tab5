@@ -839,3 +839,6 @@ JA.update({"leave the phone's Wi-Fi and join the home one now": "スマホの Wi
 
 JA.update({"NUMBER OF THIS TAB5": "この Tab5 の番号", "with two or more Tab5s in one place: a different number on each": "Tab5 を 2 台以上使うときは、それぞれ別の番号に",
 "it becomes valid with RESTART NOW below": "下の「今すぐ再起動」で切り替わります", "RESTART NOW": "今すぐ再起動", "for the new number": "新しい番号にします"})
+JA.update({"CALL SIRI": "Siri を呼ぶ", "plays your recording to the iPhone, then looks for its Wi-Fi": "録音した声を iPhone に聞かせて、その Wi-Fi を探します",
+           "first put your recording in: bluetti.local/voice": "先にブラウザで録音を入れてください：bluetti.local/voice",
+           "CALL SIRI BY ITSELF": "自動で Siri を呼ぶ", "when the phone's Wi-Fi is not there: up to 3 times, not at night": "スマホの Wi-Fi が見つからないとき、最大 3 回。夜は鳴らしません"})

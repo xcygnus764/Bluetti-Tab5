@@ -3,7 +3,7 @@
 /*******************************************************************************
  * Size: 20 px
  * Bpp: 4
- * Opts: --font fonts/MPLUS1p-Medium.ttf --symbols ()Ω…℃→○●、。「」〜あいうえおかがきぎくぐけげこごさしじすずせそぞただちっつづてでとどなにねのはばぱびふぶへべほまみむめもやょよらりるれわをんァアィイウェエォオカキクグケコサザシジスセソタダチッテデトドニネバパビピフブプヘベペホボポマミムメモャヤユョラリルレロワン・ー一丈上下不両並中丸主了事人今以件任休低住体何作使便保信個値停側備優元充先光入全公共具内再写出分切初別削前力加効動区十単去反取受口古可台右号合同名向告周呼品器回図固土圧在地均報場填増声変外多夜大天夫失始子字存宅完定実家容対専導小少尾届履工帯常平年度弱張強当待後得必応情想意感態戻所手抗抜抵押拡拾持指挿探接控操放敗数文断新方日明映時景暖暗更書替最月有期木未末本杯枠査格桁検標横橙機次止正歴残比気水求池法波流消混済減渡温測満源準滅火灯点無版状現用由画番異発登白目直省短確示秒移種空端答約索累細終経結統継続緑線縮者聞背能自致色英荷葉蓄蔵行表裏補要見覚覧解言計記設許診証試話詳認語読誰調貸起足身車込近返迷追送逆途通速遅道違遠選部郵重量金鉛録長閉開間降限除隠離電静面音項頭頼験高黒（）＋－／：＝？ --size 20 --bpp 4 --format lvgl --no-compress --lv-font-name font_jp20 --lv-fallback lv_font_montserrat_20 -o main/font_jp20.c
+ * Opts: --font fonts/MPLUS1p-Medium.ttf --symbols ()Ω…℃→○●、。「」〜あいうえおかがきぎくぐけげこごさしじすずせそぞただちっつづてでとどなにねのはばぱびふぶへべほまみむめもやょよらりるれわをんァアィイウェエォオカキクグケコサザシジスセソタダチッテデトドニネバパビピフブプヘベペホボポマミムメモャヤユョラリルレロワン・ー一丈上下不両並中丸主了事人今以件任休低住体何作使便保信個値停側備優元充先光入全公共具内再写出分切初別削前力加効動区十単去反取受口古可台右号合同名向告周呼品器回図固土圧在地均報場填増声変外多夜大天夫失始子字存宅完定実家容対専導小少尾届履工帯常平年度弱張強当待後得必応情想意感態戻所手抗抜抵押拡拾持指挿探接控操放敗数文断新方日明映時景暖暗更書替最月有期木未末本杯枠査格桁検標横橙機次止正歴残比気水求池法波流消混済減渡温測満源準滅火灯点無版状現用由画番異発登白目直省短確示秒移種空端答約索累細終経結統継続緑線縮者聞背能自致色英荷葉蓄蔵行表裏補要見覚覧解言計記設許診証試話詳認語読誰調貸起足身車込近返迷追送逆途通速遅道違遠選部郵重量金鉛録長閉開間降限除隠離電静面音項頭頼験高鳴黒（）＋－／：＝？ --size 20 --bpp 4 --format lvgl --no-compress --lv-font-name font_jp20 --lv-fallback lv_font_montserrat_20 -o main/font_jp20.c
  ******************************************************************************/
 
 #include "lvgl.h"
@@ -11101,6 +11101,32 @@ static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
     0xff, 0xc0, 0x1, 0x10, 0x0, 0x0, 0x0, 0x0,
     0x0, 0x0, 0x0,
 
+    /* U+9CF4 "鳴" */
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x7a, 0x40, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xe, 0xf5,
+    0x0, 0x0, 0x0, 0xef, 0xff, 0xfe, 0xe, 0xff,
+    0xff, 0xff, 0xff, 0xe0, 0xe, 0xfd, 0xdf, 0xe0,
+    0xff, 0xcb, 0xbb, 0xbc, 0xff, 0x0, 0xef, 0x21,
+    0xfe, 0xf, 0xf7, 0x55, 0x55, 0x7f, 0xf0, 0xe,
+    0xf2, 0x1f, 0xe0, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x0, 0xef, 0x21, 0xfe, 0xf, 0xf2, 0x0, 0x0,
+    0x3f, 0xf0, 0xe, 0xf2, 0x1f, 0xe0, 0xff, 0xed,
+    0xdd, 0xde, 0xff, 0x0, 0xef, 0x21, 0xfe, 0xf,
+    0xf9, 0x99, 0x99, 0x99, 0x80, 0xe, 0xf2, 0x1f,
+    0xe0, 0xff, 0xa9, 0x99, 0x99, 0x99, 0x91, 0xef,
+    0x21, 0xfe, 0xf, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x3e, 0xf2, 0x1f, 0xe0, 0xff, 0x42, 0x22, 0x22,
+    0x22, 0x20, 0xef, 0x21, 0xfe, 0xf, 0xff, 0xff,
+    0xff, 0xff, 0xfc, 0xe, 0xf2, 0x1f, 0xe0, 0x67,
+    0x77, 0xa7, 0xda, 0x9f, 0xc0, 0xef, 0xcc, 0xff,
+    0xf4, 0xe6, 0x8f, 0xf, 0xa3, 0xfb, 0xe, 0xff,
+    0xff, 0xff, 0x2f, 0x85, 0xf3, 0xbf, 0x5f, 0xa0,
+    0xef, 0x20, 0x1f, 0xc0, 0xfa, 0x2f, 0x65, 0x57,
+    0xf8, 0x8, 0x91, 0x4, 0xf8, 0xe, 0xc0, 0xb5,
+    0xed, 0xff, 0x50, 0x0, 0x0, 0x5e, 0x40, 0x65,
+    0x0, 0xc, 0xff, 0xb0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+
     /* U+9ED2 "黒" */
     0x0, 0x6f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xf2, 0x0, 0x6, 0xfe, 0xbb, 0xbc, 0xff, 0xbb,
@@ -11688,15 +11714,16 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 79080, .adv_w = 320, .box_w = 20, .box_h = 19, .ofs_x = 0, .ofs_y = -3},
     {.bitmap_index = 79270, .adv_w = 320, .box_w = 20, .box_h = 19, .ofs_x = 0, .ofs_y = -3},
     {.bitmap_index = 79460, .adv_w = 320, .box_w = 18, .box_h = 19, .ofs_x = 1, .ofs_y = -3},
-    {.bitmap_index = 79631, .adv_w = 320, .box_w = 19, .box_h = 18, .ofs_x = 0, .ofs_y = -2},
-    {.bitmap_index = 79802, .adv_w = 320, .box_w = 8, .box_h = 18, .ofs_x = 11, .ofs_y = -2},
-    {.bitmap_index = 79874, .adv_w = 320, .box_w = 8, .box_h = 18, .ofs_x = 1, .ofs_y = -2},
-    {.bitmap_index = 79946, .adv_w = 320, .box_w = 14, .box_h = 14, .ofs_x = 3, .ofs_y = 0},
-    {.bitmap_index = 80044, .adv_w = 320, .box_w = 14, .box_h = 3, .ofs_x = 3, .ofs_y = 6},
-    {.bitmap_index = 80065, .adv_w = 320, .box_w = 14, .box_h = 16, .ofs_x = 3, .ofs_y = -1},
-    {.bitmap_index = 80177, .adv_w = 320, .box_w = 4, .box_h = 12, .ofs_x = 8, .ofs_y = 1},
-    {.bitmap_index = 80201, .adv_w = 320, .box_w = 12, .box_h = 7, .ofs_x = 4, .ofs_y = 4},
-    {.bitmap_index = 80243, .adv_w = 320, .box_w = 12, .box_h = 15, .ofs_x = 4, .ofs_y = 0}
+    {.bitmap_index = 79631, .adv_w = 320, .box_w = 19, .box_h = 20, .ofs_x = 1, .ofs_y = -3},
+    {.bitmap_index = 79821, .adv_w = 320, .box_w = 19, .box_h = 18, .ofs_x = 0, .ofs_y = -2},
+    {.bitmap_index = 79992, .adv_w = 320, .box_w = 8, .box_h = 18, .ofs_x = 11, .ofs_y = -2},
+    {.bitmap_index = 80064, .adv_w = 320, .box_w = 8, .box_h = 18, .ofs_x = 1, .ofs_y = -2},
+    {.bitmap_index = 80136, .adv_w = 320, .box_w = 14, .box_h = 14, .ofs_x = 3, .ofs_y = 0},
+    {.bitmap_index = 80234, .adv_w = 320, .box_w = 14, .box_h = 3, .ofs_x = 3, .ofs_y = 6},
+    {.bitmap_index = 80255, .adv_w = 320, .box_w = 14, .box_h = 16, .ofs_x = 3, .ofs_y = -1},
+    {.bitmap_index = 80367, .adv_w = 320, .box_w = 4, .box_h = 12, .ofs_x = 8, .ofs_y = 1},
+    {.bitmap_index = 80391, .adv_w = 320, .box_w = 12, .box_h = 7, .ofs_x = 4, .ofs_y = 4},
+    {.bitmap_index = 80433, .adv_w = 320, .box_w = 12, .box_h = 15, .ofs_x = 4, .ofs_y = 0}
 };
 
 /*---------------------
@@ -11776,8 +11803,8 @@ static const uint16_t unicode_list_2[] = {
     0x5ff9, 0x6006, 0x60de, 0x60e0, 0x60e2, 0x616c, 0x6243, 0x6488,
     0x649a, 0x649c, 0x64a4, 0x655e, 0x6561, 0x6575, 0x65b1, 0x65f3,
     0x660c, 0x666a, 0x6673, 0x6704, 0x6716, 0x673e, 0x674d, 0x6924,
-    0x69e9, 0x6de3, 0xce19, 0xce1a, 0xce1c, 0xce1e, 0xce20, 0xce2b,
-    0xce2e, 0xce30
+    0x69e9, 0x6c05, 0x6de3, 0xce19, 0xce1a, 0xce1c, 0xce1e, 0xce20,
+    0xce2b, 0xce2e, 0xce30
 };
 
 /*Collect the unicode lists and glyph_id offsets*/
@@ -11793,7 +11820,7 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
     },
     {
         .range_start = 12527, .range_length = 52785, .glyph_id_start = 134,
-        .unicode_list = unicode_list_2, .glyph_id_ofs_list = NULL, .list_length = 346, .type = LV_FONT_FMT_TXT_CMAP_SPARSE_TINY
+        .unicode_list = unicode_list_2, .glyph_id_ofs_list = NULL, .list_length = 347, .type = LV_FONT_FMT_TXT_CMAP_SPARSE_TINY
     }
 };
 

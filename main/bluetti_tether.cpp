@@ -1,4 +1,7 @@
 #include "bluetti_tether.h"
+#include "bluetti_ota.h"
+#include "bluetti_voice.h"
+#include "voice_logic.h"
 #include "esp_netif.h"
 #include <net/if.h>
 
@@ -362,7 +365,10 @@ static void task(void *) {
     const int64_t ms = now_ms();
     // WI-FI CHOICE "hotspot mode": the same moving between home and hotspot, with
     // or without calling the iPhone. The phone network is the hotspot by definition.
-    const bool mode4 = bluetti_wifi_mode() >= 4;
+    // Siri was just called with the owner's recorded voice: for 90 s the phone's Wi-Fi is
+    // looked for every 3 s, whatever the choice says otherwise
+    const bool voiceWin = bluetti_voice_at() && ms - bluetti_voice_at() < 90000 && bluetti_wifi_saved(1)[0];
+    const bool mode4 = bluetti_wifi_mode() >= 4 || voiceWin;
     // The USB dongle links the iPhone over Bluetooth: the net goes that way (its
     // Wi-Fi hotspot sleeps and only wakes with the screen, so it is not waited for).
     // Wi-Fi is for home only: looked for every 30 s. The phone's Wi-Fi is taken only
@@ -431,6 +437,7 @@ static void task(void *) {
       bluetti_wifi_hold(true);
     }
     in.noHs = cable || (!(onUsb && wifiToo) && btWay && wmode != 5 && (ms - noBt < 45000 || wmode == 0 || !bluetti_wifi_saved(1)[0]));
+    if (voiceWin && !cable) in.noHs = false;
     // near home? Heard while on the hotspot (every 30 s) or while looking for it.
     static int64_t homeSeen = -1000000;
     static bool lastHs = false;
@@ -453,6 +460,7 @@ static void task(void *) {
     // dropped out. Now it is one channel, see look_channel(); nonchan 2026-12-24, 45 s to join)
     // Joining the phone's Wi-Fi next to its Bluetooth link often ends in "handshake
     // timed out" (2026-12-24: 88 times; it went well right after that link was gone).
+    if (voiceWin) in.relook = 3000;
     static int joinFails = 0;
     static bool wasTry = false;
     static int64_t trickAt = -10000000, trickJoin = 0;
@@ -484,6 +492,19 @@ static void task(void *) {
     in.scan = bluetti_wifi_look_result();
     // a home network that is only just heard cannot be joined: not worth 25 s of trying
     if (smart && in.scan == 1 && s_logic.st == TS_LOOK_HOME && bluetti_wifi_look_rssi() < -84) in.scan = 0;
+    {  // calling Siri by itself, and what came of it
+      static VoiceLogic vl;
+      const bool want = bluetti_voice_auto() && bluetti_voice_have() && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
+                        !in.nearHome && !in.homeTrying && !(btWay && !bt) && !bluetti_wifi_seen(1, 10) && bluetti_ota_state() != OTA_UPDATING;
+      if (vl.step(ms, want, online, in.phoneNow, !bluetti_voice_auto() || bluetti_voice_quiet())) bluetti_voice_play("by itself, no Wi-Fi of the phone");
+      static int64_t told = 0, heard = 0;
+      const int64_t va = bluetti_voice_at();
+      if (va && told != va) {
+        if (!heard && bluetti_wifi_seen(1, 3)) { heard = ms; evlog("voice: the phone's Wi-Fi was heard %d s after the call", (int)((ms - va) / 1000)); }
+        if (online && bluetti_wifi_slot() == 1) { told = va; heard = 0; evlog("voice: on the phone's Wi-Fi %d s after the call", (int)((ms - va) / 1000)); }
+        else if (ms - va > 100000) { told = va; evlog("voice: 100 s after the call the phone's Wi-Fi is %s", heard ? "heard but not joined" : "not on the air"); heard = 0; }
+      }
+    }
     TetherOut o = s_logic.step(in);
     if (!calls) o.adv = false;
     {  // how looking for the phone's Wi-Fi goes, for the log

@@ -46,6 +46,7 @@
 #include "bluetti_logsend.h"
 #include "bluetti_camhold.h"
 #include "bluetti_sdpath.h"
+#include "bluetti_voice.h"
 #include "bluetti_pcapp.h"
 #include "qrcode.h"
 #include "nvs.h"
@@ -4941,6 +4942,19 @@ static void showSettings() {
     lv_obj_align(lbl(p, bluetti_dongle_phone_order() == 1 ? "Wi-Fi first, USB waits" : bluetti_dongle_phone_order() ? "USB first, Wi-Fi waits" : "USB only", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     p = setRow(list, y, "WI-FI CHOICE", "home or phone: which one to use", C_LIGHT, true, onSetPage, LV_EVENT_CLICKED, (void *)(intptr_t)SP_WIFIMODE);
     lv_obj_align(lbl(p, WIFI_MODES[bluetti_wifi_mode() % 6], C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);
+    {  // the owner's recorded "Hey Siri ..." wakes the hotspot
+      const bool have = bluetti_voice_have();
+      p = setRow(list, y, "CALL SIRI", have ? "plays your recording to the iPhone, then looks for its Wi-Fi" : "first put your recording in: bluetti.local/voice", have ? C_LIGHT : C_GRAYTX, false, have ? (lv_event_cb_t)[](lv_event_t *) {
+        if (!bluetti_voice_play("button")) bluetti_sound_error();
+      } : nullptr);
+      if (have) {
+        p = setRow(list, y, "CALL SIRI BY ITSELF", "when the phone's Wi-Fi is not there: up to 3 times, not at night", C_LIGHT, false, [](lv_event_t *) {
+          bluetti_voice_set_auto(!bluetti_voice_auto());
+          showSettings();
+        });
+        lv_obj_align(lbl(p, bluetti_voice_auto() ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
+      }
+    }
     const bool on = bluetti_share_running();
     p = setRow(list, y, "SHARE THE NET", "other devices use the internet through the Tab5", on ? C_GREEN : C_LIGHT, true, [](lv_event_t *) { showShare(); });
     lv_obj_align(lbl(p, on ? "ON" : "OFF", C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -70, 0);

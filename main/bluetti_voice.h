@@ -1,0 +1,19 @@
+// The owner's own recorded words from the Tab5's speaker ("Hey Siri, Personal Hotspot
+// on"): a sleeping iPhone hotspot goes on the air again. The recording comes in through
+// http://bluetti.local/voice and stays on the SD card, in no log and no backup.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+bool bluetti_voice_have(void);
+bool bluetti_voice_play(const char *why);  // false: nothing recorded, or playing already
+bool bluetti_voice_busy(void);
+int64_t bluetti_voice_at(void);            // ms since the start when it was last played, 0 = never
+bool bluetti_voice_auto(void);
+void bluetti_voice_set_auto(bool on);
+int bluetti_voice_vol(void);
+void bluetti_voice_set_vol(int pct);
+void bluetti_voice_hours(int *from, int *to);  // quiet hours for playing by itself
+void bluetti_voice_set_hours(int from, int to);
+bool bluetti_voice_quiet(void);            // now
+bool bluetti_voice_save(const int16_t *pcm, size_t n);  // 48 kHz mono
+void bluetti_voice_delete(void);

@@ -831,11 +831,15 @@ static int write_chr(Link &lk, const uint8_t *data, uint16_t len) {
 static void fade_service();
 static volatile int s_stickyNew = -1;
 static bool sticky_io(int i, bool set) {
-  char k[13];
+  char k[13], nm[8];
   uint8_t m[6], v = 0;
   xSemaphoreTake(s_reg_lock, portMAX_DELAY);
   memcpy(m, slots[i].mac, 6);
+  snprintf(nm, sizeof(nm), "%s", slots[i].name);
   xSemaphoreGive(s_reg_lock);
+  // Known for it, need not be learned: the AORA300 told everybody "taken" for 20 minutes after its link
+  // to the Tab5 had broken off, with no link there (nRF Connect and the log, masapp 2026-12-26).
+  if (!set && !strncmp(nm, "AORA300", 7)) return true;
   snprintf(k, sizeof(k), "%02x%02x%02x%02x%02x%02x", m[5], m[4], m[3], m[2], m[1], m[0]);
   nvs_handle_t h;
   if (nvs_open("btfade", set ? NVS_READWRITE : NVS_READONLY, &h) != ESP_OK) return false;
@@ -1004,6 +1008,11 @@ bool bluetti_ble_adv_check(const uint8_t *data, int len, char *out, int outn, in
       if (inUse) *inUse = (prefix & 0x8000) ? 1 : 0;
       if (devId) *devId = (uint16_t)f.mfg[4] | ((uint16_t)f.mfg[5] << 8);
     }
+  }
+  // Newer ones (AORA300, AORA100V2) under company 0x060F: 0x4000 free, 0xC000 taken; the rest as above.
+  if (is && f.mfg && f.mfgLen >= 6 && f.mfg[0] == 0x0F && f.mfg[1] == 0x06) {
+    const uint16_t prefix = (uint16_t)f.mfg[2] | ((uint16_t)f.mfg[3] << 8);
+    if ((prefix & 0x7FFF) == 0x4000 && inUse) *inUse = (prefix & 0x8000) ? 1 : 0;
   }
   if (is && out && outn > 0) snprintf(out, outn, "%s", n);
   return is;
@@ -2946,7 +2955,7 @@ static void fade_service() {
   at = now;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
     Link &lk = L[i];
-    if (!lk.in_use || lk.relay || lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.handshake_done) { weak[i] = 0; if (!lk.in_use) s_sticky[i] = 0; continue; }
+    if (!lk.in_use || lk.relay || lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.handshake_done) { weak[i] = 0; if (!bluetti_ble_slot_valid(i)) s_sticky[i] = 0; else if (!s_sticky[i]) s_sticky[i] = sticky_io(i, false) ? 1 : -1; continue; }
     if (!s_sticky[i]) s_sticky[i] = sticky_io(i, false) ? 1 : -1;
     if (s_sticky[i] != 1) continue;
     int8_t r = 0;
@@ -3176,6 +3185,8 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
     if (event->disc.rssi < -80 && now - s_left[si] < 600000000) return 0;
     s_left[si] = 0;
   }
+  // At the edge of the range a link breaks while it is being made, and that too may leave such a unit shut.
+  if (si >= 0 && s_sticky[si] == 1 && event->disc.rssi < -84) return 0;
   // only registered slots connect; skip if already connected/connecting
   if (si >= 0 && !L[si].in_use && !s_connecting && !s_shutdown && route_allows(si, false, now) &&
       route_claim(si, false))

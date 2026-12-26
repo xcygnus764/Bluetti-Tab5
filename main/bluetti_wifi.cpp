@@ -13,6 +13,7 @@ extern "C" {
 #include "bluetti_wifi.h"
 #include "esp_random.h"
 #include "bluetti_dongle.h"
+#include "bluetti_ota.h"
 #include "bluetti_ble.h"  // bluetti_ble_is_quiet
 
 #include <cstdio>
@@ -260,6 +261,16 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
       if (s_prefScan) {
         s_prefScan = false;
         int k = pref_slot();
+        if (!fixed_mode() && s_cur == k && s_cs[1 - k][0] && s_state == BW_CONNECTED)
+          // On the preferred network, but it is weak and the other one is right here: in the car beside
+          // the house the Tab5 clung to the one at home (masapp 2026-12-26).
+          for (int i = 0; i < s_ap_n; i++)
+            if (strcmp((char *)s_aps[i].ssid, s_cs[1 - k]) == 0) {
+              if (s_aps[i].rssi < -65 || s_aps[i].rssi < s_curRssi + 15) break;
+              wev("wifi: %s is weak (%d dBm), %s is strong (%d dBm) - switching", wname(s_cs[k]), s_curRssi, wname(s_cs[1 - k]), s_aps[i].rssi);
+              connect_slot(1 - k);
+              break;
+            }
         if (!fixed_mode() && s_cur != k && s_cs[k][0] && s_state == BW_CONNECTED)
           for (int i = 0; i < s_ap_n; i++)
             if (strcmp((char *)s_aps[i].ssid, s_cs[k]) == 0) {
@@ -521,13 +532,22 @@ void bluetti_wifi_begin(void) {
 void bluetti_wifi_tick(void) {
   share_napt_tick();
   share_ch_tick();
-  if (!s_avail || s_autoPref >= 0 || s_mode >= 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur == pref_slot() || !s_cs[pref_slot()][0]) return;
+  if (!s_avail || s_autoPref >= 0 || s_mode >= 4 || fixed_mode() || s_state != BW_CONNECTED || s_cur < 0 || s_cur > 1) return;
+  const bool onPref = s_cur == pref_slot();
+  const int want = 1 - s_cur;
+  if (!s_cs[want][0] || (onPref && want == s_hs) || bluetti_ota_state() == OTA_UPDATING) return;  // an iPhone's hotspot costs data: only when the other is gone
   int64_t now = esp_timer_get_time();
   // Every 30 s: an iPhone's Personal Hotspot only shows for about 90 s while
   // nothing is joined to it, so 3 minutes often missed it (nonchan). The scan
   // asks for that one name and stays short on each channel, so the Wi-Fi /
   // Bluetooth radio is only busy for about a second.
   if (now - s_lastPrefScan < 30000000LL || s_scanning) return;
+  int pct = 0;
+  if (bluetti_ota_prefetch(&pct) == 1) return;
+  if (onPref) {  // well received: nothing to look for
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || ap.rssi >= -67) { s_lastPrefScan = now - 20000000LL; return; }
+  }
   s_lastPrefScan = now;
   s_ap_n = 0;
   s_scanning = true;
@@ -539,8 +559,8 @@ void bluetti_wifi_tick(void) {
   }
   wifi_scan_config_t sc;
   memset(&sc, 0, sizeof(sc));
-  sc.ssid = (uint8_t *)s_cs[pref_slot()];
-  sc.channel = look_channel(pref_slot());
+  sc.ssid = (uint8_t *)s_cs[want];
+  sc.channel = look_channel(want);
   sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   sc.scan_time.active.min = 30;
   sc.scan_time.active.max = 60;

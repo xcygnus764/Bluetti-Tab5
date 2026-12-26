@@ -1014,3 +1014,4 @@ JA.update({
 })
 JA.update({"car audio has it": "車のオーディオ側"})
 JA.update({"Another device may hold it (Display1, Charger 1, app). Or switch its Bluetooth off and on (AORA300: P06).": "ほかの機器（Display1、Charger 1、アプリ）がつかんでいるかも。だめなら号機のBluetoothを切って入れ直す（AORA300はP06）。"})
+JA.update({"(saved password)": "（保存済み）"})

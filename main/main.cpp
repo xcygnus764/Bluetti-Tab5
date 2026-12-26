@@ -4183,6 +4183,7 @@ static void wifiStatusText(char *b, size_t n) {
     default: snprintf(b, n, "Not connected"); break;
   }
 }
+static void refreshPwLabel();
 static void wifiPopulateList() {
   if (!g_wifiListBox) return;
   lv_obj_clean(g_wifiListBox);
@@ -4210,6 +4211,7 @@ static void wifiPopulateList() {
         snprintf(s, sizeof(s), "AP: %s", g_wifiSel);
         setTxt(g_wifiSelLbl, s, &lv_font_montserrat_28);
       }
+      refreshPwLabel();
     }, LV_EVENT_CLICKED, (void *)(intptr_t)k);
   }
 }
@@ -4229,25 +4231,39 @@ static void onWifiScan(lv_event_t *) {
   g_wifiShownCount = -1;
   wifiPopulateList();
 }
+static int g_wifiSlot = 0;  // where CONNECT saves: 0 home, 1 phone (hotspot)
+// Password of the chosen network if it is one of the two kept ones: not typed again
+// (masapp 2026-12-26: every time he went back to the car's Wi-Fi).
+static const char *wifiKeptPw() {
+  for (int j = 0; j < 2; j++) {
+    const int k = j ? 1 - g_wifiSlot : g_wifiSlot;
+    if (g_wifiSel[0] && !strcmp(g_wifiSel, bluetti_wifi_saved(k))) return bluetti_wifi_saved_pass(k);
+  }
+  return "";
+}
+static void wifiGo() {
+  if (!g_wifiSel[0]) return;
+  char s[33], w[65];  // copies: what is kept is written anew
+  snprintf(s, sizeof(s), "%s", g_wifiSel);
+  snprintf(w, sizeof(w), "%s", g_wifiPw[0] ? g_wifiPw : wifiKeptPw());
+  bluetti_wifi_connect_slot(g_wifiSlot, s, w);
+}
 static void refreshPwLabel() {
   if (!g_wifiPwLbl) return;
   int n = (int)strlen(g_kbBuf);
+  const char *none = g_kbBuf == g_wifiPw && wifiKeptPw()[0] ? "(saved password)" : "(password)";
   if (g_wifiReveal) {
-    setTxt(g_wifiPwLbl, n ? g_kbBuf : "(password)", &lv_font_montserrat_28);
+    setTxt(g_wifiPwLbl, n ? g_kbBuf : none, &lv_font_montserrat_28);
   } else {
     char dots[80];
     int m = n < 24 ? n : 24;
     int k = 0;
     for (; k < m; k++) dots[k] = '*';
     dots[k] = 0;
-    setTxt(g_wifiPwLbl, n ? dots : "(password)", &lv_font_montserrat_28);
+    setTxt(g_wifiPwLbl, n ? dots : none, &lv_font_montserrat_28);
   }
 }
-static int g_wifiSlot = 0;  // where CONNECT saves: 0 home, 1 phone (hotspot)
-static void onWifiConnect(lv_event_t *) {
-  if (!g_wifiSel[0]) return;
-  bluetti_wifi_connect_slot(g_wifiSlot, g_wifiSel, g_wifiPw);
-}
+static void onWifiConnect(lv_event_t *) { wifiGo(); }
 static void onWifiForget(lv_event_t *) {
   bluetti_wifi_forget_slot(g_wifiSlot);
   g_wifiSel[0] = 0;
@@ -4342,7 +4358,7 @@ static void showWifi() {
   g_kbBuf = g_wifiPw;
   g_kbMax = (int)sizeof(g_wifiPw) - 1;
   g_kbShow = showWifi;
-  g_kbDone = []() { if (g_wifiSel[0]) bluetti_wifi_connect_slot(g_wifiSlot, g_wifiSel, g_wifiPw); };
+  g_kbDone = wifiGo;
   g_wifiListBox = nullptr;
 
   if (!bluetti_wifi_available()) {
@@ -5285,7 +5301,7 @@ static void showSettings() {
       lv_obj_t *p = setRow(list, y, k ? "PHONE WI-FI" : "HOME WI-FI", k ? "the phone's hotspot: choose it and enter its password" : "the router at home: choose it and enter its password",
                            in ? C_GREEN : C_LIGHT, true, [](lv_event_t *e) {
         g_wifiSlot = (int)(intptr_t)lv_event_get_user_data(e);
-        g_wifiSel[0] = 0;  // nothing typed for the other one stays
+        snprintf(g_wifiSel, sizeof(g_wifiSel), "%s", bluetti_wifi_saved(g_wifiSlot));  // the kept one is chosen: CONNECT is enough
         g_wifiPw[0] = 0;
         if (!bluetti_wifi_scanning()) bluetti_wifi_scan_start();  // the list fills by itself: no need to press SCAN first
         g_wifiShownCount = -1;

@@ -13,6 +13,7 @@
 #include "bluetti_wifi.h"
 #include "bluetti_dongle.h"
 #include "bluetti_dpc.h"
+#include "bluetti_mic.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -561,8 +562,22 @@ static void task(void *) {
       if (mine) {  // how that call went
         const int r = bluetti_dongle_siri_state();
         if (r == 5) { mine = false; vl.away(ms); }
+        else if (r == 3 && bluetti_dongle_siri_busy()) {}  // called, but not yet through
+        else if (r == 4 && bluetti_dongle_siri_elsewhere()) { mine = false; vl.here(); vl.rest = ms + 600000; evlog("siri: CarPlay or the car audio has the iPhone - by itself again in 10 min"); }
         else if (r == 6) { mine = false; vl.calls = 0; vl.rest = ms + 60000; }
         else if (r == 3 || r == 4 || r == 0) { mine = false; vl.here(); }
+      }
+      if (hfr && !online && vl.awayAt) {  // the owner is away: a loud sound tells that somebody is back
+        static int64_t heardAt = 0;
+        int64_t la = 0;
+        const int loud = bluetti_mic_loud(&la);
+        la /= 1000;
+        if (loud && la > ms - 3000 && la > vl.awayAt && la - heardAt > 60000) {
+          heardAt = la;
+          vl.bang(ms);
+          bluetti_dongle_rush(180);
+          evlog("siri: a loud sound (%d) at the car - the iPhone is called without a pause for 3 min", loud);
+        }
       }
       const bool want = bluetti_voice_auto() && !other && (bt || hfr || bluetti_voice_have()) && bluetti_wifi_saved(1)[0] && wmode != 0 && !online && !cable && !in.paused &&
                         !in.nearHome && !in.homeTrying && !(btWay && !bt) && !bluetti_wifi_seen(1, 10) && bluetti_ota_state() != OTA_UPDATING;

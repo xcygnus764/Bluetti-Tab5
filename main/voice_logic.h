@@ -25,8 +25,11 @@ struct VoiceLogic {
   void away(int64_t ms) {
     calls = 0;
     if (!awayAt) awayAt = ms;
-    rest = ms + (ms - awayAt > 43200000LL ? 60000 : 5000);
+    rest = ms + (ms - awayAt > 43200000LL ? 60000 : ms < rushTo ? 300 : 5000);
   }
+  // A loud sound at the parked car (a door): its owner is back, no pause for 3 minutes.
+  void bang(int64_t ms) { if (awayAt) { awayAt = ms; rest = 0; rushTo = ms + 180000; } }
+  int64_t rushTo = 0;
   void here() { awayAt = 0; }
   int wait = 45000;
   bool on = false;  // silent (hands-free): goes on, after 1 and 3 min, then every 10, after an hour every 30 min

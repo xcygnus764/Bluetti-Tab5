@@ -230,6 +230,15 @@ static void sentence(uint32_t r, bool called, float quietLevel) {
   s_state = MIC_SEND;
   ask(from, to);
 }
+// 4 hours in the parked car stayed below 750, a door or the start is 20000 (nonchan 2026-12-26)
+static const int LOUD = 4000;
+static volatile int s_loud = 0;
+static volatile uint32_t s_loudAt = 0;  // ms
+int bluetti_mic_loud(int64_t *atUs) {
+  const int l = s_loud;
+  if (atUs) *atUs = esp_timer_get_time() - (int64_t)(uint32_t)((uint32_t)(esp_timer_get_time() / 1000) - s_loudAt) * 1000;
+  return l;
+}
 static void task(void *) {
   uint32_t r = 0;
   int opened = 0, lost = 0, lagged = 0, loudest = 0;
@@ -294,6 +303,7 @@ static void task(void *) {
       r += k;
       const float lv = (float)sqrt(en / k);
       if (lv > loudest) loudest = (int)lv;
+      if (lv > LOUD) { s_loudAt = (uint32_t)(esp_timer_get_time() / 1000); s_loud = (int)lv; }
       if (room <= 0 || lv < room) room = lv;
       else room += (lv - room) * 0.01f;
       if (!bluetti_wake_feed(x)) continue;

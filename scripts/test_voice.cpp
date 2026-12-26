@@ -23,6 +23,7 @@ int main() {
   for (int k = 0; k < 540; k++) { v.away(ms); T(run(v, ms, 20, true) == 1); }  /* 3 h away: still on and on */ for (int k = 0; k < 2000; k++) { v.away(ms); run(v, ms, 21, true); } v.away(ms); T(run(v, ms, 58, true) == 0 && run(v, ms, 4, true) == 1); v.here();
   T(run(v, ms, 170, true) == 0 && run(v, ms, 15, true) == 1);
   v = VoiceLogic(); v.on = true; v.wait = 15000; T(run(v, ms, 15, true) == 0 && run(v, ms, 2, true) == 1 && run(v, ms, 50, true) == 0 && run(v, ms, 12, true) == 1 && run(v, ms, 170, true) == 0 && run(v, ms, 12, true) == 1); { const int n = run(v, ms, 7200, true); T(n >= 7 && n <= 9); }  // silent: goes on
+  { VoiceLogic w; int64_t m = 1000000; w.on = true; w.bang(m); T(w.rushTo == 0); for (int k = 0; k < 3000; k++) { w.away(m); m += 20000; } w.away(m); T(w.rest == m + 60000); w.bang(m); w.away(m + 15000); T(w.rest == m + 15300); w.away(m + 190000); T(w.rest == m + 195000); w.here(); T(!w.awayAt); }
   { OffLogic o; int64_t t = 1000; auto go = [&](int s, bool home, bool en = true) { int n = 0; for (int i = 0; i < s; i++, t += 1000) n += o.step(t, home, en); return n; };
     T(go(600, true) == 0); o.used(); T(go(600, false) == 0); T(go(59, true) == 0 && go(5, true) == 1); o.done(); T(go(4000, true) == 0);   // once
     o.used(); T(go(50, true) + go(1, false) + go(50, true) == 0);                                                                       // driving by

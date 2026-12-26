@@ -6,6 +6,7 @@
 // and does what the button does; only the sentence after it goes out.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 typedef enum { MIC_IDLE, MIC_LISTEN, MIC_SEND, MIC_TEXT, MIC_ERROR } mic_state_t;
 void bluetti_mic_begin(void);            // reads the key (NVS)
 void bluetti_mic_tick(void);             // UI loop
@@ -21,6 +22,7 @@ bool bluetti_mic_start(void);
 void bluetti_mic_stop(void);             // enough said: send it
 void bluetti_mic_cancel(void);
 mic_state_t bluetti_mic_state(void);
+int bluetti_mic_loud(int64_t *atUs);      // the last loud sound (a car door, the start) while it listens for its name: level, when
 int bluetti_mic_level(void);             // 0-100 while listening
 const char *bluetti_mic_text(void);      // MIC_TEXT: the words
 const char *bluetti_mic_error(void);     // MIC_ERROR

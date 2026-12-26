@@ -140,6 +140,11 @@ class PanCore {
   void kick() { pumpAcl(); }
   // A headset's button needs only the link, not the phone's net (its hotspot may be switched
   // off): while held, the link stays without the net, and the net is asked for afterwards.
+  void setRush(bool on) {  // call again at once
+    if (on && !rush && nextTry > now) nextTry = now;
+    rush = on;
+  }
+  bool rush = false;
   void setHold(bool on) {
     if (on == hold) return;
     hold = on;
@@ -534,7 +539,7 @@ class PanCore {
   void later(int err) {
     lastErr = err;
     static const int S[5] = {2, 3, 5, 15, 30};
-    nextTry = now + S[tries > 4 ? 4 : tries] * 1000;
+    nextTry = now + (rush ? 300 : S[tries > 4 ? 4 : tries] * 1000);
     if (tries < 5) tries++;
   }
   void hangup() {

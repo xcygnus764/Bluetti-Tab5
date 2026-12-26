@@ -802,6 +802,8 @@ static void le_pump(int64_t ms, bool on) {
 // Siri as a headset's button calls it: only linked for those seconds (bt_hfp.h)
 static HfpCore s_hf;
 static volatile int s_awayN = 0;  // tries in a row by itself without the iPhone near
+static volatile int64_t s_rushUntil = 0;  // someone is at the car: called without a pause
+void bluetti_dongle_rush(int sec) { s_rushUntil = esp_timer_get_time() / 1000 + sec * 1000LL; }
 static bool away_hush() { return s_awayN >= 2 && s_awayN % 180; }  // the log keeps the first two and then one an hour
 static volatile bool s_selfWait = false;  // only looks whether the iPhone is near, by itself: a wish by hand goes first
 static volatile int64_t s_siriUntil = 0;  // asked for: waits that long for the iPhone's link
@@ -809,14 +811,12 @@ static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 
 static volatile int s_scoErr = 0;
 static volatile bool s_scoEnd = false;
 static bool s_mute = false;  // it could not be asked at all
-static volatile bool s_keep = false;     // between the first and the second try: still busy
-static bool s_second = false;
 static bool s_noSnd = false;             // Siri came, but its sound went to another hands-free device (the car)
-static volatile bool s_elsewhere = false;  // ... and the second try went the same way
+static volatile bool s_elsewhere = false;  // that is how the last call ended
 static void siri_aloud() {
   // A hands-free device: the car audio has the iPhone's sound then. From the speaker it only disturbed
   // and Siri heard nothing of it (nonchan 2026-12-26).
-  if (s_hfree) { s_mute = s_noSnd = true; s_keep = !s_second; evlog("siri: its sound goes to another device (car audio?)"); s_hf.stop(); return; }
+  if (s_hfree) { s_mute = s_noSnd = true; evlog("siri: its sound goes to another device (car audio?)"); s_hf.stop(); return; }
   if (s_selfOff) { s_mute = true; evlog("siri: no sound link, not asked aloud"); }
   else bluetti_voice_ask(s_sayOff);
 }
@@ -836,7 +836,6 @@ static void siri_step(PanCore &c, int64_t ms) {
       s_scoEnd = false;
       ph = 0;
       s_noSnd = s_mute = false;
-      s_hf.waitMs = s_second ? 6000 : 1500;  // the iPhone gives its sound to the newest device, but not at once
       if (s_awayN) evlog("siri: the iPhone is near again, after %d tries without it", s_awayN);
       s_awayN = 0;
       evlog("siri: pressing the button over Bluetooth, %s", c.st == PAN_UP ? "beside the net" : "without the net");
@@ -846,7 +845,6 @@ static void siri_step(PanCore &c, int64_t ms) {
     } else if (ms > s_siriUntil) {
       s_siriUntil = 0;
       s_siriSt = s_hello ? 0 : 5;
-      s_second = false;
       s_hello = false;
       tries = 0;
       if (!away_hush()) evlog("siri: no Bluetooth link to the iPhone (step %d, %d)%s", (int)c.st, c.lastErr, s_awayN ? ", looked for on and on" : "");
@@ -897,6 +895,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     ph = 0;
     c.scoShut();
     c.scoYes = false;
+    s_elsewhere = s_noSnd;  // with CarPlay on the iPhone refuses the sound link every time (status 13, nonchan 2026-12-26)
     s_siriSt = s_hf.result == 1 && !s_mute ? 3 : s_hf.result == 2 ? 0 : s_hf.result == -12 ? 6 : 4;
     evlog("siri: over, result %d, sound link %s", s_hf.result, s_hf.audio ? "came" : "did not come");
     const char *t = s_hf.trace;
@@ -905,17 +904,7 @@ static void siri_step(PanCore &c, int64_t ms) {
       tries++;
       s_siriSt = 1;
       s_siriUntil = ms + 20000;
-    } else if (s_noSnd && !s_second) {  // linked anew and longer before Siri is called
-      s_second = true;
-      s_siriSt = 1;
-      s_siriUntil = ms + 20000;
-      evlog("siri: once more, linked 6 s before");
-    } else {
-      tries = 0;
-      s_elsewhere = s_noSnd;
-      s_second = false;
-    }
-    s_keep = false;
+    } else tries = 0;
   }
 }
 void bluetti_dongle_siri(bool byItself, bool off) {
@@ -932,7 +921,7 @@ void bluetti_dongle_siri(bool byItself, bool off) {
   s_siriUntil = esp_timer_get_time() / 1000 + (byItself && s_hfree ? 15000 : 40000);
   if (!s_hfree && s_i.pan != PAN_UP) bluetti_dongle_now();
 }
-bool bluetti_dongle_siri_busy(void) { return (s_siriUntil && !s_selfWait) || s_hf.busy() || s_keep; }
+bool bluetti_dongle_siri_busy(void) { return (s_siriUntil && !s_selfWait) || s_hf.busy(); }
 bool bluetti_dongle_siri_elsewhere(void) { return s_elsewhere; }
 int bluetti_dongle_siri_shown(void) { const int s = bluetti_dongle_siri_state(); return s == 1 && s_selfWait && s_awayN ? 5 : s; }
 int bluetti_dongle_siri_state(void) { return s_ring ? 0 : s_siriSt; }
@@ -1078,6 +1067,7 @@ static void run_link() {
     }
     const int calm = ms < s_calmUntil ? (int)s_calm : 0;
     c.setSniff(calm == 1 && bluetti_wifi_real());
+    c.setRush(ms < s_rushUntil);
     c.tick(ms);
     siri_step(c, ms);
     probe_step(c, ms);

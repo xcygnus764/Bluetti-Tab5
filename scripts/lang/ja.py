@@ -1013,3 +1013,4 @@ JA.update({
 "the iPhone is not near": "iPhone が近くにいません", "Siri is busy, try again in a moment": "Siri が使用中です。少し待ってもう一度",
 })
 JA.update({"car audio has it": "車のオーディオ側"})
+JA.update({"Another device may hold it (Display1, Charger 1, app). Or switch its Bluetooth off and on (AORA300: P06).": "ほかの機器（Display1、Charger 1、アプリ）がつかんでいるかも。だめなら号機のBluetoothを切って入れ直す（AORA300はP06）。"})

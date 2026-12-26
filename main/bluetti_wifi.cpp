@@ -265,7 +265,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
             if (strcmp((char *)s_aps[i].ssid, s_cs[k]) == 0) {
               // Only heard is not enough: from the car the one at home came in at -80 and was joined
               // again and again instead of the strong one beside it (masapp 2026-12-26).
-              if (s_aps[i].rssi < -70 && s_aps[i].rssi < s_curRssi + 5) break;
+              // Nor is -70 while the one in use has -37 (masapp, same day). A phone's hotspot is left early.
+              const int r = s_aps[i].rssi;
+              if (r < s_curRssi + 5 && (r < -70 || (s_cur != s_hs && r < -60 && r < s_curRssi - 10))) break;
               ESP_LOGI(TAG, "%s is back in range: switching", s_cs[k]);
               wev("wifi: %s is back in range - switching", wname(s_cs[k]));
               connect_slot(k);

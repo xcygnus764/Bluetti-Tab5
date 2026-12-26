@@ -205,6 +205,11 @@ struct Nearby {
 // (masapp's AORA300 2026-12-26: 28 connects without an answer at -47 dBm, back only after its own restart).
 struct AdvKind { uint32_t yes, no; int64_t yesAt, noAt, firstNo, told, tryAt; int failTold; int rssi; };
 static AdvKind s_adv[BLUETTI_MAX_UNITS];
+// Units that once stayed shut although near (masapp's AORA300: 500 tries at -35 dBm without an answer until its
+// Bluetooth was switched off and on). It came back by itself after each link that was closed in order, never after
+// one that broke off. So such a unit's link is closed in order while the signal is fading. Learned, kept by address.
+static int8_t s_sticky[BLUETTI_MAX_UNITS];           // 0 not read yet, 1 yes, -1 no
+static volatile int64_t s_left[BLUETTI_MAX_UNITS];   // closed because of a fading signal
 static bool adv_shut(int i, int64_t now) {  // only "not connectable" for the last 20 s
   const AdvKind &a = s_adv[i];
   return a.noAt && now - a.noAt < 60000000 && (!a.yesAt || a.noAt - a.yesAt > 20000000);
@@ -823,6 +828,22 @@ static int write_chr(Link &lk, const uint8_t *data, uint16_t len) {
 }
 
 // ---- scan ----
+static void fade_service();
+static volatile int s_stickyNew = -1;
+static bool sticky_io(int i, bool set) {
+  char k[13];
+  uint8_t m[6], v = 0;
+  xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+  memcpy(m, slots[i].mac, 6);
+  xSemaphoreGive(s_reg_lock);
+  snprintf(k, sizeof(k), "%02x%02x%02x%02x%02x%02x", m[5], m[4], m[3], m[2], m[1], m[0]);
+  nvs_handle_t h;
+  if (nvs_open("btfade", set ? NVS_READWRITE : NVS_READONLY, &h) != ESP_OK) return false;
+  if (set) { nvs_set_u8(h, k, 1); nvs_commit(h); v = 1; }
+  else nvs_get_u8(h, k, &v);
+  nvs_close(h);
+  return v == 1;
+}
 static int scan_gap_event(struct ble_gap_event *event, void *arg);
 static int conn_gap_event(struct ble_gap_event *event, void *arg);
 
@@ -2093,6 +2114,16 @@ static void poll_one_charger(Link &lk) {
   v.cgAltW = -sg(15542);
   v.cgBatDV = bluetti::u16(a, 15531, 15543);
   v.cgBatW = sg(15546);
+  if (okDp) {  // what bit 5 really means: it was on with the engine off while the pack fed the station (masapp 2026-12-26)
+    static int last[BLUETTI_MAX_UNITS];
+    const int i = (int)(&lk - L), w = bluetti::u16(dps, 15514, 15514);
+    if (last[i] != w + 1) {
+      last[i] = w + 1;
+      char m[120];
+      snprintf(m, sizeof(m), "state word 0x%04X: car %.1f V %d W, solar %d W, station %d W, pack %d W", w, v.cgAltDV / 10.0f, v.cgAltW, v.cgSolarW, v.cgOutW, v.cgBatW);
+      ui_event(i, m, "");
+    }
+  }
   v.cgDplus = okDp ? ((bluetti::u16(dps, 15514, 15514) & 0x20) ? 1 : 0) : -1;
   // Raw DC1-DC6 as the firmware notes lay them out (DC5 / DC6 are not in bluetti-bt-lib;
   // the DC HUB is expected on one of them). Shown small on the screen to find out which.
@@ -2844,6 +2875,7 @@ static void poll_task(void *arg) {
       tlog_service();
       flog_service();
       connect_watchdog();
+      fade_service();
     }
     cmd_service(sd, nullptr);
 
@@ -2896,6 +2928,38 @@ static void poll_task(void *arg) {
   }
 }
 
+// Called every second or so by the task that reads the units
+static void fade_service() {
+  const int n = s_stickyNew;
+  if (n >= 0) {
+    s_stickyNew = -1;
+    if (s_sticky[n] != 1) {
+      s_sticky[n] = 1;
+      sticky_io(n, true);
+      ui_event(n, "takes no link although it is near: from now on its link is closed in order when the signal fades", "");
+    }
+  }
+  static int64_t at = 0;
+  static uint8_t weak[BLUETTI_MAX_UNITS];
+  const int64_t now = esp_timer_get_time();
+  if (now - at < 1000000) return;
+  at = now;
+  for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
+    Link &lk = L[i];
+    if (!lk.in_use || lk.relay || lk.conn == BLE_HS_CONN_HANDLE_NONE || !lk.handshake_done) { weak[i] = 0; if (!lk.in_use) s_sticky[i] = 0; continue; }
+    if (!s_sticky[i]) s_sticky[i] = sticky_io(i, false) ? 1 : -1;
+    if (s_sticky[i] != 1) continue;
+    int8_t r = 0;
+    if (ble_gap_conn_rssi(lk.conn, &r) != 0 || r >= 0 || r > -86) { weak[i] = 0; continue; }
+    if (++weak[i] < 3) continue;
+    weak[i] = 0;
+    s_left[i] = now;
+    char m[80];
+    snprintf(m, sizeof(m), "the signal fades (%d dBm): link closed in order", r);
+    ui_event(i, m, "");
+    link_terminate(lk);
+  }
+}
 // ---- GAP events ----
 static int conn_gap_event(struct ble_gap_event *event, void *arg) {
   Link *lk = (Link *)arg;
@@ -2922,6 +2986,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
                      (unsigned long)a.yes, (unsigned long)a.no);
             ui_event(i, m, "");
           }
+          if (a.failTold == 8 && a.rssi > -70) s_stickyNew = i;
         }
         free_link(*lk);
       }
@@ -3062,6 +3127,19 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   if (bluetti_remote_on_adv(&event->disc)) return 0;  // the pocket remote (StickS3)
   if (bluetti_obd_on_adv(&event->disc)) return 0;  // an OBD-II adapter, not a BLUETTI
   if (bluetti_dpc_on_adv(&event->disc)) return 0;  // a standalone CoreS3 offering pairing
+  // The kind is counted before the name is looked for: the AORA300 has its name in the scan answer
+  // only, so its adverts proper never came further (masapp 2026-12-26: "0 connectable / 0 not").
+  if (event->disc.event_type <= BLE_HCI_ADV_RPT_EVTYPE_NONCONN_IND) {
+    xSemaphoreTake(s_reg_lock, portMAX_DELAY);
+    const int k = slot_of(event->disc.addr.val);
+    xSemaphoreGive(s_reg_lock);
+    if (k >= 0) {
+      AdvKind &a = s_adv[k];
+      const int64_t now = esp_timer_get_time();
+      if (event->disc.event_type <= BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) { a.yes++; a.yesAt = now; a.firstNo = 0; }
+      else { a.no++; a.noAt = now; if (!a.firstNo) a.firstNo = now; }
+    }
+  }
   char name[32] = {0};
   int inUse = -1;
   uint16_t devId = 0;
@@ -3081,8 +3159,6 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
     AdvKind &a = s_adv[si];
     const uint8_t k = event->disc.event_type;
     a.rssi = event->disc.rssi;
-    if (k <= BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) { a.yes++; a.yesAt = now; a.firstNo = 0; }
-    else if (k <= BLE_HCI_ADV_RPT_EVTYPE_NONCONN_IND) { a.no++; a.noAt = now; if (!a.firstNo) a.firstNo = now; }
     if (!L[si].in_use && a.firstNo && adv_shut(si, now) && now - a.firstNo > 20000000) {
       if (!a.told || now - a.told > 600000000) {
         a.told = now;
@@ -3096,6 +3172,10 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
     }
   }
 
+  if (si >= 0 && s_left[si]) {  // let go because the signal was going: not again at the edge
+    if (event->disc.rssi < -80 && now - s_left[si] < 600000000) return 0;
+    s_left[si] = 0;
+  }
   // only registered slots connect; skip if already connected/connecting
   if (si >= 0 && !L[si].in_use && !s_connecting && !s_shutdown && route_allows(si, false, now) &&
       route_claim(si, false))

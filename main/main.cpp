@@ -1853,7 +1853,10 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(sub, sizeof(sub), "%d W  %.2f A", abs(L.cgAltW), fabsf(L.cgAltCA / 100.0f));  // the arrow shows the direction
   cgBox(scr, mx, 300, 320, 150, C_AMBER, "CAR BATTERY", big, sub);
   if (L.cgDplus >= 0) {
-    lv_obj_t *dp = lbl(scr, L.cgDplus ? "D+ ON" : "D+ OFF", L.cgDplus ? C_GREEN : C_GRAYTX, CG_SMALL, 0, 0);
+    // The bit is also on while a pack feeds the station with the engine off (masapp 2026-12-26): with
+    // no charging voltage and nothing from the car it says nothing about the engine.
+    const bool dpq = L.cgDplus && L.cgAltW <= 5 && L.cgAltDV < 126;
+    lv_obj_t *dp = lbl(scr, dpq ? "D+ ?" : L.cgDplus ? "D+ ON" : "D+ OFF", L.cgDplus && !dpq ? C_GREEN : C_GRAYTX, CG_SMALL, 0, 0);
     lv_obj_set_pos(dp, mx + 320 - 16 - 90, 300 + 16);
     lv_obj_set_width(dp, 90);
     lv_obj_set_style_text_align(dp, LV_TEXT_ALIGN_RIGHT, 0);
@@ -1875,7 +1878,8 @@ static void showChargerDash(lv_obj_t *scr, const bluetti_live_t &L) {
   snprintf(sub, sizeof(sub), "%.1f V  %.2f A", L.cgOutDV / 10.0f, fabsf(L.cgOutCA / 100.0f));
   cgBox(scr, 940, 134, 337, 150, C_GREEN, "PPS (CHG)", big, sub);
   snprintf(big, sizeof(big), "%+d W", L.cgBatW);
-  snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgBatDV / 10.0f, L.cgBatW > 5 ? "charging" : L.cgBatW < -5 ? "discharging" : "idle");
+  char stw[40];
+  snprintf(sub, sizeof(sub), "%.1f V  %s", L.cgBatDV / 10.0f, tr(L.cgBatW > 5 ? "charging" : L.cgBatW < -5 ? "discharging" : "idle", stw, sizeof(stw)));
   if (L.soc < 0) snprintf(sub, sizeof(sub), "NO BATTERY");
   cgBox(scr, 940, 300, 337, 150, 0xC58CFF, "BATTERY PORT", big, sub);
   if (live && L.soc >= 0) {  // the % is the expansion battery's on this port (masapp 2026-12-25)
@@ -7402,7 +7406,7 @@ static void showDevice() {
     lbl(p, L.locked ? "ENTER PASSWORD" : L.connected ? "CONNECTED" : busy ? "BUSY?" : "CONNECTING", L.connected ? C_GREEN : C_AMBER,
         &lv_font_montserrat_28, 20, 64);
     if (busy)  // many refused / unanswered connects: something else holds the unit's one Bluetooth link
-      lbl(p, "Another device may hold it (Display1, Charger 1, app). Hold the unit's power button to reset.",
+      lbl(p, "Another device may hold it (Display1, Charger 1, app). Or switch its Bluetooth off and on (AORA300: P06).",
           C_AMBER, &lv_font_montserrat_14, 20, 98);
     if (L.connected) {
       char s[24];

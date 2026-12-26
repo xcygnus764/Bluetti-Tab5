@@ -58,6 +58,7 @@ static esp_netif_dns_info_t s_dns[2] = {};
 static esp_netif_t *s_staIf = nullptr;
 static int s_cur = 0;  // the slot being used / tried now
 static int64_t s_lastPrefScan = 0;
+static int s_curRssi = 0;           // of the joined network when that scan began
 static volatile bool s_prefScan = false;  // a background scan for the preferred network
 static void do_connect(const char *ssid, const char *pass);
 // The hotspot helper (bluetti_tether.cpp) drives the Wi-Fi while it looks for
@@ -262,6 +263,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         if (!fixed_mode() && s_cur != k && s_cs[k][0] && s_state == BW_CONNECTED)
           for (int i = 0; i < s_ap_n; i++)
             if (strcmp((char *)s_aps[i].ssid, s_cs[k]) == 0) {
+              // Only heard is not enough: from the car the one at home came in at -80 and was joined
+              // again and again instead of the strong one beside it (masapp 2026-12-26).
+              if (s_aps[i].rssi < -70 && s_aps[i].rssi < s_curRssi + 5) break;
               ESP_LOGI(TAG, "%s is back in range: switching", s_cs[k]);
               wev("wifi: %s is back in range - switching", wname(s_cs[k]));
               connect_slot(k);
@@ -527,6 +531,10 @@ void bluetti_wifi_tick(void) {
   s_scanning = true;
   s_scanAt = esp_timer_get_time();
   s_prefScan = true;
+  {
+    wifi_ap_record_t ap;
+    s_curRssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : -100;
+  }
   wifi_scan_config_t sc;
   memset(&sc, 0, sizeof(sc));
   sc.ssid = (uint8_t *)s_cs[pref_slot()];
@@ -696,6 +704,7 @@ void bluetti_wifi_connect_slot(int slot, const char *ssid, const char *pass) {
   if (!s_avail || slot < 0 || slot > 1) return;
   save_slot(slot, ssid, pass);
   s_cur = slot;
+  s_lastPrefScan = esp_timer_get_time() + 570000000LL;  // chosen by hand: stays 10 minutes, then the rule again
   do_connect(ssid, pass);
 }
 void bluetti_wifi_connect(const char *ssid, const char *pass) { bluetti_wifi_connect_slot(0, ssid, pass); }

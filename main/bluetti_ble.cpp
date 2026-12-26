@@ -200,6 +200,15 @@ struct Nearby {
   int64_t seenBy[2];  // last advert heard by [0] the Tab5, [1] the CoreS3 sub unit
 };
 #define NEARBY_MAX 24
+// Does a registered unit that is heard accept a link at all? Adverts of the kinds "scannable" and
+// "not connectable" say no by themselves: something else has its one link, or the unit thinks so
+// (masapp's AORA300 2026-12-26: 28 connects without an answer at -47 dBm, back only after its own restart).
+struct AdvKind { uint32_t yes, no; int64_t yesAt, noAt, firstNo, told, tryAt; int failTold; int rssi; };
+static AdvKind s_adv[BLUETTI_MAX_UNITS];
+static bool adv_shut(int i, int64_t now) {  // only "not connectable" for the last 20 s
+  const AdvKind &a = s_adv[i];
+  return a.noAt && now - a.noAt < 60000000 && (!a.yesAt || a.noAt - a.yesAt > 20000000);
+}
 static Nearby *nearby = nullptr;  // in PSRAM: fast internal RAM is short with the radio on
 static int nearby_n = 0;
 static SemaphoreHandle_t s_reg_lock = nullptr;  // guards slots[] and nearby[]
@@ -2895,6 +2904,7 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
       s_connecting = false;
       if (event->connect.status == 0) {
         lk->conn = event->connect.conn_handle;
+        s_adv[(int)(lk - L)] = AdvKind();
         set_live(*lk, false, true);
         ESP_LOGI(T, "[conn %u] connected — exchanging MTU", lk->conn);
         conn_log("connected — exchanging MTU");
@@ -2903,6 +2913,16 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
         ESP_LOGW(T, "connect failed status=%d", event->connect.status);
         conn_log("ERROR: GAP connect failed (status=%d)", event->connect.status);
         cfail_bump((int)(lk - L));
+        {
+          const int i = (int)(lk - L);
+          AdvKind &a = s_adv[i];
+          if (++a.failTold == 3 || a.failTold % 50 == 0) {
+            char m[150];
+            snprintf(m, sizeof(m), "%d connects failed (%d), heard at %d dBm, adverts %lu connectable / %lu not", a.failTold, event->connect.status, a.rssi,
+                     (unsigned long)a.yes, (unsigned long)a.no);
+            ui_event(i, m, "");
+          }
+        }
         free_link(*lk);
       }
       maybe_scan();
@@ -3049,7 +3069,25 @@ static int scan_gap_event(struct ble_gap_event *event, void *arg) {
   int si = slot_of(mac);
   xSemaphoreGive(s_reg_lock);
   int64_t now = esp_timer_get_time();
-  if (si >= 0) s_heard[si][0] = now;
+  if (si >= 0) {
+    s_heard[si][0] = now;
+    AdvKind &a = s_adv[si];
+    const uint8_t k = event->disc.event_type;
+    a.rssi = event->disc.rssi;
+    if (k <= BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) { a.yes++; a.yesAt = now; a.firstNo = 0; }
+    else if (k <= BLE_HCI_ADV_RPT_EVTYPE_NONCONN_IND) { a.no++; a.noAt = now; if (!a.firstNo) a.firstNo = now; }
+    if (!L[si].in_use && a.firstNo && adv_shut(si, now) && now - a.firstNo > 20000000) {
+      if (!a.told || now - a.told > 600000000) {
+        a.told = now;
+        char m[150];
+        snprintf(m, sizeof(m), "is heard (%d dBm) but offers no connection (kind %d): another device has its link, or it thinks so", a.rssi, k);
+        ui_event(si, m, "");
+      }
+      if (s_cfail[si] < 10) s_cfail[si] = 10;  // the screens say BUSY?
+      if (now - a.tryAt < 60000000) return 0;  // no use: the others get the radio; still one try a minute
+      a.tryAt = now;
+    }
+  }
 
   // only registered slots connect; skip if already connected/connecting
   if (si >= 0 && !L[si].in_use && !s_connecting && !s_shutdown && route_allows(si, false, now) &&
@@ -3225,7 +3263,11 @@ bool bluetti_ble_nearby_get(int i, char *mac, int macn, char *name, int namen, i
   if (name) resolve_model(x.name, x.devId, name, namen);
   if (rssi) *rssi = x.rssi;
   if (registered) *registered = slot_of(x.mac) >= 0;
-  if (inUse) *inUse = x.inUse;
+  if (inUse) {
+    const int s = slot_of(x.mac);
+    *inUse = x.inUse;
+    if (s >= 0 && !L[s].in_use && adv_shut(s, esp_timer_get_time())) *inUse = 1;
+  }
   xSemaphoreGive(s_reg_lock);
   return true;
 }

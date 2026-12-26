@@ -21,6 +21,7 @@ class HfpCore {
   int result = 0;       // 0 none yet, 1 Siri was called, 2 only said hello, -12 a call is going on, below 0: where it ended
   bool audio = false;   // the iPhone opened the sound link
   int siriSec = 20;     // how long Siri is kept
+  int waitMs = 1500;    // linked for so long before Siri is called
   char trace[330] = "";  // the iPhone's frames: kind.line.length
 
   bool busy() const { return st != IDLE; }
@@ -43,8 +44,8 @@ class HfpCore {
     if (st == GREET && step >= 4 && now - t0 > 1200) { if (log) log("greeting done without all answers, step", step); go(SIRI); }  // Apple's own words: no need
     if (st == SIRI && !press) { if (now - t0 > 4000) { result = 2; go(LEAVE); } return; }
     // a new headset takes the iPhone a moment: asked at once, Siri came but listened with its own microphone
-    if (st == SIRI && !said && now - t0 > 1500) { said = true; at("AT+BVRA=1"); }
-    if (st == SIRI && now - t0 > siriSec * 1000) { leave(); return; }
+    if (st == SIRI && !said && now - t0 > waitMs) { said = true; at("AT+BVRA=1"); }
+    if (st == SIRI && now - t0 > siriSec * 1000 + waitMs) { leave(); return; }
     if (st == LEAVE && now - t0 > 600) { frame(chan << 1, 0x53, nullptr, 0, true); frame(0, 0x53, nullptr, 0, true); go(SHUT); return; }
     if (st == SHUT && now - t0 > 400) { shut(3); go(IDLE); return; }
     if (st < SIRI && now - t0 > 6000) end(-(int)st - 20);  // no answer

@@ -806,7 +806,14 @@ static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 
 static volatile int s_scoErr = 0;
 static volatile bool s_scoEnd = false;
 static bool s_mute = false;  // it could not be asked at all
+static volatile bool s_keep = false;     // between the first and the second try: still busy
+static bool s_second = false;
+static bool s_noSnd = false;             // Siri came, but its sound went to another hands-free device (the car)
+static volatile bool s_elsewhere = false;  // ... and the second try went the same way
 static void siri_aloud() {
+  // A hands-free device: the car audio has the iPhone's sound then. From the speaker it only disturbed
+  // and Siri heard nothing of it (nonchan 2026-12-26).
+  if (s_hfree) { s_mute = s_noSnd = true; s_keep = !s_second; evlog("siri: its sound goes to another device (car audio?)"); s_hf.stop(); return; }
   if (s_selfOff) { s_mute = true; evlog("siri: no sound link, not asked aloud"); }
   else bluetti_voice_ask(s_sayOff);
 }
@@ -824,6 +831,8 @@ static void siri_step(PanCore &c, int64_t ms) {
       s_scoErr = 0;
       s_scoEnd = false;
       ph = 0;
+      s_noSnd = s_mute = false;
+      s_hf.waitMs = s_second ? 6000 : 1500;  // the iPhone gives its sound to the newest device, but not at once
       evlog("siri: pressing the button over Bluetooth, %s", c.st == PAN_UP ? "beside the net" : "without the net");
       s_hf.start(ms, !s_hello);
       s_hello = false;
@@ -831,6 +840,7 @@ static void siri_step(PanCore &c, int64_t ms) {
     } else if (ms > s_siriUntil) {
       s_siriUntil = 0;
       s_siriSt = s_hello ? 0 : 5;
+      s_second = false;
       s_hello = false;
       tries = 0;
       evlog("siri: no Bluetooth link to the iPhone (step %d, %d)", (int)c.st, c.lastErr);
@@ -888,25 +898,37 @@ static void siri_step(PanCore &c, int64_t ms) {
       tries++;
       s_siriSt = 1;
       s_siriUntil = ms + 20000;
-    } else tries = 0;
+    } else if (s_noSnd && !s_second) {  // linked anew and longer before Siri is called
+      s_second = true;
+      s_siriSt = 1;
+      s_siriUntil = ms + 20000;
+      evlog("siri: once more, linked 6 s before");
+    } else {
+      tries = 0;
+      s_elsewhere = s_noSnd;
+      s_second = false;
+    }
+    s_keep = false;
   }
 }
 void bluetti_dongle_siri(bool byItself, bool off) {
-  if (s_siriUntil || s_hf.busy()) return;
+  if (bluetti_dongle_siri_busy()) return;
   s_ring = false;
   s_sayOff = off;
   s_selfOff = byItself && (off || (s_hfree && bluetti_voice_quiet()));  // over Bluetooth at any hour, from the speaker not at night
   s_mute = false;
+  s_elsewhere = false;
   s_siriSt = 1;
   s_hello = false;
   s_siriUntil = esp_timer_get_time() / 1000 + (byItself && s_hfree ? 15000 : 40000);
   if (!s_hfree && s_i.pan != PAN_UP) bluetti_dongle_now();
 }
-bool bluetti_dongle_siri_busy(void) { return s_siriUntil || s_hf.busy(); }
+bool bluetti_dongle_siri_busy(void) { return s_siriUntil || s_hf.busy() || s_keep; }
+bool bluetti_dongle_siri_elsewhere(void) { return s_elsewhere; }
 int bluetti_dongle_siri_state(void) { return s_ring ? 0 : s_siriSt; }
 int bluetti_dongle_ring_state(void) { return s_ring ? s_siriSt : 0; }
 void bluetti_dongle_ring(void) {
-  if (s_siriUntil || s_hf.busy()) return;
+  if (bluetti_dongle_siri_busy()) return;
   bluetti_dongle_siri(false, false);
   s_ring = true;
   s_selfOff = true;  // never from the speaker: it would only call the hotspot

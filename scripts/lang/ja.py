@@ -1012,3 +1012,4 @@ JA.update({
 "It rings now. Stop the timer on the iPhone when found": "まもなく鳴ります。見つけたら iPhone のタイマーを止めてください",
 "the iPhone is not near": "iPhone が近くにいません", "Siri is busy, try again in a moment": "Siri が使用中です。少し待ってもう一度",
 })
+JA.update({"car audio has it": "車のオーディオ側"})

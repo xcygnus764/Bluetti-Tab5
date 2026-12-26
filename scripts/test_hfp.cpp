@@ -27,15 +27,16 @@ static void go() { told = false; cmds.clear(); siri = off = disc = shuts = opens
 int main() {
   h.open = [](uint16_t p) { opens++; h.ready(p); return true; }; h.send = [](uint16_t p, const uint8_t *d, int n) { out.push_back({p, V(d, d + n)}); }; h.shut = [](uint16_t) { shuts++; };
   go(); run(4); CK(h.st == HfpCore::SIRI && h.result == 1 && siri == 1 && off == 0 && msc == 1 && credits >= 6); CK(cmds.size() == 7 && cmds[3] == "AT+CMER=3,0,0,1");
-  run(20); CK(!h.busy() && off == 1 && disc == 2 && h.result == 1 && shuts == 2);
-  CK(!early); late = 1; go(); run(5); CK(h.result == 1 && siri == 1); run(20); CK(!h.busy());  noApl = true; go(); run(6); CK(h.st == HfpCore::SIRI && siri == 1); run(20); CK(!h.busy()); noApl = false;  // the first word was not heard
+  run(23); CK(!h.busy() && off == 1 && disc == 2 && h.result == 1 && shuts == 2);
+  CK(!early); late = 1; go(); run(5); CK(h.result == 1 && siri == 1); run(23); CK(!h.busy());  noApl = true; go(); run(6); CK(h.st == HfpCore::SIRI && siri == 1); run(23); CK(!h.busy()); noApl = false;  // the first word was not heard
   endsItself = true; go(); run(6); CK(!h.busy() && siri == 1 && h.result == 1); endsItself = false;
   refuseSiri = true; go(); run(5); CK(!h.busy() && h.result == -10); refuseSiri = false;
   noSdp = true; go(); run(1); CK(!h.busy() && h.result == -4 && opens == 1); noSdp = false;
   mute = true; go(); run(8); CK(!h.busy() && h.result < 0); mute = false;
   go(); run(1); h.lost(); CK(!h.busy()); go(); run(1); h.closed(3); CK(!h.busy());
   inCall = true; go(); run(5); CK(!h.busy() && h.result == -12 && siri == 0); inCall = false;
-  told = false; cmds.clear(); siri = 0; h.start(T, false); world(); run(8); CK(!h.busy() && h.result == 2 && siri == 0 && cmds.size() == 6); go(); run(4); CK(siri == 1); run(20);
+  told = false; cmds.clear(); siri = 0; h.start(T, false); world(); run(8); CK(!h.busy() && h.result == 2 && siri == 0 && cmds.size() == 6); go(); run(4); CK(siri == 1); run(23);
+  h.waitMs = 6000; go(); run(5); CK(siri == 0 && h.busy()); run(4); CK(siri == 1); h.stop(); run(3); CK(!h.busy() && off == 1 && h.result == 1); h.waitMs = 1500;
   h.open = [](uint16_t) { return false; }; go(); CK(!h.busy() && h.result == -1);
   puts(bad ? "FAILED" : "hfp all OK"); return bad != 0;
 }

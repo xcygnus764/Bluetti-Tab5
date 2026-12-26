@@ -563,7 +563,14 @@ static void task(void *) {
         const int r = bluetti_dongle_siri_state();
         if (r == 5) { mine = false; vl.away(ms); }
         else if (r == 3 && bluetti_dongle_siri_busy()) {}  // called, but not yet through
-        else if (r == 4 && bluetti_dongle_siri_elsewhere()) { mine = false; vl.here(); vl.rest = ms + 600000; evlog("siri: CarPlay or the car audio has the iPhone - by itself again in 10 min"); }
+        else if (r == 4 && bluetti_dongle_siri_elsewhere()) {
+          // CarPlay or the car audio holds the iPhone's sound. In the getting-in window (a loud sound set
+          // vl.rushTo) keep trying every few seconds, to catch the moment before CarPlay has fully started;
+          // outside it, leave the iPhone alone and let it come round again in 10 minutes (nonchan 2026-12-26).
+          mine = false;
+          if (ms < vl.rushTo) { vl.rest = ms + 5000; evlog("siri: CarPlay/car audio has the iPhone - trying again in 5 s"); }
+          else { vl.here(); vl.rest = ms + 600000; evlog("siri: CarPlay or the car audio has the iPhone - by itself again in 10 min"); }
+        }
         else if (r == 6) { mine = false; vl.calls = 0; vl.rest = ms + 60000; }
         else if (r == 3 || r == 4 || r == 0) { mine = false; vl.here(); }
       }

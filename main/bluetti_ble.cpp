@@ -2941,6 +2941,13 @@ static int conn_gap_event(struct ble_gap_event *event, void *arg) {
           ui_event((int)(dl - L), m, "");
         }
         free_link(*dl);
+      } else if (s_connecting && s_connect_slot >= 0 && lk == &L[s_connect_slot] && lk->conn == BLE_HS_CONN_HANDLE_NONE && !lk->relay) {
+        // The link broke before the library reported it as made (weak signal): only this event comes.
+        // Without this the radio waited for the 20 s watchdog each time and no unit was looked for.
+        conn_log("the link broke while it was being made (reason=%d)", event->disconnect.reason);
+        s_connecting = false;
+        cfail_bump(s_connect_slot);
+        free_link(*lk);
       }
       maybe_scan();
       return 0;

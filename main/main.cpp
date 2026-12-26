@@ -5126,7 +5126,7 @@ static int setSig() {  // what the rows of the open page show and can change by 
   int t = 0, a = -1;
   const bool temp = bluetti_weather_temp(&t, &a);
   return shareSig() | (bluetti_wifi_state() == BW_CONNECTED ? 1 << 12 : 0) | (d.pan == 4 ? 1 << 13 : 0) | (d.leUp ? 1 << 14 : 0) | (d.leLinks & 15) << 15 |
-         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0) | (bluetti_wifi_real() ? 1 << 21 : 0) | (bluetti_wifi_slot() == 1 ? 1 << 22 : 0) | ((int)d.state & 7) << 23 | (bluetti_dongle_siri_state() & 7) << 26;
+         (temp ? 1 << 19 : 0) | (g_fwNew ? 1 << 20 : 0) | (bluetti_wifi_real() ? 1 << 21 : 0) | (bluetti_wifi_slot() == 1 ? 1 << 22 : 0) | ((int)d.state & 7) << 23 | (bluetti_dongle_siri_shown() & 7) << 26;
 }
 static void showSettings() {
   g_pendingShow = showSettings;
@@ -5365,7 +5365,7 @@ static void showSettings() {
       lv_obj_align(lbl(p, bluetti_voice_home_off() ? "ON" : "OFF", bluetti_voice_home_off() ? C_GREEN : C_SKY, &lv_font_montserrat_28, 0, 0), LV_ALIGN_RIGHT_MID, -24, 0);
     }
     if (ready && dg.paired) {  // now, by hand
-      const int ss = bluetti_dongle_siri_state();
+      const int ss = bluetti_dongle_siri_shown();
       p = setRow(list, y, "SHARING ON", "Siri is asked over Bluetooth, now", C_LIGHT, false, [](lv_event_t *) {
         bluetti_dongle_siri();
         showSettings();

@@ -20,11 +20,12 @@ struct VoiceLogic {
     return from < to ? hour >= from && hour < to : hour >= from || hour < to;
   }
   // The phone was not reached: it is not here. That was no call, and it may come any time:
-  // looked for once a minute, after half an hour every 3 minutes.
+  // looked for on and on (15 s, 5 s pause), after 12 hours once a minute. It was every 3 minutes after half an hour:
+  // back at the car after 3 hours, CarPlay had the iPhone long before (nonchan 2026-12-26).
   void away(int64_t ms) {
     calls = 0;
     if (!awayAt) awayAt = ms;
-    rest = ms + (ms - awayAt > 1800000 ? 180000 : 60000);
+    rest = ms + (ms - awayAt > 43200000LL ? 60000 : 5000);
   }
   void here() { awayAt = 0; }
   int wait = 45000;

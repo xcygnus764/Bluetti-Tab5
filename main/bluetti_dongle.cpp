@@ -801,6 +801,9 @@ static void le_pump(int64_t ms, bool on) {
 
 // Siri as a headset's button calls it: only linked for those seconds (bt_hfp.h)
 static HfpCore s_hf;
+static volatile int s_awayN = 0;  // tries in a row by itself without the iPhone near
+static bool away_hush() { return s_awayN >= 2 && s_awayN % 180; }  // the log keeps the first two and then one an hour
+static volatile bool s_selfWait = false;  // only looks whether the iPhone is near, by itself: a wish by hand goes first
 static volatile int64_t s_siriUntil = 0;  // asked for: waits that long for the iPhone's link
 static volatile int s_siriSt = 0;         // 0 nothing, 1 waits for the link, 2 on it, 3 called, 4 did not work
 static volatile int s_scoErr = 0;
@@ -825,14 +828,17 @@ static void siri_step(PanCore &c, int64_t ms) {
   c.scoTake = s_hf.st >= HfpCore::SIRI;
   if (s_siriUntil && !s_hf.busy()) {
     if ((c.st == PAN_UP && ms - c.upSince > 1500) || c.sideReady()) {
-      s_siriUntil = 0;
       s_siriSt = 2;
+      s_selfWait = false;
+      s_siriUntil = 0;
       c.scoYes = true;
       s_scoErr = 0;
       s_scoEnd = false;
       ph = 0;
       s_noSnd = s_mute = false;
       s_hf.waitMs = s_second ? 6000 : 1500;  // the iPhone gives its sound to the newest device, but not at once
+      if (s_awayN) evlog("siri: the iPhone is near again, after %d tries without it", s_awayN);
+      s_awayN = 0;
       evlog("siri: pressing the button over Bluetooth, %s", c.st == PAN_UP ? "beside the net" : "without the net");
       s_hf.start(ms, !s_hello);
       s_hello = false;
@@ -843,7 +849,8 @@ static void siri_step(PanCore &c, int64_t ms) {
       s_second = false;
       s_hello = false;
       tries = 0;
-      evlog("siri: no Bluetooth link to the iPhone (step %d, %d)", (int)c.st, c.lastErr);
+      if (!away_hush()) evlog("siri: no Bluetooth link to the iPhone (step %d, %d)%s", (int)c.st, c.lastErr, s_awayN ? ", looked for on and on" : "");
+      s_awayN = s_awayN + 1;
     }
   }
   if (!c.linked() && s_hf.busy()) s_hf.lost();
@@ -914,6 +921,8 @@ static void siri_step(PanCore &c, int64_t ms) {
 void bluetti_dongle_siri(bool byItself, bool off) {
   if (bluetti_dongle_siri_busy()) return;
   s_ring = false;
+  if (!byItself) s_awayN = 0;
+  s_selfWait = byItself && !off;
   s_sayOff = off;
   s_selfOff = byItself && (off || (s_hfree && bluetti_voice_quiet()));  // over Bluetooth at any hour, from the speaker not at night
   s_mute = false;
@@ -923,8 +932,9 @@ void bluetti_dongle_siri(bool byItself, bool off) {
   s_siriUntil = esp_timer_get_time() / 1000 + (byItself && s_hfree ? 15000 : 40000);
   if (!s_hfree && s_i.pan != PAN_UP) bluetti_dongle_now();
 }
-bool bluetti_dongle_siri_busy(void) { return s_siriUntil || s_hf.busy() || s_keep; }
+bool bluetti_dongle_siri_busy(void) { return (s_siriUntil && !s_selfWait) || s_hf.busy() || s_keep; }
 bool bluetti_dongle_siri_elsewhere(void) { return s_elsewhere; }
+int bluetti_dongle_siri_shown(void) { const int s = bluetti_dongle_siri_state(); return s == 1 && s_selfWait && s_awayN ? 5 : s; }
 int bluetti_dongle_siri_state(void) { return s_ring ? 0 : s_siriSt; }
 int bluetti_dongle_ring_state(void) { return s_ring ? s_siriSt : 0; }
 void bluetti_dongle_ring(void) {
@@ -1118,7 +1128,7 @@ static void run_link() {
     const bool linkNow = c.st != PAN_IDLE;
     const int up = c.st == PAN_UP ? (int)((ms - c.upSince) / 1000) : 0;
     const dongle_info_t &o = s_i;
-    if (hadLink && !linkNow && s_pan->trace[0]) {  // the story of the link that just ended, in two lines
+    if (hadLink && !linkNow && s_pan->trace[0] && !away_hush()) {  // the story of the link that just ended, in two lines
       const char *t = s_pan->trace;
       const size_t l = strlen(t);
       evlog("dongle: %.110s", t);
@@ -1256,10 +1266,10 @@ void bluetti_dongle_start(void) {
     s_pan->saveKey = [](const uint8_t *, const uint8_t *) {
       save_all();
       probe_known(false);  // a new pairing: it has shown nothing yet
-      if (s_hfree) { s_hello = true; s_siriUntil = esp_timer_get_time() / 1000 + 20000; return; }
+      if (s_hfree) { s_hello = true; s_selfWait = false; s_siriUntil = esp_timer_get_time() / 1000 + 20000; return; }
       bluetti_dongle_now();  // show at once that it links, also at home
     };
-    s_pan->log = [](const char *w, int v) { evlog("dongle: %s (%d)", w, v); };
+    s_pan->log = [](const char *w, int v) { if (!away_hush()) evlog("dongle: %s (%d)", w, v); };
     load_all();
     load_on();
   }

@@ -108,6 +108,7 @@ void bluetti_dongle_ring(void);      // Siri is told to set a 15 s timer: a lost
 int bluetti_dongle_ring_state(void);  // as bluetti_dongle_siri_state, of the last ring; 0 = none
 bool bluetti_dongle_siri_busy(void);
 bool bluetti_dongle_siri_elsewhere(void);  // it did not work because the iPhone gave its sound to another device (car audio)
+int bluetti_dongle_siri_shown(void);  // the same for the screen: stays "not near" while it looks on and on
 int bluetti_dongle_siri_state(void);  // 0 nothing yet, 1 waits for the link, 2 asking, 3 Siri was called, 4 did not work, 5 the iPhone was not reached, 6 it is in a call
 void bluetti_dongle_now(void);     // link for 15 min even while on the home Wi-Fi (to try it)
 void bluetti_dongle_info(dongle_info_t *out);

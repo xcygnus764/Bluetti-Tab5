@@ -671,8 +671,17 @@ int bluetti_ble_free_links(void) {
     if (L[k].in_use && !L[k].relay) used++;
   return used < DIRECT_MAX ? DIRECT_MAX - used : 0;
 }
+// AORA300 (and any unit that went sticky: it advertises non-connectably / claims
+// "taken") can only be reached by the Tab5's own C6. The USB dongle's BLE rejects
+// the connect (status 13), and its failed tries make the unit believe it is already
+// taken, which then blocks the C6 too. So such a unit never goes to the dongle.
+// (nonchan 2026-12-26: "BLUETTI over the dongle" on -> AORA300 would not connect.)
+static bool must_tab5(int i) {
+  return s_sticky[i] == 1 || !strncmp(slots[i].name, "AORA300", 7);
+}
 static bool route_allows(int i, bool relay, int64_t now) {
   if (relay && !bluetti_relay_up()) return false;
+  if (must_tab5(i)) return !relay && route_room(i, false);
   if (s_route[i] == BT_ROUTE_TAB5) return !relay && route_room(i, false);
   if (s_route[i] == BT_ROUTE_CORES3) return relay && route_room(i, true);
   if (!route_room(i, relay)) return false;
@@ -2791,7 +2800,7 @@ static void wifi_free_check(void) {
     // not linked: switched off or away. The dongle looks for it, unless it is set to the
     // Tab5's own link. (One unit that was off kept the Tab5's scan on all evening and
     // halved the shared net; nonchan 2026-12-24.)
-    if (!L[i].in_use && !(s_route[i] == BT_ROUTE_CORES3 || (s_route[i] == BT_ROUTE_AUTO && prefer_relay()))) f = false;
+    if (!L[i].in_use && (must_tab5(i) || !(s_route[i] == BT_ROUTE_CORES3 || (s_route[i] == BT_ROUTE_AUTO && prefer_relay())))) f = false;
   }
   f = f && n > 0;
   if (f != s_wifiFree) {
@@ -2816,7 +2825,7 @@ static void dongle_prefer(void) {
   scan_off_check(good);
   if (!good || !prefer_relay() || now - goodSince < 5000000LL || now - lastMove < 15000000LL || s_connecting || s_quiet || s_shutdown) return;
   for (int i = 0; i < BLUETTI_MAX_UNITS; i++) {
-    if (!slots[i].valid || s_route[i] != BT_ROUTE_AUTO || !L[i].in_use || L[i].relay || L[i].conn == BLE_HS_CONN_HANDLE_NONE || !L[i].handshake_done) continue;
+    if (!slots[i].valid || s_route[i] != BT_ROUTE_AUTO || must_tab5(i) || !L[i].in_use || L[i].relay || L[i].conn == BLE_HS_CONN_HANDLE_NONE || !L[i].handshake_done) continue;
     if (moved[i] && now - moved[i] < 1800000000LL) continue;
     if (!route_room(i, true)) return;
     moved[i] = lastMove = now;
@@ -2840,7 +2849,7 @@ static void scan_tune(void) {
     bluetti_live_t lv;
     bluetti_ble_get_live(i, &lv);
     if (lv.connected) { missSince[i] = 0; continue; }
-    if (s_dgGood && (s_route[i] == BT_ROUTE_CORES3 || (s_route[i] == BT_ROUTE_AUTO && prefer_relay()))) { missSince[i] = 0; continue; }  // the dongle looks for it
+    if (s_dgGood && !must_tab5(i) && (s_route[i] == BT_ROUTE_CORES3 || (s_route[i] == BT_ROUTE_AUTO && prefer_relay()))) { missSince[i] = 0; continue; }  // the dongle looks for it
     if (!missSince[i]) missSince[i] = now;
     if (now - missSince[i] < GIVE_UP) full = true;
   }

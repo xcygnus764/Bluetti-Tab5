@@ -2415,6 +2415,21 @@ static void onPickRemote(lv_event_t *e) {
   g_remote = (int)(intptr_t)lv_event_get_user_data(e);
   showDashboard();
 }
+static void showRemoteCharger(lv_obj_t *scr, const dpc_unit_t &u) {
+  // A linked unit's Charger: the link carries only the basics (no solar/car/PPS split),
+  // so show a simple charger view instead of the normal power-station screen.
+  char t[48];
+  snprintf(t, sizeof(t), "%s-%d  %.14s", bluetti_dpc_tag(g_remote / 100), g_remote % 100, u.model);
+  lbl(scr, t, C_LIGHT, &lv_font_montserrat_48, 228, 71);
+  char big[24];
+  snprintf(big, sizeof(big), "%d%%", u.soc);
+  cgBox(scr, 228, 180, 337, 150, C_SKY, "SOC", big, "");
+  snprintf(big, sizeof(big), "%d W", u.dcIn);
+  cgBox(scr, 585, 180, 337, 150, C_AMBER, "IN", big, "solar + car");
+  snprintf(big, sizeof(big), "%d W", u.dcOut);
+  cgBox(scr, 942, 180, 337, 150, C_GREEN, "OUT", big, "to station");
+  lbl(scr, "Charger: open it on the Tab5 it is linked to for full detail", C_DIM, &lv_font_montserrat_20, 228, 360);
+}
 static void showDashboard() {
   g_pendingShow = showDashboard;
   g_screen = 0;
@@ -2430,6 +2445,7 @@ static void showDashboard() {
     bool okd = bluetti_dpc_detail(g_remote, &rd);
     dpc_unit_t ru = {};
     bool oku = remoteUnit(g_remote, &ru);
+    if (oku && ru.ac < 0) { showRemoteCharger(scr, ru); return; }
     memset(&s_ru, 0, sizeof(s_ru));
     if (okd) {
       snprintf(s_ru.model, sizeof(s_ru.model), "%s", rd.model);

@@ -4660,6 +4660,7 @@ static void showBetaWord() {
   pwButton(scr, 756, 270, 200, "< BACK", C_SKY, [](lv_event_t *) { g_wifiReveal = false; showUpdate(); });
   drawKeypad(scr);
 }
+static const char *const MIGRATE_URL = "https://espressif.github.io/esp-launchpad/?flashConfigURL=https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/migrate/launchpad.toml";
 static void showUpdate() {
   g_cpuLbl = nullptr;
   g_ramLbl = nullptr;
@@ -4679,6 +4680,8 @@ static void showUpdate() {
                                      : (chanBeta ? "Current: %s   beta build / beta channel" : "Current: %s   beta build / release channel"),
            bluetti_ota_version());
   lbl(scr, cv, C_LIGHT, &lv_font_montserrat_28, 250, 140);
+  if (bluetti_ota_old_layout())
+    lbl(scr, "A bigger-partition update is ready - flash from a PC to add room (units are kept).", C_AMBER, &lv_font_montserrat_20, 250, 176);
 
   bool wconn = bluetti_wifi_state() == BW_CONNECTED;
   ota_state_t st = bluetti_ota_state();
@@ -4743,7 +4746,7 @@ static void showUpdate() {
     clk(ub, onUpdApply, LV_EVENT_CLICKED, nullptr);
   }
 
-  if (!busy && st != OTA_DONE) {  // switch beta <-> release (to beta: the beta word)
+  if (!busy && st != OTA_DONE && !bluetti_ota_old_layout()) {  // switch beta <-> release (to beta: the beta word)
     bool beta = strcmp(bluetti_ota_channel(), "beta") == 0;
     lv_obj_t *chb = panel(scr, 960, 340, 290, 90, 0x0C141B, C_SKY);
     lv_obj_set_style_border_width(chb, 2, 0);
@@ -4759,8 +4762,14 @@ static void showUpdate() {
       }
     }, LV_EVENT_CLICKED, nullptr);
   }
-  lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_28, 250, 452);
-  lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_28, 250, 494);
+  if (bluetti_ota_old_layout()) {
+    lbl(scr, "To grow the partitions: on a PC, open this QR link in Chrome or Edge,", C_LIGHT, &lv_font_montserrat_28, 250, 452);
+    lbl(scr, "press Flash (NOT Erase Flash). Registered units and stats are kept.", C_LIGHT, &lv_font_montserrat_28, 250, 494);
+    if (lv_obj_t *qr = makeQr(scr, MIGRATE_URL, 4)) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 1010, 150);
+  } else {
+    lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_28, 250, 452);
+    lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_28, 250, 494);
+  }
 
   if (st != OTA_UPDATING) {  // for speed reports: one photo of this screen tells where the time goes
     unsigned fk, mk;

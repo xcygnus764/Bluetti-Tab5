@@ -34,6 +34,7 @@ typedef enum {
 void bluetti_ota_boot_check(void);
 bool bluetti_ota_rolled_back(void);     // true for this boot if the last update was reverted
 const char *bluetti_ota_slot(void);     // running partition, "ota_0" / "ota_1"
+bool bluetti_ota_old_layout(void);     // true on the pre-grow 6 MB app slot (needs USB/web migration)
 
 // Mark the running image valid (cancels the rollback watchdog). Call once in
 // app_main after display, SD and settings are up, BEFORE the C6 radio starts: a

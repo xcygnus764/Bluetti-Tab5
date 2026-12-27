@@ -11,6 +11,7 @@
 #include "esp_attr.h"
 #include "esp_crt_bundle.h"
 #include "esp_flash.h"
+#include "esp_ota_ops.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -27,7 +28,8 @@
 extern "C" void ui_event(int unit, const char *what, const char *src);
 static const char *T = "wake";
 #define WAKE_URL "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/wake/wake.bin"
-static const uint32_t AT = 0xC00000, ROOM = 0x100000;  // behind ota_1, which ends at 0xBE0000
+static uint32_t AT = 0xC00000;              // wake model store: old layout 0xC00000, grown 0xF00000 (set in begin)
+static const uint32_t ROOM = 0x100000;
 struct Head { char magic[4]; uint32_t size, crc; char name[24], words[28]; };
 static_assert(sizeof(Head) == 64);
 static Head s_h = {};
@@ -55,6 +57,10 @@ static void fail(const char *w) {
   s_state = WAKE_FAILED;
 }
 void bluetti_wake_begin(void) {
+  {  // the model sits behind ota_1; on the grown (0x770000) layout that is 0xF00000
+    const esp_partition_t *r = esp_ota_get_running_partition();
+    if (r && r->size >= 0x770000) AT = 0xF00000;
+  }
   nvs_handle_t h;
   int32_t v = 0;
   if (nvs_open("mic", NVS_READONLY, &h) == ESP_OK) {

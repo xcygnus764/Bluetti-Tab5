@@ -93,6 +93,11 @@ static void url_for(char *out, size_t n, const char *leaf) {
   snprintf(out, n, OTA_BASE "%s/%s?cb=%u", s_chan, leaf, (unsigned)esp_log_timestamp());
 }
 
+bool bluetti_ota_old_layout(void) {
+  const esp_partition_t *r = esp_ota_get_running_partition();
+  return r && r->size < 0x770000;  // grown slot is 0x770000; old one is 0x5E0000
+}
+
 // ---- rollback detection ----
 // Before rebooting into a new image its partition label is saved in NVS. If the
 // next boot runs from another partition, the bootloader reverted the update.

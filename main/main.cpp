@@ -4660,7 +4660,8 @@ static void showBetaWord() {
   pwButton(scr, 756, 270, 200, "< BACK", C_SKY, [](lv_event_t *) { g_wifiReveal = false; showUpdate(); });
   drawKeypad(scr);
 }
-static const char *const MIGRATE_URL = "https://espressif.github.io/esp-launchpad/?flashConfigURL=https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/migrate/launchpad.toml";
+static const char *const FLASH_URL_REL  = "https://xcygnus764.github.io/Bluetti-Tab5/flash.html";
+static const char *const FLASH_URL_BETA = "https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html";
 static void showUpdate() {
   g_cpuLbl = nullptr;
   g_ramLbl = nullptr;
@@ -4763,9 +4764,9 @@ static void showUpdate() {
     }, LV_EVENT_CLICKED, nullptr);
   }
   if (bluetti_ota_old_layout()) {
-    lbl(scr, "To grow the partitions: on a PC, open this QR link in Chrome or Edge,", C_LIGHT, &lv_font_montserrat_28, 250, 452);
-    lbl(scr, "press Flash (NOT Erase Flash). Registered units and stats are kept.", C_LIGHT, &lv_font_montserrat_28, 250, 494);
-    if (lv_obj_t *qr = makeQr(scr, MIGRATE_URL, 4)) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 1010, 150);
+    lbl(scr, "A partition upgrade is available. On a PC, open this page in Chrome or", C_LIGHT, &lv_font_montserrat_28, 250, 452);
+    lbl(scr, "Edge and click Install - your registered units and settings are kept.", C_LIGHT, &lv_font_montserrat_28, 250, 494);
+    if (lv_obj_t *qr = makeQr(scr, relBuild ? FLASH_URL_REL : FLASH_URL_BETA, 5)) lv_obj_align(qr, LV_ALIGN_TOP_LEFT, 1000, 150);
   } else {
     lbl(scr, "Keeps your registered units and settings. If an update ever fails to", C_DIM, &lv_font_montserrat_28, 250, 452);
     lbl(scr, "boot, the Tab5 falls back to the current firmware automatically.", C_DIM, &lv_font_montserrat_28, 250, 494);

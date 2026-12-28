@@ -43,6 +43,7 @@
       <label class="ch"><input type="radio" name="ch" value="release" checked>通常版 (release) — Tab5 <span class="sub2">（合言葉なしでOK）</span></label>
       <label class="ch"><input type="radio" name="ch" value="beta" disabled>検証版 (beta) — Tab5 <span class="warn" id="lkBeta">🔒 合言葉が必要</span></label>
       <label class="ch"><input type="radio" name="ch" value="cores3" disabled>CoreS3 単体版 (beta) <span class="warn" id="lkCore">🔒 合言葉が必要</span></label>
+      <label class="ch"><input type="radio" name="ch" value="non" disabled>のんちゃん専用 (テスト) <span class="warn" id="lkNon">🔒 専用の合言葉が必要</span></label>
       <div id="unlock" style="margin-top:12px">
         <input id="pw" type="password" autocomplete="off" placeholder="検証版の合言葉">
         <button class="go sec" onclick="checkPw()">検証版を解除</button>
@@ -79,6 +80,8 @@
   <script>
     // Soft gate: a SHA-256 of the passphrase is kept in the page (keeps casual users out).
     var PW_HASH = '5647fffc40526646be32918474d9c2effd2e8ea4df50bce505ca3a92ef181679';
+    // Separate gate for the のんちゃん専用 (test) channel so group testers can't reach it.
+    var NON_HASH = '54b7eb4517212cf86dd09474537a3fb3c41698e57325143afc3924874bac83ef';
     async function checkPw() {
       var v = document.getElementById('pw').value;
       var d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
@@ -90,6 +93,11 @@
         var lc = document.getElementById('lkCore'); if (lc) { lc.textContent = ''; }
         window.betaUnlocked = true;
         document.getElementById('unlock').innerHTML = '<span class="ok">検証版・CoreS3版を解除しました</span>';
+      } else if (hx === NON_HASH) {
+        document.querySelector('input[value="non"]').disabled = false;
+        var ln = document.getElementById('lkNon'); if (ln) { ln.textContent = ''; }
+        window.nonUnlocked = true;
+        document.getElementById('unlock').innerHTML = '<span class="ok">のんちゃん専用チャンネルを解除しました</span>';
       } else {
         document.getElementById('msg').textContent = '合言葉が違います';
       }
@@ -106,6 +114,7 @@
       beta:    { label: "検証版 (beta) Tab5",   manifest: "manifest-beta.json" },
       release: { label: "通常版 (release) Tab5", manifest: "manifest-release.json" },
       cores3:  { label: "CoreS3 単体版 (beta)",  manifest: "manifest-cores3-beta.json" },
+      non:     { label: "のんちゃん専用 (テスト)", manifest: "manifest-non.json" },
     };
 
     const termEl = document.getElementById('term');
@@ -230,7 +239,8 @@
       document.querySelectorAll('input[name="ch"]').forEach(r => {
         // during an operation everything is locked; otherwise release is always free,
         // beta/cores3 only when unlocked with the passphrase.
-        r.disabled = busy ? true : (r.value !== 'release' && !window.betaUnlocked);
+        r.disabled = busy ? true : (r.value === 'non' ? !window.nonUnlocked
+                                    : (r.value !== 'release' && !window.betaUnlocked));
       });
     }
 
@@ -245,7 +255,8 @@
       if (!supported()) return;
       await stopLogs();
       const chKey = document.querySelector('input[name="ch"]:checked').value;
-      if (chKey !== 'release' && !window.betaUnlocked) { setStatus("検証版は合言葉で解除してください。", "err"); return; }
+      if (chKey === 'non' && !window.nonUnlocked) { setStatus("のんちゃん専用は専用の合言葉で解除してください。", "err"); return; }
+      if (chKey !== 'release' && chKey !== 'non' && !window.betaUnlocked) { setStatus("検証版は合言葉で解除してください。", "err"); return; }
       const ch = selectedChannel();
       lockUI(true); setBar(0);
       setStatus("ポートを準備中…（初回のみ選択）");
@@ -341,7 +352,7 @@
     // write release when they meant beta (the default is release).
     function updateFlashLabel() {
       const v = document.querySelector('input[name="ch"]:checked').value;
-      const name = { release: '通常版 (release)', beta: '検証版 (beta)', cores3: 'CoreS3版 (beta)' }[v] || v;
+      const name = { release: '通常版 (release)', beta: '検証版 (beta)', cores3: 'CoreS3版 (beta)', non: 'のんちゃん専用 (テスト)' }[v] || v;
       btnFlash.textContent = name + ' を書き込む → ログ';
     }
     document.querySelectorAll('input[name="ch"]').forEach(r => r.addEventListener('change', updateFlashLabel));

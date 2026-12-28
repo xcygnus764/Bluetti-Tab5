@@ -52,7 +52,11 @@
 
     <div class="card">
       <h2 style="margin-top:0;font-size:1.1rem;color:#9fd4df">2. 実行</h2>
-      <p class="warn">パソコンの Chrome / Edge で、機器をUSB接続してから押してください。<b>ポート選択は最初の1回だけ</b>です（書き込み後のログも同じ接続のまま表示します）。</p>
+      <p class="warn">パソコンの Chrome / Edge で、機器をUSB接続してから押してください。<b>初回だけポート選択</b>が出ます。2回目以降は同じポートを<b>自動</b>で使います（書き込み後のログも同じ接続のまま表示）。</p>
+      <div style="margin:6px 0">
+        <button id="btnPort" class="sec">ポートを選択 / 変更</button>
+        <span class="sub2">現在のポート: <span id="portLbl">自動（許可済みを使用）</span></span>
+      </div>
       <button id="btnFlash">接続して書き込む → ログ</button>
       <button id="btnLogs" class="sec">ログだけ見る（書き込まない）</button>
       <button id="btnStop" class="sec" disabled>停止</button>
@@ -112,6 +116,38 @@
     const btnStop = document.getElementById('btnStop');
     const btnSave = document.getElementById('btnSave');
     const btnClear = document.getElementById('btnClear');
+    const btnPort = document.getElementById('btnPort');
+    const portLbl = document.getElementById('portLbl');
+
+    // --- serial port: auto-select a previously granted port, manual override available ---
+    let selectedPort = null;
+    function portName(p) {
+      if (!p) return "未選択";
+      try {
+        const i = p.getInfo();
+        const v = (i.usbVendorId || 0).toString(16).padStart(4, '0');
+        const d = (i.usbProductId || 0).toString(16).padStart(4, '0');
+        return "USB " + v + ":" + d;
+      } catch (e) { return "選択済み"; }
+    }
+    function showPort() { portLbl.textContent = selectedPort ? portName(selectedPort) : "自動（許可済みを使用）"; }
+    async function autoPort() {
+      if (selectedPort) { try { selectedPort.getInfo(); return selectedPort; } catch (e) { selectedPort = null; } }
+      const granted = await navigator.serial.getPorts();
+      const esp = granted.find(p => p.getInfo().usbVendorId === ESPRESSIF_VID) || granted[0];
+      if (esp) { selectedPort = esp; }
+      return selectedPort;
+    }
+    async function choosePort(force) {
+      if (force) {
+        selectedPort = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+      } else {
+        const a = await autoPort();
+        selectedPort = a || await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+      }
+      showPort();
+      return selectedPort;
+    }
 
     let logText = "";
     function append(s) { logText += s; termEl.textContent = logText; termEl.scrollTop = termEl.scrollHeight; }
@@ -212,11 +248,11 @@
       if (chKey !== 'release' && !window.betaUnlocked) { setStatus("検証版は合言葉で解除してください。", "err"); return; }
       const ch = selectedChannel();
       lockUI(true); setBar(0);
-      setStatus("ポートを選択してください（この1回だけ）…");
+      setStatus("ポートを準備中…（初回のみ選択）");
 
       let port, transport, esploader;
       try {
-        port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+        port = await choosePort(false);
       } catch (e) {
         setStatus("ポートが選ばれませんでした。", "err"); lockUI(false); return;
       }
@@ -266,6 +302,7 @@
 
         setStatus("ログ用にポートを再接続中…");
         const lp = await openForLogs(port);
+        selectedPort = lp; showPort();
         setStatus("書き込み完了。ログ表示中。", "ok");
         lockUI(true); // keep stop enabled, others off while logging
         readLoop(lp); // not awaited: streams until 停止
@@ -285,14 +322,12 @@
       setStatus("ポートを選択してください…");
       let port;
       try {
-        // reuse an already-granted port if present, else prompt once
-        const granted = await navigator.serial.getPorts();
-        port = granted.length ? granted[0] : await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+        port = await choosePort(false);   // auto-reuse granted port, prompt only if none
         await port.open({ baudRate: 115200 });
       } catch (e) {
-        // if the "reuse" port was stale/busy, fall back to an explicit pick
+        // stale/busy: let the user pick explicitly
         try {
-          port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+          port = await choosePort(true);
           await port.open({ baudRate: 115200 });
         } catch (e2) {
           setStatus("ポートを開けませんでした: " + e2.message, "err"); lockUI(false); return;
@@ -304,6 +339,12 @@
 
     btnFlash.addEventListener('click', flashAndLog);
     btnLogs.addEventListener('click', logsOnly);
+    btnPort.addEventListener('click', async () => {
+      try { await choosePort(true); setStatus("ポートを選び直しました: " + portName(selectedPort)); }
+      catch (e) { setStatus("ポート選択をキャンセルしました。"); }
+    });
+    // show any already-granted port on load (no prompt)
+    if ('serial' in navigator) { autoPort().then(showPort); }
     btnStop.addEventListener('click', async () => {
       await stopLogs();
       setStatus("停止しました。");

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Display Plus SDブート版 書き込み（s20k5）</title>
+<style>
+  body { font-family: system-ui, "Hiragino Kaku Gothic ProN", sans-serif;
+         max-width: 640px; margin: 40px auto; padding: 0 20px; line-height: 1.7;
+         background: #0b0f17; color: #e6f2f0; }
+  h1 { color: #f5b53a; font-size: 1.5rem; margin-bottom: 4px; }
+  h2 { color: #9fd4df; font-size: 1.1rem; }
+  .ver { display:inline-block; background:#0a3a2a; color:#5fd38a; border:1px solid #2a7a55;
+         border-radius:8px; padding:4px 12px; font-weight:bold; font-size:1.1rem; margin:6px 0 14px; }
+  .card { background: #111826; border: 1px solid #24505f; border-radius: 12px;
+          padding: 20px; margin: 20px 0; }
+  .warn { color: #f5b53a; }
+  ul { padding-left: 1.2em; }
+  input { font-size: 1.1rem; padding: 10px; border-radius: 8px; border: 1px solid #3a5565;
+          background: #0b1420; color: #e6f2f0; }
+  button.act, button.go { background: #231a06; color: #f5b53a; border: 2px solid #f5b53a;
+               border-radius: 10px; padding: 12px 24px; font-size: 1.05rem; cursor: pointer; }
+  #gate { text-align: center; }
+  #tool { display: none; }
+  code { background:#0b1420; padding:1px 5px; border-radius:4px; color:#9fd4df; }
+</style>
+</head>
+<body>
+  <h1>Display Plus — SDブート版（土台テスト）</h1>
+  <div class="ver">この版： s20k5（カードリーダー HSポート修正）</div>
+  <p class="warn">新しいパーティション構成（factory updater＋大きい本体スロット）に<b>全書き換え</b>するテスト版です。</p>
+  <p style="font-size:13px;color:#7a8a99">※ このページは GitHub Pages のキャッシュを通さず、GitHub 直（raw）から最新のbinを読み込みます。上の緑のバッジが「s20k」になっていれば最新です。</p>
+
+  <div class="card">
+    <h2>この版でできること</h2>
+    <ul>
+      <li>設定 → <b>POWER &amp; SUPPORT → START UPDATER</b> で updater 画面に入る</li>
+      <li>updater の3つ：<b>NORMAL BOOT</b>／ <b>UPDATE FROM SD</b>（<code>/sdcard/DP/BODY.BIN</code>）／ <b>USB CARD READER</b></li>
+    </ul>
+    <p class="warn">※ <b>全消去</b>して書き換えます。登録や設定は一度消えます。アイリスは起動後に Wi-Fi で取り直します。</p>
+  </div>
+
+  <div class="card" id="gate">
+    <p>合言葉を入力してください</p>
+    <input id="pw" type="password" autocomplete="off" placeholder="password">
+    <button class="go" onclick="checkPw()">OK</button>
+    <p id="msg" class="warn"></p>
+  </div>
+
+  <div class="card" id="tool">
+    <p>パソコンの Chrome / Edge で、Tab5 をUSB接続して書き込みます。</p>
+    <p class="warn">※ ポート選択が<b>2回</b>出ることがあります。どちらも<b>同じ Tab5 のポート</b>を選んでください（ESP32-P4の仕様）。</p>
+    <p style="text-align:center; margin-top:16px">
+      <esp-web-install-button manifest="https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/manifest-sdboot-v6.json" erase-first>
+        <button class="act" slot="activate">s20k5 を全消去して書き込む</button>
+        <span slot="unsupported">Chrome か Edge で開いてください。</span>
+        <span slot="not-allowed">安全な接続(HTTPS)が必要です。</span>
+      </esp-web-install-button>
+    </p>
+    <p class="warn">※ 書き込み中はUSBを抜かないでください。</p>
+  </div>
+
+  <script>
+    var PW_HASH = '5647fffc40526646be32918474d9c2effd2e8ea4df50bce505ca3a92ef181679';
+    async function checkPw() {
+      var v = document.getElementById('pw').value;
+      var d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+      var hx = Array.from(new Uint8Array(d)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      if (hx === PW_HASH) {
+        document.getElementById('gate').style.display = 'none';
+        document.getElementById('tool').style.display = 'block';
+        var sc = document.createElement('script');
+        sc.type = 'module';
+        sc.src = 'https://cdn.jsdelivr.net/npm/tasmota-esp-web-tools@12/dist/web/install-button.js';
+        document.body.appendChild(sc);
+      } else {
+        document.getElementById('msg').textContent = '合言葉が違います';
+      }
+    }
+    document.getElementById('pw').addEventListener('keyup', function (e) {
+      if (e.key === 'Enter') checkPw();
+    });
+  </script>
+</body>
+</html>

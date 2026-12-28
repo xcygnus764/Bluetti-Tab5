@@ -24,7 +24,7 @@
 **Display Plus** は、BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
 AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のソフトウェアです。
 最大3号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
-一度書き込めば、以降は Wi-Fi 経由の OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で本体だけで更新できます。初回書き込みも、PC の Chrome / Edge からブラウザだけで行えます（ESP Web Tools）。
+一度書き込めば、以降は Wi-Fi 経由の OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）や SD カードだけで本体更新できます。初回書き込みも、PC の Chrome / Edge からブラウザだけで行えます（`flash-tool.html`、esptool-js）。
 microSD カードを挿すと設定を自動でバックアップし、新しい版にしても設定が自動で戻ります。1分ごとの記録（CSV）も残します。
 
 CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）の Tab5 移植版です。画面は横向き 1280×720、電力量の計算方式は CoreS3 版と同じです。
@@ -48,9 +48,9 @@ Display Plus は **M5Stack Tab5**（型番 **M5STACK-C145**）で動きます。
 
 パソコンの **Chrome / Edge**（Windows / Mac）で次のページを開き、Tab5 を USB でつないで「書き込む」を押すだけです。ソフトのインストールは不要です。
 
-**▶ https://xcygnus764.github.io/Bluetti-Tab5/flash.html**
+**▶ https://xcygnus764.github.io/Bluetti-Tab5/flash-tool.html**
 
-スマホ・Safari・Firefox は非対応です。書き込んでも登録済みの号機や設定は残ります。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）で更新できます。
+スマホ・Safari・Firefox は非対応です。ページで「通常版 (release)」を選び（テスターは合言葉で「検証版 (beta)」を解除）、Tab5 を USB でつないで「接続して書き込む」を押します（ポート選択は最初の1回だけ）。書き込んでも登録済みの号機・Wi-Fi などの設定は残ります（ウェイクワードのアイリスだけは、保存位置が変わるため書き込み後にもう一度登録してください）。一度書き込めば、次からは本体の Wi-Fi 経由 OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）や SD カードで更新できます。
 
 書き込み中にポート選択が **2回** 出ることがありますが、どちらも **同じ Tab5 のポート** を選べば大丈夫です（ESP32-P4 の仕様で、書き込み中に USB がつなぎ直されるため）。
 
@@ -158,8 +158,9 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 - PC：Windows 11
 - 無線：ESP32-C6（esp-hosted / SDIO）経由の BLE 接続と Wi-Fi STA
 - Wi-Fi / Siri：iPhone のテザリング経由で、ショートカット（Siri）からの AC / DC 操作と状態の読み上げ、`bluetti.local` の操作ページ・`/stats`・`/settings`・`/sd`、Siri ショートカット追加用 QR コード（画面と Web）
-- 書き込み：ブラウザ書き込み（ESP Web Tools、GitHub Pages の `flash.html` / `flash-beta.html`、検証版は合言葉で保護）。ビルドごとにマージ bin を自動生成（自分で配布用 .exe を作りたい開発者向け）
-- OTA（Wi-Fi 経由のファームウェア更新）：GitHub の版情報を確認し、本体の FIRMWARE 画面から更新。2スロット＋ロールバックで文鎮化を回避、新しい版のときだけ提案、設定は保持。release / beta の2チャンネル
+- 書き込み：ブラウザ書き込み（esptool-js、GitHub Pages の `flash-tool.html`。ポート選択は1回・書き込み後そのままログ表示、release / beta / CoreS3 を1ページで切替、検証版は合言葉で保護）
+- SDブート：大きな body（`ota_0`）＋小さなアップデーター（`factory`）の構成。アップデーターがブート選択画面（通常起動／SD カード更新／USB カードリーダー）を持ち、body が1つでも文鎮化しない（アップデーターが常にフォールバック）。メニューは15秒放置で自動的に通常起動
+- OTA（Wi-Fi 経由のファームウェア更新）：GitHub の版情報を確認し、本体の FIRMWARE 画面から更新。body は1スロットなので、新しい版をダウンロードして SD（`/sdcard/DP/BODY.BIN`）に保存し、再起動してアップデーターが書き込む方式。新しい版のときだけ提案、設定は保持。release / beta の2チャンネル
 - microSD カード：設定の自動バックアップと、書き込み後の自動復元（欠けたキーのみ補完）、設定画面の BACKUP NOW / RESTORE、1分ごとの CSV 記録、`/stats` の統計グラフ（日・月・年）
 - 周りの明るさに合わせて画面の色（暗い背景）と明るさを自動で切り替え（Tab5 のカメラを明るさセンサーとして使用。設定 → 明るさの切り替え）
 - 画面上部のスライドで明るさ調整、Tab5 本体の電池残量・充電状態・実測電流（mA、INA226）の表示、ビープ音と音量調整
@@ -178,7 +179,7 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 
 | パス | 内容 |
 |---|---|
-| `flash.html` / `flash-beta.html` | ブラウザ書き込みページ（公開版 / 検証版） |
+| `flash-tool.html` | ブラウザ書き込みページ（統合版・esptool-js。release / beta / CoreS3 を切替、検証版は合言葉） |
 | `c6-tool.html` | Tab5 の C6（無線チップ）の吸い出し・書き戻し（ESP32 ダウンローダー使用、試験中） |
 | `BLUETTI-Tab5-easy-guide.pdf` | かんたんガイド（書き込みと使い方） |
 | `BLUETTI-Tab5-advanced-guide.pdf` | 上級者向けガイド（開発環境・ビルド・配布ファイルの作り方を含む） |
@@ -186,14 +187,15 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 | `main/main.cpp` | 本体プログラム（画面・タッチ・電力量・統計・設定・SD・音） |
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |
 | `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き |
-| `main/bluetti_ota.*` | OTA（版の確認・ダウンロード・書き込み・ロールバック確定） |
+| `main/bluetti_ota.*` | OTA（版の確認・ダウンロード・SD へ保存してアップデーターで適用） |
 | `main/bluetti_relay.*` / `relay_proto.h` | CoreS3 子機との USB 通信 |
 | `main/bluetti_subfw.*` / `rom_flash.h` / `ota/cores3/` | Tab5 から CoreS3 への子機プログラムの書き込みと、その配信ファイル |
 | `main/bluetti_web.*` | Wi-Fi 時の HTTP サーバー・Siri API・QR |
 | `main/bluetti_sound.*` / `bluetti_backup.*` / `bluetti_wifi.*` | 音／SD バックアップ・復元／Wi-Fi・NTP |
-| `flash.html` / `flash-beta.html` / `manifest-*.json` / `ota/` | ブラウザ書き込みページと OTA 配信ファイル |
+| `flash-tool.html` / `manifest-*.json` / `ota/` | ブラウザ書き込みページと OTA 配信ファイル |
+| `updater/` | `factory` スロットで動くアップデーター（ブート選択・SD 更新・USB カードリーダー）。別プロジェクトで `partitions.csv` を共有 |
 | `scripts/merge_bin.py` / `scripts/make_guides.py` | 書き込み用の1ファイルを作る／ガイド PDF を生成 |
-| `CMakeLists.txt` / `sdkconfig.defaults` / `partitions.csv` | ビルド設定（`partitions.csv` は OTA 2スロット構成） |
+| `CMakeLists.txt` / `sdkconfig.defaults` / `partitions.csv` | ビルド設定（`partitions.csv` は SDブート構成：`factory` アップデーター＋`ota_0` body） |
 
 ## ビルド（概要）
 
@@ -223,4 +225,4 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 - 画面・タッチ・音・SD・RTC・電池は espp の M5Stack Tab5 BSP、BLE は NimBLE、Wi-Fi / BLE トランスポートは esp-hosted / esp_wifi_remote を使っています。
 - 書き込みソフトは M5Stack の EasyLoader Packer（esptool 内蔵）で作成しています。
 - 画面フォント：Montserrat（SIL Open Font License）。ガイド PDF は `scripts/make_guides.py` で生成（フォントは IPAゴシック、IPA フォントライセンス）。
-- ブラウザ書き込みは ESP Web Tools（tasmota フォーク）を使用。
+- ブラウザ書き込み（`flash-tool.html`）は esptool-js を使用。

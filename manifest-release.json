@@ -1,16 +1,31 @@
 {
   "name": "BLUETTI Tab5",
-  "version": "release",
+  "version": "2026-12-28.163715",
   "new_install_prompt_erase": false,
   "builds": [
     {
       "chipFamily": "ESP32-P4",
       "parts": [
-        { "path": "ota/release/bootloader.bin",       "offset": 8192 },
-        { "path": "ota/release/partition-table.bin",  "offset": 32768 },
-        { "path": "ota/release/ota_data_initial.bin", "offset": 61440 },
-        { "path": "ota/release/dp-updater.bin",       "offset": 131072 },
-        { "path": "ota/release/bluetti-tab5.bin",     "offset": 1703936 }
+        {
+          "path": "ota/release/bootloader.bin",
+          "offset": 8192
+        },
+        {
+          "path": "ota/release/partition-table.bin",
+          "offset": 32768
+        },
+        {
+          "path": "ota/release/ota_data_initial.bin",
+          "offset": 61440
+        },
+        {
+          "path": "ota/release/dp-updater.bin",
+          "offset": 131072
+        },
+        {
+          "path": "ota/release/bluetti-tab5.bin",
+          "offset": 1703936
+        }
       ]
     }
   ]

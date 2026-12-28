@@ -1,16 +1,31 @@
 {
   "name": "BLUETTI Tab5 (のんちゃん専用)",
-  "version": "non",
+  "version": "2026-12-28.212919",
   "new_install_prompt_erase": false,
   "builds": [
     {
       "chipFamily": "ESP32-P4",
       "parts": [
-        { "path": "ota/non/bootloader.bin",       "offset": 8192 },
-        { "path": "ota/non/partition-table.bin",  "offset": 32768 },
-        { "path": "ota/non/ota_data_initial.bin", "offset": 61440 },
-        { "path": "ota/non/dp-updater.bin",       "offset": 131072 },
-        { "path": "ota/non/bluetti-tab5.bin",     "offset": 1703936 }
+        {
+          "path": "ota/non/bootloader.bin",
+          "offset": 8192
+        },
+        {
+          "path": "ota/non/partition-table.bin",
+          "offset": 32768
+        },
+        {
+          "path": "ota/non/ota_data_initial.bin",
+          "offset": 61440
+        },
+        {
+          "path": "ota/non/dp-updater.bin",
+          "offset": 131072
+        },
+        {
+          "path": "ota/non/bluetti-tab5.bin",
+          "offset": 1703936
+        }
       ]
     }
   ]

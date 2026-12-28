@@ -273,8 +273,11 @@
         const man = await (await fetch(ch.manifest, { cache: "no-store" })).json();
         const build = man.builds[0];
         const eraseAll = !!man.new_install_prompt_erase;
+        const fwVer = man.version || "(版不明)";
 
-        setStatus("ファーム取得中…（" + ch.label + "）");
+        setStatus("焼くファーム: " + ch.label + " / 版 " + fwVer, "ok");
+        append("==== 書き込む版: " + fwVer + "（" + ch.label + "）====\n");
+        setStatus("ファーム取得中…（" + ch.label + " / 版 " + fwVer + "）");
         const fileArray = [];
         for (const part of build.parts) {
           const data = await fetchPart(part.path);
@@ -314,7 +317,8 @@
         setStatus("ログ用にポートを再接続中…");
         const lp = await openForLogs(port);
         selectedPort = lp; showPort();
-        setStatus("書き込み完了。ログ表示中。", "ok");
+        append("==== 書き込み完了: 版 " + fwVer + " ====\n");
+        setStatus("書き込み完了：版 " + fwVer + "。ログ表示中。", "ok");
         lockUI(true); // keep stop enabled, others off while logging
         readLoop(lp); // not awaited: streams until 停止
       } catch (e) {

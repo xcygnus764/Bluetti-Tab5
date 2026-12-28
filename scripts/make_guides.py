@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2026-12-21.124622"
+FW_LINE_VER = "fw 2026-12-28.163715（SDブート対応）"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -546,12 +546,13 @@ ADVANCED = [
    ['main/main.cpp', '画面・タッチ・電力量・統計・設定・SD・音のメイン。CELL / CONFIG / FIRMWARE 画面もここ。'],
    ['main/bluetti_crypto.*', 'BLUETTI の V2 暗号ハンドシェイク。'],
    ['main/bluetti_ble.*', 'BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き。'],
-   ['main/bluetti_ota.*', 'OTA（版の確認・ダウンロード・書き込み・ロールバック確定）。'],
+   ['main/bluetti_ota.*', 'OTA（版の確認・ダウンロード・SD カードへ保存して updater で適用）。'],
    ['main/bluetti_web.*', 'Wi-Fi 時の HTTP サーバー・Siri API・QR。'],
    ['main/bluetti_sound.* / bluetti_backup.* / bluetti_wifi.*', '音／SD バックアップ／Wi-Fi・NTP。'],
-   ['flash*.html / manifest-*.json / ota/', 'ブラウザ書き込みページと配信ファイル（15・16章）。'],
+   ['flash-tool.html / manifest-*.json / ota/', 'ブラウザ書き込みページと配信ファイル（15・16章）。'],
+   ['updater/', 'factory スロットで動く小さなアップデーター（ブート選択・SD 更新・USB カードリーダー）。別プロジェクトで partitions.csv を共有。'],
    ['scripts/merge_bin.py / make_guides.py', '書き込み用1ファイルの生成／本ガイド PDF の生成。'],
-   ['CMakeLists.txt / sdkconfig.defaults / partitions.csv', 'ビルド設定（partitions.csv は OTA 2スロット構成）。'],
+   ['CMakeLists.txt / sdkconfig.defaults / partitions.csv', 'ビルド設定（partitions.csv は SDブート構成：factory updater ＋ ota_0 body の1スロット）。'],
  ], [56, 118]),
 
  ('h', '5. ビルドと書き込み'),
@@ -668,37 +669,37 @@ ADVANCED = [
 
  ('p', 'スクリーンショット：ステータスバーに指を置いて動かさずに押し続けると、画面を SD の SCREEN/SCRnnn.BMP（24bit、約2.7MB）に保存します。LVGL の Snapshot（CONFIG_LV_USE_SNAPSHOT=y）が必要で、画面は PSRAM の一時バッファに描き直してから別タスクで書き込みます。http://bluetti.local/sd で表示できます。'),
  ('h', '15. OTA（ファームウェアの配信と更新）'),
- ('p', 'OTA は GitHub 上の版情報を本体が確認し、新しければダウンロードして書き込む仕組みです。本体側の操作は「かんたんガイド」8章と同じ（SETUP をもう一度 → FIRMWARE → CHECK → UPDATE NOW）です。'),
- ('p', '仕組み'),
+ ('p', 'OTA は GitHub 上の版情報を本体が確認し、新しければダウンロードする仕組みです。本体側の操作は「かんたんガイド」8章と同じ（SETUP をもう一度 → FIRMWARE → CHECK → UPDATE NOW）です。'),
+ ('p', '仕組み（SDブート）'),
  ('b', [
-   'アプリ領域を2つ持ち（partitions.csv の ota_0 / ota_1）、更新は使っていない側へ書き込み、再起動後に起動した版を自己検証して確定します。起動に失敗すれば前の版へ自動ロールバックします。',
-   '版は「日付.時刻」（例 2026-12-19.000942、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp）として埋め込まれます。',
-   'CHECK は ota/<channel>/latest.txt を読み、現在より新しいときだけ更新を提案します（古い版では提案しません）。取得 URL にはキャッシュ回避を付けています。',
+   'アプリ領域は1つ（partitions.csv の ota_0 = body）だけで、第2スロットはありません。そのため OTA は動作中の自分自身を上書きできません。UPDATE NOW は新しい版をダウンロードして /sdcard/DP/BODY.BIN に保存し、同じフォルダに AUTO という目印を置いてから otadata を消して再起動します。',
+   '再起動すると、otadata が無効なのでブートローダは factory スロット（アップデーター）を起動します。アップデーターは AUTO を見つけると BODY.BIN を自動で ota_0 に書き込んで検証し、新しい版を起動します（SD 更新の経路を再利用）。手で置いた BODY.BIN（AUTO 無し）は、アップデーターの UPDATE FROM SD ボタンで適用します。',
+   '版は「日付.時刻」（例 2026-12-28.163715、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
+   'CHECK は ota/<channel>/latest.txt を読み、現在より新しいときだけ更新を提案します。beta は builds/<版>.bin を直接取得（キャッシュ回避）、release は bluetti-tab5.bin を取得します。',
  ]),
  ('p', '新しい版を配信する手順'),
  ('b', [
-   'bluetti_ota.cpp の FW_CHANNEL を配信先（beta / release）に合わせる。版はビルドごとに自動で付きます。',
+   'build_flags.h の BLUETTI_RELEASE を配信先に合わせる（0=beta / 1=release）。版はビルドごとに自動で付きます。',
    'idf.py build でビルドし、build/bluetti-tab5.bin を取り出す。',
-   'python scripts/ota_publish.py --channel <channel> --version <版> --bin build/bluetti-tab5.bin で ota/<channel>/ に置き（beta は builds/ と versions.txt も更新、最新3件）、コミット・プッシュする。',
+   'python scripts/ota_publish.py --channel <channel> --version <版> --bin build/bluetti-tab5.bin で ota/<channel>/ に置き（beta は builds/ と versions.txt を最新3件に自動整理）、コミット・プッシュする。',
    '本体で CHECK → UPDATE NOW。更新後に up-to-date になれば配信成功です。',
  ]),
- ('c', '検証版（beta）と公開版（release）', 'beta は flash-beta.html が合言葉で守られ、一般ユーザーが検証版を焼けないようにしています。安定したら release チャンネルへ反映します。OTA の配信はアプリの .bin だけでよく、ブートローダ等は不要です（16章）。'),
+ ('c', '検証版（beta）と公開版（release）', 'beta / release とも flash-tool.html の中で、チャンネル選択（beta は合言葉で解除）で切り替えます。release には必ず FW_CHANNEL="release"（BLUETTI_RELEASE=1）でビルドしたファームを置いてください。なお SDブートへの移行はパーティションテーブルごと変わるため OTA ではできません（旧レイアウトからは必ず USB で書き込みます。16章）。'),
 
- ('h', '16. ブラウザで書き込む（ESP Web Tools）'),
- ('p', 'PC の Chrome / Edge から、USB 接続でまっさらな Tab5 に書き込めます（開発環境・EasyLoader 不要）。配布用に GitHub Pages で書き込みページを公開します。'),
+ ('h', '16. ブラウザで書き込む（flash-tool.html）'),
+ ('p', 'PC の Chrome / Edge から、USB 接続で Tab5 に書き込めます（開発環境・EasyLoader 不要）。flash-tool.html は esptool-js を使い、ポート選択は最初の1回だけ・以降は自動、書き込み後はそのままシリアルログを表示します。チャンネル（release / beta / CoreS3）も1ページで切り替えます。'),
  ('t', ['ファイル', '役割'], [
-   ['flash.html / flash-beta.html', '書き込みページ（公開版 / 検証版）。検証版は合言葉が必要（テスターに個別に伝える）。'],
-   ['manifest-release.json / manifest-beta.json', '焼く4ファイルとオフセットの定義。'],
-   ['ota/<channel>/*.bin', 'bootloader@0x2000 / partition-table@0x8000 / ota_data_initial@0xf000 / アプリ@0x20000。'],
+   ['flash-tool.html', '統合書き込みページ。release は合言葉なし、beta は合言葉で解除。ポート自動選択・ログ保存つき。'],
+   ['manifest-release.json / manifest-beta.json', '焼く5ファイルとオフセットの定義（SDブート構成）。new_install_prompt_erase は false（設定を残す）。'],
+   ['ota/<channel>/*.bin', 'bootloader@0x2000 / partition-table@0x8000 / ota_data_initial@0xf000 / dp-updater（factory）@0x20000 / body（ota_0）@0x1a0000。'],
  ], [56, 118]),
  ('b', [
    'GitHub Pages を有効化：リポジトリ Settings → Pages → Deploy from a branch → main / root。.nojekyll を置き .bin をそのまま配信します。',
-   '公開版（一般向け・合言葉なし）：https://xcygnus764.github.io/Bluetti-Tab5/flash.html',
-   '検証版（テスター向け・合言葉あり）：https://xcygnus764.github.io/Bluetti-Tab5/flash-beta.html',
-   'ページを Chrome / Edge で開き、「書き込む」→ USB の Tab5 のポートを選ぶ → 書き込み。初回はチップ全体（4ファイル）を書きますが nvs は対象外なので設定は残ります。',
+   '書き込みページ：https://xcygnus764.github.io/Bluetti-Tab5/flash-tool.html',
+   'ページを Chrome / Edge で開き、チャンネルを選び（beta は合言葉で解除）、「接続して書き込む」→ Tab5 のポートを選ぶ（初回だけ）。nvs とウェイクモデル領域（0xF00000）は書き込み対象外なので、登録号機・Wi-Fi などの設定は残ります（アイリスは保存位置が変わるため再設定が必要）。',
  ]),
- ('c', 'チャンネルと公開版ビルド', '公開版ページ（flash.html）は release チャンネルの ota/release/ を書き込みます。公開版には FW_CHANNEL="release" でビルドしたファームを置いてください（検証版と同じ .bin を置くと、一般ユーザーが beta の OTA を受けてしまいます）。bootloader / partition-table / ota_data_initial の3ファイルはチャンネル共通です。'),
- ('c', '初回書き込み用の3ファイルの更新', 'bootloader.bin / partition-table.bin / ota_data_initial.bin は partitions.csv やブートローダ／ESP-IDF を変えたときだけ再生成して差し替えます（普段は不要）。ota_data_initial.bin は 8192 バイトの 0xFF（両スロット未設定）です。'),
+ ('c', 'チャンネルと公開版ビルド', 'release チャンネルには必ず FW_CHANNEL="release"（BLUETTI_RELEASE=1）でビルドしたファームを置いてください（beta と同じ .bin を置くと、一般ユーザーが beta の OTA を受けてしまいます）。bootloader / partition-table / ota_data_initial / dp-updater（アップデーター）の4ファイルはチャンネル共通です。'),
+ ('c', '初回書き込み用の固定ファイルの更新', 'bootloader.bin / partition-table.bin / ota_data_initial.bin / dp-updater.bin は、partitions.csv・ブートローダ・アップデーター（updater/）を変えたときだけ再生成して差し替えます。body（bluetti-tab5.bin）は ota_publish.py で更新されます。アップデーター本体は updater/ を idf.py build してできる updater/build/dp-updater.bin です。'),
 
  ('h', '17. 充電・放電などの詳細設定（AORA）／ CELL 画面'),
  ('p', 'CONFIG（設定）画面（AORA300・AORA10 など対応機種のみ）で、充電・放電の詳細を本体から変更できます。'),
@@ -749,8 +750,8 @@ ADVANCED = [
  ('p', 'クレジット'),
  ('b', [
    '通信・暗号・レジスタの扱いは CoreS3 版からの移植です（元は nicpottier/bluetti-esp32-controller、MIT）。',
-   '画面・タッチ・音・SD・RTC・電池は espp の M5Stack Tab5 BSP、BLE は NimBLE、Wi-Fi は esp-hosted / esp_wifi_remote、OTA は esp_https_ota。',
-   'ブラウザ書き込みは ESP Web Tools（tasmota フォーク）、配布用 .exe は M5Stack の EasyLoader Packer（esptool 内蔵）で作成。',
+   '画面・タッチ・音・SD・RTC・電池は espp の M5Stack Tab5 BSP、BLE は NimBLE、Wi-Fi は esp-hosted / esp_wifi_remote、OTA は esp_http_client（ダウンロード）＋ esp_ota（アップデーターでの書き込み）。アップデーターの USB カードリーダーは espp UsbDevice（TinyUSB MSC）。',
+   'ブラウザ書き込みは esptool-js（flash-tool.html）、配布用 .exe は M5Stack の EasyLoader Packer（esptool 内蔵）で作成。',
    '画面フォント：Montserrat（SIL OFL）。本体のラベルは英語（LVGL の CJK フォント未搭載のため）。Web ページ・本ガイドは日本語です。',
  ]),
 ]
@@ -878,6 +879,7 @@ LOG = [
  ]),
  ('c', 'bluetti.local が開かないとき', 'Tab5 の画面上部に出ている IP アドレス（例 172.20.10.3）を使い、http://172.20.10.3/sd のように開いてください。'),
  ('p', 'SD カードから取り出す：Tab5 の電源を切ってから SD カードを抜き、PC のカードリーダーで必要なファイルをコピーして、カードを戻して電源を入れます。'),
+ ('p', 'USB カードリーダーで取り出す（SD を抜かずに）：Tab5 を USB-C で PC につなぎ、アップデーター画面の USB CARD READER を使うと、SD カードが PC のドライブとして見えます。必要なファイルをコピーしたら EXIT で戻します。アップデーター画面は、電源を入れた直後の15秒以内、または本体の SETUP → … → START UPDATER から入れます。'),
 
  ('h', '11. 送るときに添えてほしいこと'),
  ('b', [
@@ -911,14 +913,13 @@ def main():
     # The easy guide (with screen pictures) is built by make_easy_visual.py.
     import make_easy_visual
     make_easy_visual.main()
-    make_easy_visual.main_log()  # the log guide also has screen pictures now
-    if False: build_guide(
-        os.path.join(ROOT, 'BLUETTI-Tab5-easy-guide.pdf'),
-        'かんたんガイド', 'かんたんガイド',
-        '開発ツールを使わずに書き込んで、すぐ使い始めるための手順書です。ポータブル電源の残量・入出力を表示し、AC / DC をタッチや Siri で切り替えます。',
-        [('p', '対象：プログラムの知識がなくても使いたい方（Windows の PC が必要です）。プログラムを自分で変更したい方は「上級者向けガイド」（BLUETTI-Tab5-advanced-guide.pdf）を見てください。')],
-        FW_LINE_VER + ' / ESP-IDF v5.4.5 ／ 非公式ツールです。BLUETTI 社・M5Stack 社とは関係ありません。',
-        EASY)
+    build_guide(
+        os.path.join(ROOT, 'BLUETTI-Tab5-log-guide.pdf'),
+        'ログの取り方ガイド', 'ログの取り方ガイド',
+        'レジスタ調査や操作・再起動の履歴など、調査用の記録（ログ）の取り方と送り方の手順書です。',
+        [('p', '不具合の調査や未対応機種の対応に協力いただくための、記録（ログ）の取り方をまとめています。')],
+        FW_LINE_VER + ' ／ 非公式ツールです。BLUETTI 社・M5Stack 社とは関係ありません。',
+        LOG)
     build_guide(
         os.path.join(ROOT, 'BLUETTI-Tab5-advanced-guide.pdf'),
         '上級者向けガイド', '上級者向けガイド',

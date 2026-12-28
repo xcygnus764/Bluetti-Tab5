@@ -337,6 +337,16 @@
       readLoop(port);
     }
 
+    // Show which channel the write button will flash, so a tester can't accidentally
+    // write release when they meant beta (the default is release).
+    function updateFlashLabel() {
+      const v = document.querySelector('input[name="ch"]:checked').value;
+      const name = { release: '通常版 (release)', beta: '検証版 (beta)', cores3: 'CoreS3版 (beta)' }[v] || v;
+      btnFlash.textContent = name + ' を書き込む → ログ';
+    }
+    document.querySelectorAll('input[name="ch"]').forEach(r => r.addEventListener('change', updateFlashLabel));
+    updateFlashLabel();
+
     btnFlash.addEventListener('click', flashAndLog);
     btnLogs.addEventListener('click', logsOnly);
     btnPort.addEventListener('click', async () => {

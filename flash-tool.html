@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Display Plus — 統合書き込みツール</title>
+<style>
+  body { font-family: system-ui, "Hiragino Kaku Gothic ProN", sans-serif;
+         max-width: 680px; margin: 32px auto; padding: 0 20px; line-height: 1.7;
+         background: #0b0f17; color: #e6f2f0; }
+  h1 { color: #2fe6d6; font-size: 1.5rem; margin-bottom: 2px; }
+  .sub { color:#9fd4df; margin-top:0; font-size:13px; }
+  .card { background: #111826; border: 1px solid #24505f; border-radius: 12px;
+          padding: 18px; margin: 18px 0; }
+  .warn { color: #f5b53a; }
+  .err  { color: #f07070; }
+  .ok   { color: #5fd38a; }
+  code { background: #0b1420; padding: 2px 6px; border-radius: 4px; color: #9fd4df; }
+  input { font-size: 1.05rem; padding: 10px; border-radius: 8px; border: 1px solid #3a5565;
+          background: #0b1420; color: #e6f2f0; }
+  button { background: #06261b; color: #3ef0a8; border: 2px solid #3ef0a8;
+           border-radius: 10px; padding: 11px 20px; font-size: 1.02rem; cursor: pointer; margin: 3px; }
+  button.sec { background: #0b1420; color: #9fd4df; border-color: #3a5565; }
+  button:disabled { opacity: .4; cursor: default; }
+  label.ch { display:block; padding:8px 10px; border:1px solid #24505f; border-radius:8px; margin:6px 0; cursor:pointer; }
+  label.ch input { vertical-align:middle; margin-right:8px; }
+  #bar { height: 14px; background:#0b1420; border:1px solid #24505f; border-radius:7px; overflow:hidden; margin:10px 0; }
+  #barFill { height:100%; width:0%; background:#2fe6d6; transition:width .15s; }
+  #status { font-size:14px; min-height:1.4em; }
+  #term { background:#05090f; color:#b9e8d8; border:1px solid #24505f; border-radius:8px;
+          padding:10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px;
+          white-space:pre-wrap; word-break:break-all; height:300px; overflow:auto; margin-top:10px; }
+  #gate { text-align:center; }
+  #tool { display:none; }
+</style>
+</head>
+<body>
+  <h1>Display Plus 書き込みツール</h1>
+  <p class="sub">BLUETTI Tab5 / CoreS3 — 1回の接続で「書き込み → ログ表示」まで（esptool-js）</p>
+
+  <div class="card" id="gate">
+    <p>合言葉を入力してください</p>
+    <input id="pw" type="password" autocomplete="off" placeholder="password">
+    <button class="go" onclick="checkPw()">OK</button>
+    <p id="msg" class="warn"></p>
+  </div>
+
+  <div id="tool">
+    <div class="card">
+      <h2 style="margin-top:0;font-size:1.1rem;color:#9fd4df">1. チャンネルを選ぶ</h2>
+      <label class="ch"><input type="radio" name="ch" value="beta" checked>検証版 (beta) — Tab5</label>
+      <label class="ch"><input type="radio" name="ch" value="release">通常版 (release) — Tab5</label>
+      <label class="ch"><input type="radio" name="ch" value="cores3">CoreS3 単体版 (beta)</label>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0;font-size:1.1rem;color:#9fd4df">2. 実行</h2>
+      <p class="warn">パソコンの Chrome / Edge で、機器をUSB接続してから押してください。<b>ポート選択は最初の1回だけ</b>です（書き込み後のログも同じ接続のまま表示します）。</p>
+      <button id="btnFlash">接続して書き込む → ログ</button>
+      <button id="btnLogs" class="sec">ログだけ見る（書き込まない）</button>
+      <button id="btnStop" class="sec" disabled>停止</button>
+      <div id="bar"><div id="barFill"></div></div>
+      <div id="status"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 style="margin:0;font-size:1.1rem;color:#9fd4df">ログ</h2>
+        <span>
+          <button id="btnSave" class="sec">ログ保存</button>
+          <button id="btnClear" class="sec">クリア</button>
+        </span>
+      </div>
+      <div id="term"></div>
+    </div>
+  </div>
+
+  <script>
+    // Soft gate: a SHA-256 of the passphrase is kept in the page (keeps casual users out).
+    var PW_HASH = '5647fffc40526646be32918474d9c2effd2e8ea4df50bce505ca3a92ef181679';
+    async function checkPw() {
+      var v = document.getElementById('pw').value;
+      var d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+      var hx = Array.from(new Uint8Array(d)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      if (hx === PW_HASH) {
+        document.getElementById('gate').style.display = 'none';
+        document.getElementById('tool').style.display = 'block';
+      } else {
+        document.getElementById('msg').textContent = '合言葉が違います';
+      }
+    }
+    document.getElementById('pw').addEventListener('keyup', function (e) {
+      if (e.key === 'Enter') checkPw();
+    });
+  </script>
+
+  <script type="module">
+    import { ESPLoader, Transport, ESPRESSIF_VID } from "https://cdn.jsdelivr.net/npm/esptool-js@0.8.0/+esm";
+
+    const CHANNELS = {
+      beta:    { label: "検証版 (beta) Tab5",   manifest: "manifest-beta.json" },
+      release: { label: "通常版 (release) Tab5", manifest: "manifest-release.json" },
+      cores3:  { label: "CoreS3 単体版 (beta)",  manifest: "manifest-cores3-beta.json" },
+    };
+
+    const termEl = document.getElementById('term');
+    const statusEl = document.getElementById('status');
+    const barFill = document.getElementById('barFill');
+    const btnFlash = document.getElementById('btnFlash');
+    const btnLogs = document.getElementById('btnLogs');
+    const btnStop = document.getElementById('btnStop');
+    const btnSave = document.getElementById('btnSave');
+    const btnClear = document.getElementById('btnClear');
+
+    let logText = "";
+    function append(s) { logText += s; termEl.textContent = logText; termEl.scrollTop = termEl.scrollHeight; }
+    function setStatus(s, cls) { statusEl.className = cls || ""; statusEl.textContent = s; }
+    function setBar(pct) { barFill.style.width = Math.max(0, Math.min(100, pct)) + "%"; }
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    // esptool-js terminal sink -> same log area
+    const terminal = {
+      clean() { /* keep history */ },
+      writeLine(d) { append(d + "\n"); },
+      write(d) { append(d); },
+    };
+
+    function selectedChannel() {
+      const v = document.querySelector('input[name="ch"]:checked').value;
+      return CHANNELS[v];
+    }
+
+    function supported() {
+      if (!('serial' in navigator)) {
+        setStatus("このブラウザは Web Serial 非対応です。パソコンの Chrome か Edge で開いてください。", "err");
+        return false;
+      }
+      return true;
+    }
+
+    // --- log reading over raw Web Serial (decoupled from esptool) ---
+    let logReader = null, logStop = false, logPort = null;
+
+    async function readLoop(port) {
+      logPort = port; logStop = false;
+      const dec = new TextDecoder();
+      logReader = port.readable.getReader();
+      append("\n----- ログ開始 -----\n");
+      try {
+        while (!logStop) {
+          const { value, done } = await logReader.read();
+          if (done) break;
+          if (value) append(dec.decode(value, { stream: true }));
+        }
+      } catch (e) {
+        append("\n[ログ読み取り終了: " + e.message + "]\n");
+      } finally {
+        try { logReader.releaseLock(); } catch (e) {}
+      }
+    }
+
+    async function stopLogs() {
+      logStop = true;
+      try { if (logReader) await logReader.cancel(); } catch (e) {}
+      try { if (logPort) await logPort.close(); } catch (e) {}
+      logReader = null; logPort = null;
+    }
+
+    // Re-acquire the port silently (no prompt) after the P4/S3 re-enumerates on reset.
+    async function openForLogs(preferred) {
+      const info = preferred ? preferred.getInfo() : null;
+      const deadline = Date.now() + 12000;
+      while (Date.now() < deadline) {
+        let ports = await navigator.serial.getPorts();
+        // prefer a port with the same USB vendor as the one we flashed
+        ports = ports.slice().sort((a, b) => {
+          const ma = (info && a.getInfo().usbVendorId === info.usbVendorId) ? 0 : 1;
+          const mb = (info && b.getInfo().usbVendorId === info.usbVendorId) ? 0 : 1;
+          return ma - mb;
+        });
+        for (const p of ports) {
+          try { await p.open({ baudRate: 115200 }); return p; } catch (e) { /* busy / not ready yet */ }
+        }
+        await sleep(250);
+      }
+      throw new Error("ログ用のポートを再取得できませんでした");
+    }
+
+    function lockUI(busy) {
+      btnFlash.disabled = busy;
+      btnLogs.disabled = busy;
+      btnStop.disabled = !busy;
+      document.querySelectorAll('input[name="ch"]').forEach(r => r.disabled = busy);
+    }
+
+    async function fetchPart(path) {
+      const r = await fetch(path, { cache: "no-store" });
+      if (!r.ok) throw new Error("取得失敗 " + path + " (" + r.status + ")");
+      return new Uint8Array(await r.arrayBuffer());
+    }
+
+    // --- flash then stream logs, one port selection total ---
+    async function flashAndLog() {
+      if (!supported()) return;
+      await stopLogs();
+      const ch = selectedChannel();
+      lockUI(true); setBar(0);
+      setStatus("ポートを選択してください（この1回だけ）…");
+
+      let port, transport, esploader;
+      try {
+        port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+      } catch (e) {
+        setStatus("ポートが選ばれませんでした。", "err"); lockUI(false); return;
+      }
+
+      try {
+        setStatus("マニフェスト読み込み: " + ch.manifest + " …");
+        const man = await (await fetch(ch.manifest, { cache: "no-store" })).json();
+        const build = man.builds[0];
+        const eraseAll = !!man.new_install_prompt_erase;
+
+        setStatus("ファーム取得中…（" + ch.label + "）");
+        const fileArray = [];
+        for (const part of build.parts) {
+          const data = await fetchPart(part.path);
+          fileArray.push({ data, address: part.offset });
+          append("取得: " + part.path + " @0x" + part.offset.toString(16) + " (" + data.length + " bytes)\n");
+        }
+
+        transport = new Transport(port, false);
+        esploader = new ESPLoader({ transport, baudrate: 921600, romBaudrate: 921600, terminal });
+
+        setStatus("接続中…");
+        const chip = await esploader.main();
+        append("チップ: " + chip + "\n");
+
+        setStatus("書き込み中…" + (eraseAll ? "（全消去あり）" : ""));
+        await esploader.writeFlash({
+          fileArray,
+          flashMode: "keep",
+          flashFreq: "keep",
+          flashSize: "keep",
+          eraseAll,
+          compress: true,
+          reportProgress: (idx, written, total) => {
+            const base = (idx / build.parts.length) * 100;
+            const seg = (written / total) * (100 / build.parts.length);
+            setBar(base + seg);
+            setStatus("書き込み中… パート " + (idx + 1) + "/" + build.parts.length +
+                      " (" + Math.round(written / total * 100) + "%)");
+          },
+        });
+        setBar(100);
+
+        setStatus("再起動して新ファームを起動…");
+        try { await esploader.after("hard_reset"); } catch (e) { append("[reset: " + e.message + "]\n"); }
+        try { await transport.disconnect(); } catch (e) {}
+
+        setStatus("ログ用にポートを再接続中…");
+        const lp = await openForLogs(port);
+        setStatus("書き込み完了。ログ表示中。", "ok");
+        lockUI(true); // keep stop enabled, others off while logging
+        readLoop(lp); // not awaited: streams until 停止
+      } catch (e) {
+        setStatus("エラー: " + e.message, "err");
+        append("\n[エラー] " + (e.stack || e.message) + "\n");
+        try { if (transport) await transport.disconnect(); } catch (x) {}
+        lockUI(false);
+      }
+    }
+
+    // --- logs only (device already running the app) ---
+    async function logsOnly() {
+      if (!supported()) return;
+      await stopLogs();
+      lockUI(true);
+      setStatus("ポートを選択してください…");
+      let port;
+      try {
+        // reuse an already-granted port if present, else prompt once
+        const granted = await navigator.serial.getPorts();
+        port = granted.length ? granted[0] : await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+        await port.open({ baudRate: 115200 });
+      } catch (e) {
+        // if the "reuse" port was stale/busy, fall back to an explicit pick
+        try {
+          port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+          await port.open({ baudRate: 115200 });
+        } catch (e2) {
+          setStatus("ポートを開けませんでした: " + e2.message, "err"); lockUI(false); return;
+        }
+      }
+      setStatus("ログ表示中。", "ok");
+      readLoop(port);
+    }
+
+    btnFlash.addEventListener('click', flashAndLog);
+    btnLogs.addEventListener('click', logsOnly);
+    btnStop.addEventListener('click', async () => {
+      await stopLogs();
+      setStatus("停止しました。");
+      lockUI(false);
+    });
+    btnSave.addEventListener('click', () => {
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const blob = new Blob([logText], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'tab5-log-' + ts + '.txt';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+    btnClear.addEventListener('click', () => { logText = ""; termEl.textContent = ""; });
+
+    if (!('serial' in navigator)) {
+      setStatus("このブラウザは Web Serial 非対応です。パソコンの Chrome か Edge で開いてください。", "err");
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "BLUETTI Tab5 (sdboot s20k)",
+  "version": "s20k",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-P4",
+      "parts": [
+        { "path": "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/sdboot/bootloader.bin",       "offset": 8192 },
+        { "path": "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/sdboot/partition-table.bin",  "offset": 32768 },
+        { "path": "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/sdboot/ota_data_initial.bin", "offset": 61440 },
+        { "path": "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/sdboot/dp-updater-s20k.bin",  "offset": 131072 },
+        { "path": "https://raw.githubusercontent.com/xcygnus764/Bluetti-Tab5/main/ota/sdboot/bluetti-tab5.bin",     "offset": 1703936 }
+      ]
+    }
+  ]
+}

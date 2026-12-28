@@ -50,24 +50,24 @@ def main():
             vers = [x.strip() for x in f if x.strip()]
     vers = [v for v in vers if v != a.version]
     vers.insert(0, a.version)          # newest first
-    keep, drop = vers[:KEEP], vers[KEEP:]
+    keep = vers[:KEEP]
+    keepset = {v + ".bin" for v in keep}
 
-    for v in drop:                     # prune bins beyond the recent KEEP
-        p = os.path.join(bdir, v + ".bin")
-        if os.path.isfile(p):
-            os.remove(p)
-            print(f"[beta] pruned {v}")
+    # Prune by scanning the directory, not just versions.txt. Earlier publishes left
+    # orphaned bins behind (versions.txt only ever listed the recent KEEP, so the drop
+    # list was empty and nothing got removed); that let builds/ grow to 1.3 GB. Deleting
+    # every bin not in the keep set is self-healing: builds/ stays at KEEP no matter how
+    # many strays exist.
+    for n in sorted(os.listdir(bdir)):
+        if n.endswith(".bin") and n not in keepset:
+            os.remove(os.path.join(bdir, n))
+            print(f"[beta] pruned {n[:-4]}")
 
     with open(vfile, "w") as f:
         f.write("\n".join(keep) + "\n")
 
     print(f"[beta] published {a.version}")
-    print(f"[beta] versions.txt now: {', '.join(keep)}")
-    # warn about any stray bins not referenced by versions.txt
-    refs = {v + ".bin" for v in keep}
-    stray = [n for n in sorted(os.listdir(bdir)) if n.endswith(".bin") and n not in refs]
-    if stray:
-        print(f"[beta] NOTE stray bins (not in versions.txt): {', '.join(stray)}")
+    print(f"[beta] builds/ + versions.txt now hold: {', '.join(keep)}")
 
 if __name__ == "__main__":
     main()

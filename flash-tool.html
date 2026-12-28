@@ -30,27 +30,24 @@
   #term { background:#05090f; color:#b9e8d8; border:1px solid #24505f; border-radius:8px;
           padding:10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px;
           white-space:pre-wrap; word-break:break-all; height:300px; overflow:auto; margin-top:10px; }
-  #gate { text-align:center; }
-  #tool { display:none; }
+  .sub2 { font-size:12px; color:#7fa3b5; }
 </style>
 </head>
 <body>
   <h1>Display Plus 書き込みツール</h1>
   <p class="sub">BLUETTI Tab5 / CoreS3 — 1回の接続で「書き込み → ログ表示」まで（esptool-js）</p>
 
-  <div class="card" id="gate">
-    <p>合言葉を入力してください</p>
-    <input id="pw" type="password" autocomplete="off" placeholder="password">
-    <button class="go" onclick="checkPw()">OK</button>
-    <p id="msg" class="warn"></p>
-  </div>
-
   <div id="tool">
     <div class="card">
       <h2 style="margin-top:0;font-size:1.1rem;color:#9fd4df">1. チャンネルを選ぶ</h2>
-      <label class="ch"><input type="radio" name="ch" value="beta" checked>検証版 (beta) — Tab5</label>
-      <label class="ch"><input type="radio" name="ch" value="release">通常版 (release) — Tab5</label>
-      <label class="ch"><input type="radio" name="ch" value="cores3">CoreS3 単体版 (beta)</label>
+      <label class="ch"><input type="radio" name="ch" value="release" checked>通常版 (release) — Tab5 <span class="sub2">（合言葉なしでOK）</span></label>
+      <label class="ch"><input type="radio" name="ch" value="beta" disabled>検証版 (beta) — Tab5 <span class="warn" id="lkBeta">🔒 合言葉が必要</span></label>
+      <label class="ch"><input type="radio" name="ch" value="cores3" disabled>CoreS3 単体版 (beta) <span class="warn" id="lkCore">🔒 合言葉が必要</span></label>
+      <div id="unlock" style="margin-top:12px">
+        <input id="pw" type="password" autocomplete="off" placeholder="検証版の合言葉">
+        <button class="go sec" onclick="checkPw()">検証版を解除</button>
+        <span id="msg" class="warn"></span>
+      </div>
     </div>
 
     <div class="card">
@@ -83,8 +80,12 @@
       var d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
       var hx = Array.from(new Uint8Array(d)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
       if (hx === PW_HASH) {
-        document.getElementById('gate').style.display = 'none';
-        document.getElementById('tool').style.display = 'block';
+        document.querySelector('input[value="beta"]').disabled = false;
+        document.querySelector('input[value="cores3"]').disabled = false;
+        var lb = document.getElementById('lkBeta'); if (lb) { lb.textContent = ''; }
+        var lc = document.getElementById('lkCore'); if (lc) { lc.textContent = ''; }
+        window.betaUnlocked = true;
+        document.getElementById('unlock').innerHTML = '<span class="ok">検証版・CoreS3版を解除しました</span>';
       } else {
         document.getElementById('msg').textContent = '合言葉が違います';
       }
@@ -190,7 +191,11 @@
       btnFlash.disabled = busy;
       btnLogs.disabled = busy;
       btnStop.disabled = !busy;
-      document.querySelectorAll('input[name="ch"]').forEach(r => r.disabled = busy);
+      document.querySelectorAll('input[name="ch"]').forEach(r => {
+        // during an operation everything is locked; otherwise release is always free,
+        // beta/cores3 only when unlocked with the passphrase.
+        r.disabled = busy ? true : (r.value !== 'release' && !window.betaUnlocked);
+      });
     }
 
     async function fetchPart(path) {
@@ -203,6 +208,8 @@
     async function flashAndLog() {
       if (!supported()) return;
       await stopLogs();
+      const chKey = document.querySelector('input[name="ch"]:checked').value;
+      if (chKey !== 'release' && !window.betaUnlocked) { setStatus("検証版は合言葉で解除してください。", "err"); return; }
       const ch = selectedChannel();
       lockUI(true); setBar(0);
       setStatus("ポートを選択してください（この1回だけ）…");

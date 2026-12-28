@@ -913,6 +913,8 @@ def main():
     # The easy guide (with screen pictures) is built by make_easy_visual.py.
     import make_easy_visual
     make_easy_visual.main()
+    import make_voice_guide
+    make_voice_guide.main()  # voice guide (with pictures)
     build_guide(
         os.path.join(ROOT, 'BLUETTI-Tab5-log-guide.pdf'),
         'ログの取り方ガイド', 'ログの取り方ガイド',

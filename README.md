@@ -183,6 +183,7 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 | `c6-tool.html` | Tab5 の C6（無線チップ）の吸い出し・書き戻し（ESP32 ダウンローダー使用、試験中） |
 | `BLUETTI-Tab5-easy-guide.pdf` | かんたんガイド（書き込みと使い方） |
 | `BLUETTI-Tab5-advanced-guide.pdf` | 上級者向けガイド（開発環境・ビルド・配布ファイルの作り方を含む） |
+| `BLUETTI-Tab5-voice-guide.pdf` | 音声ガイド（音声入力・音声案内：キーの作り方・話し方・コマンド） |
 | `BLUETTI-Tab5-log-guide.pdf` | ログの取り方ガイド（レジスタ調査・操作履歴・再起動履歴の取り出し方） |
 | `main/main.cpp` | 本体プログラム（画面・タッチ・電力量・統計・設定・SD・音） |
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |

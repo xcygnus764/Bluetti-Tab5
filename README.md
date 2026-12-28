@@ -146,6 +146,7 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 | とにかく使いたい（プログラムの知識なし） | **`BLUETTI-Tab5-easy-guide.pdf`**（かんたんガイド） | PC の Chrome / Edge で書き込みページを開くだけ（下記）。以降は Wi-Fi の OTA |
 | プログラムを変更したい・開発環境がある | **`BLUETTI-Tab5-advanced-guide.pdf`**（上級者向けガイド） | ESP-IDF v5.4.5 でビルドして書き込み。OTA 配信・ブラウザ書き込みの作り方も記載 |
 | 不具合や未対応機種の調査に協力する | **`BLUETTI-Tab5-log-guide.pdf`**（ログの取り方ガイド） | — |
+| 設定メニューの項目を確認したい | **`BLUETTI-Tab5-settings-guide.pdf`**（設定ガイド） | — |
 
 ファイル名をクリックし、右上のダウンロードボタン（↓）でダウンロードできます。
 
@@ -185,6 +186,7 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 | `BLUETTI-Tab5-advanced-guide.pdf` | 上級者向けガイド（開発環境・ビルド・配布ファイルの作り方を含む） |
 | `BLUETTI-Tab5-voice-guide.pdf` | 音声ガイド（音声入力・音声案内：キーの作り方・話し方・コマンド） |
 | `BLUETTI-Tab5-log-guide.pdf` | ログの取り方ガイド（レジスタ調査・操作履歴・再起動履歴の取り出し方） |
+| `BLUETTI-Tab5-settings-guide.pdf` | 設定ガイド（設定メニュー構成と各項目の説明・全サブメニュー） |
 | `main/main.cpp` | 本体プログラム（画面・タッチ・電力量・統計・設定・SD・音） |
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |
 | `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き |

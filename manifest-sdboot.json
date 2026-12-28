@@ -1,0 +1,17 @@
+{
+  "name": "BLUETTI Tab5 (sdboot test)",
+  "version": "sdboot",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-P4",
+      "parts": [
+        { "path": "ota/sdboot/bootloader.bin",       "offset": 8192 },
+        { "path": "ota/sdboot/partition-table.bin",  "offset": 32768 },
+        { "path": "ota/sdboot/ota_data_initial.bin", "offset": 61440 },
+        { "path": "ota/sdboot/dp-updater.bin",       "offset": 131072 },
+        { "path": "ota/sdboot/bluetti-tab5.bin",     "offset": 1703936 }
+      ]
+    }
+  ]
+}

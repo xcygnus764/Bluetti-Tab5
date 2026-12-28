@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-19.000942（リリース版）"
+FW_VER = "fw 2026-12-28.163715（リリース版・SDブート対応）"
 
 # ---- device colours (main.cpp) ----
 BG, SIDE, TILE, TILE_BD = '#0b0f17', '#0d151d', '#111c26', '#24323f'
@@ -232,15 +232,29 @@ def firmware():
     sc.status()
     sc.sidebar(1, 'SETUP')
     sc.text(250, 56, 'FIRMWARE UPDATE', 48, CYAN)
-    sc.text(250, 140, 'Current: 2026-12-19.000942   (release channel)', 28, LIGHT)
-    sc.text(250, 210, 'Update available: 2026-12-25.090000', 28, GREEN)
+    sc.text(250, 140, 'Current: 2026-12-28.163715   (release channel)', 28, LIGHT)
+    sc.text(250, 210, 'Update available: 2026-12-28.170000', 28, GREEN)
     sc.btn(250, 340, 300, 90, 'CHECK', CYAN, 28, '#0C141B')
     sc.btn(580, 340, 360, 90, 'UPDATE NOW', GREEN, 28, '#06261B')
-    sc.text(250, 470, 'Keeps your registered units and settings. If an update ever fails to', 15, DIM)
-    sc.text(250, 496, 'boot, the Tab5 falls back to the current firmware automatically.', 15, DIM)
+    sc.text(250, 470, 'Downloads the new firmware, saves it to the SD card, then restarts into', 15, DIM)
+    sc.text(250, 496, 'the updater, which writes it and boots the new version. Settings stay.', 15, DIM)
     sc.btn(250, 610, 240, 64, '< BACK', SKY, 28, '#0C141B', 1)
     sc.btn(960, 610, 280, 64, 'C6 RADIO', CYAN, 28, '#0C141B')
     sc.mark(232, 385, 1); sc.mark(958, 385, 2); sc.mark(942, 642, 3); sc.mark(232, 228, 4)
+    return sc
+
+
+def bootselect():
+    """The factory updater's boot-select screen (no sidebar/status bar)."""
+    sc = Screen()
+    sc.text(640, 40, 'Display Plus  Updater', 44, '#33C1FF', 'middle')
+    sc.text(640, 104, 'body: ready     SD: yes     update file: BODY.BIN', 30, DIM, 'middle')
+    bx = (1280 - 600) / 2
+    sc.btn(bx, 150, 600, 118, 'NORMAL BOOT',     GREEN, 40, '#0A3A2A')
+    sc.btn(bx, 290, 600, 118, 'UPDATE FROM SD',  SKY,   40, '#12324A')
+    sc.btn(bx, 430, 600, 118, 'USB CARD READER', '#b79cff', 40, '#2A2440')
+    sc.text(640, 596, 'Normal boot in 12 s', 30, DIM, 'middle')
+    sc.mark(bx - 8, 209, 1); sc.mark(bx - 8, 349, 2); sc.mark(bx - 8, 489, 3); sc.mark(430, 604, 4)
     return sc
 
 
@@ -342,14 +356,16 @@ def body():
     h('2. 用意するもの')
     b(['M5Stack Tab5（電池は NP-F550・別売り。USB 給電でも動きます）',
        'データ通信対応の USB-C ケーブルと、Chrome / Edge が使える PC（最初の1回だけ）',
-       'microSD カード（任意・設定のバックアップと記録用）',
+       'microSD カード（推奨。設定のバックアップ・記録のほか、Wi-Fi 更新や SD 更新にも使います）',
        '5台以上つなぐとき：M5Stack CoreS3 と USB A-C ケーブル（9台以上のとき）'])
 
     h('3. 書き込む（最初の1回）')
-    b(['PC の Chrome / Edge で https://xcygnus764.github.io/Bluetti-Tab5/flash.html を開きます。',
-       'Tab5 を USB-C で PC につなぎ、「書き込む」を押して Tab5 のポートを選びます（2回聞かれたら、どちらも同じポート）。',
-       '1〜2分で完了。2回目からは Wi-Fi で更新できるので（8章）、PC はいりません。'])
+    b(['PC の Chrome / Edge で https://xcygnus764.github.io/Bluetti-Tab5/flash-tool.html を開きます。',
+       '「通常版 (release)」を選びます（検証版を使う人は、合言葉を入れて「検証版を解除」→「検証版 (beta)」を選択）。',
+       'Tab5 を USB-C で PC につなぎ、「接続して書き込む」を押して Tab5 のポートを選びます（選ぶのは最初の1回だけ。2回目からは自動）。',
+       '書き込みが終わると、そのまま同じ画面にログが表示されます。1〜2分で完了。2回目からは Wi-Fi などで更新できるので（8章）、PC はいりません。'])
     c('公式アプリとは同時につながりません', 'BLUETTI 公式アプリの Bluetooth 接続を解除し、アプリを終了してから Tab5 で登録してください。')
+    c('古い版から乗り換えるとき', '構成が大きく変わる更新です。すでに古い版が入っている Tab5 は、本体の FIRMWARE UPDATE（Wi-Fi 更新）ではなく、必ずこのページから USB で書き込んでください。登録号機や Wi-Fi などの設定は残りますが、ウェイクワード（アイリス）だけは書き込み後にもう一度登録してください。')
 
     h('4. メイン画面の見方', 150 * mm)
     raw(lambda: [pic(dashboard(), '図はイメージです（数値は例）。'),
@@ -389,12 +405,21 @@ def body():
                              (2, 'カードを押すと、その号機のメイン画面へ。右上の T5 / S3 はつないでいる側。'),
                              (3, 'AC / DC をここから直接切り替えられます。')])])
 
-    h('8. 新しい版に更新する（OTA）', 150 * mm)
+    h('8. 新しい版に更新する', 150 * mm)
+    p('更新は次の3通りです。ふつうは ① の Wi-Fi 更新がいちばん簡単です（SD カードが必要）。')
+    p('① Wi-Fi で更新する（FIRMWARE UPDATE）')
     raw(lambda: [pic(firmware()),
                  marks_list([(1, 'CHECK：新しい版があるか確かめます（Wi-Fi 接続が必要）。新しい版があるとサイドバーの SETUP に印が付きます。'),
-                             (2, 'UPDATE NOW：書き込んで自動で再起動します。登録した号機と設定はそのまま。'),
+                             (2, 'UPDATE NOW：新しい版をダウンロードして SD カードに保存し、自動で再起動して「アップデーター」画面に移り、そこで書き込んで新しい版が起動します。登録した号機と設定はそのまま（SD カードが必要）。'),
                              (3, 'C6 RADIO：Tab5 の無線チップを 8台用に書き換える画面（9章）。'),
                              (4, '今の版と、新しい版があるかどうか。')])])
+    h('② アップデーター画面（SD 更新・カードリーダー・通常起動）', 150 * mm)
+    raw(lambda: [pic(bootselect(), '電源を入れた直後や、Wi-Fi 更新の途中などに出ます。'),
+                 marks_list([(1, 'NORMAL BOOT：ふつうに起動します。'),
+                             (2, 'UPDATE FROM SD：SD カードの DP フォルダに BODY.BIN（新しいファーム）を置いておくと、ここから書き込めます（PC も Wi-Fi も不要）。'),
+                             (3, 'USB CARD READER：Tab5 を PC の USB-C につなぐと、SD カードが PC のドライブとして見えます。ファームの入れ替えやログの取り出しに使えます。'),
+                             (4, '何も押さずに 15 秒たつと、自動的に NORMAL BOOT します。')])])
+    p('③ PC から USB で書き込む：3章と同じ書き込みページから、いつでも入れ直せます。')
 
     h('9. 台数を増やす', 150 * mm)
     p('① Tab5 だけで8台にする（C6 RADIO）')
@@ -456,7 +481,8 @@ def body():
         ['CONNECTING のまま', '数十秒待つ（自動でやり直します）。直らなければ号機の電源を入れ直す。'],
         ['5台目からつながらない', 'C6 RADIO で無線チップを書き換えたか、ステータスバーの「B ○/8」で確認。'],
         ['子機が見つからない', 'CoreS3 のリセットボタンを緑のランプが付くまで約3秒長押しして、もう一度 WRITE V3。'],
-        ['更新に失敗した', 'もう一度 UPDATE NOW。だめなら PC から書き込みページで書き直す（設定は残ります）。'],
+        ['更新に失敗した', 'もう一度 UPDATE NOW。だめなら PC から書き込みページ（flash-tool.html）で書き直す（設定は残ります）。'],
+        ['アイリスが反応しない', '大きな更新のあとは、ウェイクワード（アイリス）をもう一度登録してください（最初に設定したときと同じ手順です）。'],
         ['登録した号機を消したい', '号機の設定（6章）で FORGET。'],
         ['画面が固まった', '数十秒で自動的に再起動します。直らなければ電源を入れ直してください。'],
         ['Siri が「接続できません」', 'ステータスバーに IP が出ているか確認し、URL の bluetti.local をその IP に変えて試します。'],

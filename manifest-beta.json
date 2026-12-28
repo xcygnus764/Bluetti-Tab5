@@ -6,10 +6,11 @@
     {
       "chipFamily": "ESP32-P4",
       "parts": [
-        { "path": "ota/beta/bootloader.bin",        "offset": 8192 },
-        { "path": "ota/beta/partition-table.bin",   "offset": 32768 },
-        { "path": "ota/beta/ota_data_initial.bin",  "offset": 61440 },
-        { "path": "ota/beta/bluetti-tab5.bin",       "offset": 131072 }
+        { "path": "ota/beta/bootloader.bin",       "offset": 8192 },
+        { "path": "ota/beta/partition-table.bin",  "offset": 32768 },
+        { "path": "ota/beta/ota_data_initial.bin", "offset": 61440 },
+        { "path": "ota/beta/dp-updater.bin",       "offset": 131072 },
+        { "path": "ota/beta/bluetti-tab5.bin",     "offset": 1703936 }
       ]
     }
   ]

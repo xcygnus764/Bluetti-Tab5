@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Display Plus — BLUETTI コントローラー（M5Stack Tab5）</title>
+<meta name="description" content="BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力を表示して AC/DC をタッチや Siri で操作する M5Stack Tab5 用ソフトウェア。ブラウザだけで書き込めます。">
+<style>
+  :root{--bg:#0A0E16;--panel:#111826;--bd:#24505f;--cyan:#2DF0DF;--amber:#F5B53A;--tx:#e6f2f0;--dim:#8fb0bd;--green:#3ef0a8}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;line-height:1.7}
+  a{color:var(--cyan);text-decoration:none}
+  .wrap{max-width:980px;margin:0 auto;padding:0 20px}
+  .btn{display:inline-block;padding:13px 26px;border-radius:12px;font-weight:600;font-size:16px;border:2px solid var(--cyan);color:var(--cyan);background:#06202a;transition:.15s}
+  .btn:hover{background:#0b3340}
+  .btn.amber{border-color:var(--amber);color:var(--amber);background:#241a06}
+  .btn.amber:hover{background:#352808}
+  header{border-bottom:1px solid var(--bd);position:sticky;top:0;background:rgba(10,14,22,.9);backdrop-filter:blur(6px);z-index:10}
+  header .wrap{display:flex;align-items:center;gap:14px;height:60px}
+  header .logo{font-size:20px;font-weight:700;color:var(--cyan);letter-spacing:.5px}
+  header nav{margin-left:auto;display:flex;gap:20px;font-size:15px}
+  header nav a{color:var(--dim)}
+  header nav a:hover{color:var(--tx)}
+  .hero{padding:64px 0 40px;text-align:center}
+  .hero h1{font-size:44px;font-weight:700;line-height:1.25;letter-spacing:.5px}
+  .hero h1 .c{color:var(--cyan)}
+  .hero p.lead{color:var(--dim);font-size:18px;margin:18px auto 0;max-width:720px}
+  .hero .cta{margin-top:30px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .shot{margin:40px auto 0;max-width:900px;border:1px solid var(--bd);border-radius:14px;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+  .shot img{width:100%;display:block}
+  section{padding:52px 0;border-top:1px solid #16222e}
+  h2{font-size:28px;font-weight:700;margin-bottom:8px}
+  h2 .c{color:var(--cyan)}
+  .sub{color:var(--dim);margin-bottom:28px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:20px}
+  .card h3{font-size:17px;color:var(--cyan);margin-bottom:8px}
+  .card p{color:var(--dim);font-size:14.5px}
+  .steps{counter-reset:s;display:grid;gap:16px}
+  .step{display:flex;gap:16px;background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:18px 20px}
+  .step .n{flex:0 0 40px;height:40px;border-radius:50%;background:#06202a;border:2px solid var(--cyan);color:var(--cyan);display:flex;align-items:center;justify-content:center;font-weight:700}
+  .step h3{font-size:17px;margin-bottom:4px}
+  .step p{color:var(--dim);font-size:14.5px}
+  .guides{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+  .guide{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:14px 16px}
+  .guide .ic{color:var(--amber);font-size:22px}
+  .guide b{font-size:15px}.guide span{display:block;color:var(--dim);font-size:13px}
+  table.buy{width:100%;border-collapse:collapse;font-size:15px}
+  table.buy td{border:1px solid var(--bd);padding:12px 14px}
+  table.buy td:first-child{white-space:nowrap;color:var(--cyan)}
+  .support{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:640px){.support{grid-template-columns:1fr}.hero h1{font-size:32px}}
+  .support .card{display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+  .qr{width:180px;border-radius:10px;border:1px solid var(--bd)}
+  .pid{font-family:ui-monospace,monospace;font-size:20px;color:var(--amber);background:#0b1420;border:1px solid var(--bd);border-radius:8px;padding:8px 14px}
+  footer{border-top:1px solid var(--bd);padding:30px 0;color:var(--dim);font-size:14px;text-align:center}
+  footer a{color:var(--dim)}
+  .note{color:var(--dim);font-size:13px;margin-top:10px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <span class="logo">⚡ Display Plus</span>
+  <nav>
+    <a href="#features">特徴</a>
+    <a href="#start">始め方</a>
+    <a href="#guides">ガイド</a>
+    <a href="#support">サポート</a>
+  </nav>
+</div></header>
+
+<div class="wrap">
+  <div class="hero">
+    <h1>BLUETTI を、<span class="c">Tab5</span> で思いのままに。</h1>
+    <p class="lead">BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を一目で表示。AC / DC 出力をタッチや音声（アイリス）で操作できる、M5Stack Tab5（ESP32-P4）用ソフトウェアです。</p>
+    <div class="cta">
+      <a class="btn" href="flash-tool.html">ブラウザで書き込む</a>
+      <a class="btn amber" href="#guides">ガイドを見る</a>
+    </div>
+    <div class="shot"><img src="assets/dashboard.png" alt="Display Plus のメイン画面"></div>
+    <p class="note">初回書き込みも PC の Chrome / Edge からブラウザだけで完結（esptool-js）。以降は Wi-Fi 経由の OTA か SD カードで更新できます。</p>
+  </div>
+</div>
+
+<section id="features"><div class="wrap">
+  <h2><span class="c">できる</span>こと</h2>
+  <p class="sub">車中泊・防災・日常の電源管理に。</p>
+  <div class="grid">
+    <div class="card"><h3>最大3号機を同時管理</h3><p>複数の BLUETTI を登録して、1台の画面で残量・入出力・電力量を切り替え表示。愛称（全角10文字）も付けられます。</p></div>
+    <div class="card"><h3>タッチ / 音声で操作</h3><p>AC・DC 出力や LED をワンタップ。音声操作は「アイリス」から。Wi-Fi につなげばブラウザからも操作できます（Siri はインターネット共有の切り替えに使用）。</p></div>
+    <div class="card"><h3>自動ルール</h3><p>「1号機が残量20%になったら2号機のACをオン」のような条件→動作を、ブラウザのカード画面で設定できます。</p></div>
+    <div class="card"><h3>音声ガイド（ずんだもん）</h3><p>状態を音声で読み上げ。起動時にはオリジナルの起動チャイムも鳴ります。</p></div>
+    <div class="card"><h3>記録とバックアップ</h3><p>microSD を挿すと設定を自動バックアップ。更新しても設定が自動で戻り、1分ごとの記録（CSV）も残します。</p></div>
+    <div class="card"><h3>かんたん更新（OTA）</h3><p>一度書き込めば、以降は Wi-Fi 経由の OTA か SD カードだけで本体を最新版にできます。</p></div>
+  </div>
+</div></section>
+
+<section id="start"><div class="wrap">
+  <h2><span class="c">始め方</span></h2>
+  <p class="sub">3ステップ。PC と USB ケーブルがあればOK。</p>
+  <div class="steps">
+    <div class="step"><div class="n">1</div><div><h3>M5Stack Tab5 を用意</h3><p>型番 M5STACK-C145。国内はスイッチサイエンスなどで入手できます（下記）。</p></div></div>
+    <div class="step"><div class="n">2</div><div><h3>ブラウザで書き込む</h3><p>Tab5 を PC に USB 接続し、Chrome / Edge で <a href="flash-tool.html">書き込みツール</a> を開いて「通常版」を選ぶだけ。インストール不要。</p></div></div>
+    <div class="step"><div class="n">3</div><div><h3>BLUETTI につなぐ</h3><p>画面の案内に沿って号機を登録すれば、すぐに残量・出力が表示されます。以降の更新は本体内の操作だけで完結。</p></div></div>
+  </div>
+</div></section>
+
+<section id="guides"><div class="wrap">
+  <h2><span class="c">ガイド</span></h2>
+  <p class="sub">PDF。使い方から応用・ログの取り方まで。</p>
+  <div class="guides">
+    <a class="guide" href="BLUETTI-Tab5-easy-guide.pdf"><span class="ic">▶</span><span><b>かんたんガイド</b><span>はじめての書き込み・基本操作</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-advanced-guide.pdf"><span class="ic">▶</span><span><b>上級ガイド</b><span>Wi-Fi・Siri・複数号機・応用</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-settings-guide.pdf"><span class="ic">▶</span><span><b>設定ガイド</b><span>設定メニューの全項目と説明</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-voice-guide.pdf"><span class="ic">▶</span><span><b>音声ガイド</b><span>ずんだもん読み上げ・アイリス操作</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-charger-test.pdf"><span class="ic">▶</span><span><b>充電テスト</b><span>Tab5 本体の充電の確認</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-log-guide.pdf"><span class="ic">▶</span><span><b>ログの取り方</b><span>不具合調査・情報提供用</span></span></a>
+  </div>
+</div></section>
+
+<section id="buy"><div class="wrap">
+  <h2><span class="c">Tab5</span> の入手先</h2>
+  <p class="sub">Display Plus は M5Stack Tab5（型番 M5STACK-C145）で動きます。</p>
+  <table class="buy">
+    <tr><td><a href="https://www.switch-science.com/products/10378">スイッチサイエンス</a></td><td>国内正規販売店。平日14時までの支払いで当日発送。</td></tr>
+    <tr><td>千石電商</td><td>秋葉原本店などで店頭販売あり。</td></tr>
+  </table>
+</div></section>
+
+<section id="support"><div class="wrap">
+  <h2><span class="c">サポート</span>・寄付</h2>
+  <p class="sub">質問・不具合報告・情報交換は LINE オープンチャットへ。</p>
+  <div class="support">
+    <div class="card">
+      <h3 style="color:var(--green)">LINE オープンチャット</h3>
+      <p style="color:var(--dim);font-size:14.5px">「のんちゃんの Display Plus」。QR を LINE で読み取るか、下のリンクから参加できます。</p>
+      <a href="https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default"><img class="qr" src="docs/line_openchat_qr.png" alt="LINE オープンチャット QR"></a>
+      <a class="btn" href="https://line.me/ti/g2/EJobyvhnVlSOtJZX2fo8GJFk9t2NbvoTp83M6g?utm_source=invitation&utm_medium=link_copy&utm_campaign=default">チャットに参加</a>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--amber)">寄付（任意）</h3>
+      <p style="color:var(--dim);font-size:14.5px">役に立った方からの寄付を受け付けています。日本国内の方は PayPay で送れます。PayPay アプリの「送る」→ 送金先の検索で下記 ID を入力。</p>
+      <span class="pid">xcygnus7641</span>
+      <p style="color:var(--dim);font-size:13px">使っていただくだけでも大歓迎です。開発継続の励みになります。</p>
+    </div>
+  </div>
+</div></section>
+
+<footer><div class="wrap">
+  <p>Display Plus — Produced by Nonchan　/　音声ガイド VOICEVOX:ずんだもん</p>
+  <p style="margin-top:8px">
+    <a href="https://github.com/xcygnus764/Bluetti-Tab5">GitHub（Tab5版）</a>　·
+    <a href="https://github.com/xcygnus764/bluetti-cores3">CoreS3版</a>　·
+    <a href="README.md">README</a>
+  </p>
+</div></footer>
+</body>
+</html>

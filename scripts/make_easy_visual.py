@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-30.195302（リリース版）"
+FW_VER = "fw 2026-12-30.221607（リリース版）"
 
 # ---- device colours (main.cpp) ----
 BG, SIDE, TILE, TILE_BD = '#0b0f17', '#0d151d', '#111c26', '#24323f'
@@ -233,7 +233,7 @@ def firmware():
     sc.sidebar(1, 'SETUP')
     sc.text(250, 56, 'FIRMWARE UPDATE', 48, CYAN)
     sc.text(250, 140, 'Current: 2026-12-29.184914   (release channel)', 28, LIGHT)
-    sc.text(250, 210, 'Update available: 2026-12-30.195302', 28, GREEN)
+    sc.text(250, 210, 'Update available: 2026-12-30.221607', 28, GREEN)
     sc.btn(250, 340, 300, 90, 'CHECK', CYAN, 28, '#0C141B')
     sc.btn(580, 340, 360, 90, 'UPDATE NOW', GREEN, 28, '#06261B')
     sc.text(250, 470, 'Downloads the new firmware, saves it to the SD card, then restarts into', 15, DIM)

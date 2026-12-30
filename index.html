@@ -87,10 +87,12 @@
   <h2><span class="c">できる</span>こと</h2>
   <p class="sub">車中泊・防災・日常の電源管理に。</p>
   <div class="grid">
-    <div class="card"><h3>最大3号機を同時管理</h3><p>複数の BLUETTI を登録して、1台の画面で残量・入出力・電力量を切り替え表示。愛称（全角10文字）も付けられます。</p></div>
-    <div class="card"><h3>タッチ / 音声で操作</h3><p>AC・DC 出力や LED をワンタップ。音声操作は「アイリス」から。Wi-Fi につなげばブラウザからも操作できます（Siri はインターネット共有の切り替えに使用）。</p></div>
+    <div class="card"><h3>最大13台を同時管理</h3><p>そのままで3台、無線ファームを8台版にすると8台、CoreS3 子機を足すと13台まで。1台の画面で残量・入出力・電力量を切り替え表示。愛称（全角10文字）も付けられます。</p></div>
+    <div class="card"><h3>タッチ / 音声で操作</h3><p>AC・DC 出力や LED をワンタップ。音声操作は「アイリス」から。Wi-Fi につなげばブラウザからも操作できます。</p></div>
     <div class="card"><h3>自動ルール</h3><p>「1号機が残量20%になったら2号機のACをオン」のような条件→動作を、ブラウザのカード画面で設定できます。</p></div>
-    <div class="card"><h3>音声ガイド（ずんだもん）</h3><p>状態を音声で読み上げ。起動時にはオリジナルの起動チャイムも鳴ります。</p></div>
+    <div class="card"><h3>音声ガイド（ずんだもん）</h3><p>状態を音声で読み上げ。Bluetooth スピーカーから流すこともできます。起動時にはオリジナルの起動チャイムも鳴ります。</p></div>
+    <div class="card"><h3>サイレントSiri</h3><p>iPhone に触らず、声も出さずに、Siri に頼んでインターネット共有をオンにします。iPhone はロックしたままでOK（Bluetooth ドングルが必要・自動の切り替えは試験中）。</p></div>
+    <div class="card"><h3>ボイスSiri（CarPlay 中も）</h3><p>サイレントSiri が使えない CarPlay 中は、Bluetooth スピーカーから自分の声の「ヘイSiri」を流して共有をオンに。自動で切り替わります（試験中）。</p></div>
     <div class="card"><h3>記録とバックアップ</h3><p>microSD を挿すと設定を自動バックアップ。更新しても設定が自動で戻り、1分ごとの記録（CSV）も残します。</p></div>
     <div class="card"><h3>かんたん更新（OTA）</h3><p>一度書き込めば、以降は Wi-Fi 経由の OTA か SD カードだけで本体を最新版にできます。</p></div>
   </div>
@@ -111,10 +113,10 @@
   <p class="sub">PDF。使い方から応用・ログの取り方まで。</p>
   <div class="guides">
     <a class="guide" href="BLUETTI-Tab5-easy-guide.pdf"><span class="ic">▶</span><span><b>かんたんガイド</b><span>はじめての書き込み・基本操作</span></span></a>
-    <a class="guide" href="BLUETTI-Tab5-advanced-guide.pdf"><span class="ic">▶</span><span><b>上級ガイド</b><span>Wi-Fi・Siri・複数号機・応用</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-advanced-guide.pdf"><span class="ic">▶</span><span><b>上級ガイド</b><span>ビルド・配信・複数号機・応用</span></span></a>
     <a class="guide" href="BLUETTI-Tab5-settings-guide.pdf"><span class="ic">▶</span><span><b>設定ガイド</b><span>設定メニューの全項目と説明</span></span></a>
-    <a class="guide" href="BLUETTI-Tab5-voice-guide.pdf"><span class="ic">▶</span><span><b>音声ガイド</b><span>ずんだもん読み上げ・アイリス操作</span></span></a>
-    <a class="guide" href="BLUETTI-Tab5-charger-test.pdf"><span class="ic">▶</span><span><b>充電テスト</b><span>Tab5 本体の充電の確認</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-voice-guide.pdf"><span class="ic">▶</span><span><b>音声ガイド</b><span>アイリス操作・読み上げ・ボイスSiri</span></span></a>
+    <a class="guide" href="BLUETTI-Tab5-charger-test.pdf"><span class="ic">▶</span><span><b>Charger 1 / 2 テスト</b><span>走行充電器の確認手順（テスター向け）</span></span></a>
     <a class="guide" href="BLUETTI-Tab5-log-guide.pdf"><span class="ic">▶</span><span><b>ログの取り方</b><span>不具合調査・情報提供用</span></span></a>
   </div>
 </div></section>
@@ -141,7 +143,11 @@
     </div>
     <div class="card">
       <h3>Bluetooth ドングル <span style="font-size:12px;color:var(--dim);border:1px solid var(--bd);border-radius:6px;padding:1px 7px;margin-left:4px">任意</span></h3>
-      <p>Tab5 の USB-A に挿すと、Tab5 がハンズフリー機器として iPhone の Siri を呼び出せます（インターネット共有の切り替えなど）。確認済み：<b>エレコム LBT-UAN06C2</b>。無くても本体の操作・音声（アイリス）は使えます。</p>
+      <p>Tab5 の USB-A に挿すと、iPhone の Siri に頼んでインターネット共有を切り替えられます（サイレントSiri／ボイスSiri）。Bluetooth スピーカーをつなぐのにも使います。確認済み：<b>エレコム LBT-UAN06C2</b>。無くても本体の操作・音声（アイリス）は使えます。</p>
+    </div>
+    <div class="card">
+      <h3>Bluetooth スピーカー <span style="font-size:12px;color:var(--dim);border:1px solid var(--bd);border-radius:6px;padding:1px 7px;margin-left:4px">任意</span></h3>
+      <p>CarPlay 中にボイスSiri を使うときに。上の Bluetooth ドングルとあわせて使います。車に置くなら、給電したまま使えるものが向いています。</p>
     </div>
   </div>
 </div></section>

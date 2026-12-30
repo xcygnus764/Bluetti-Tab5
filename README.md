@@ -23,7 +23,7 @@
 
 **Display Plus** は、BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・電力量を表示して、
 AC / DC 出力をタッチや Siri で切り替える M5Stack Tab5（ESP32-P4）用のソフトウェアです。
-最大3号機まで登録して同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
+純正の無線ファームのままなら3台、8台版の無線ファームで8台、CoreS3 子機を足すと最大13台まで同時に接続でき、Wi-Fi につなぐと iPhone の Siri やブラウザからも操作できます（Wi-Fi は初期状態でオフ）。
 一度書き込めば、以降は Wi-Fi 経由の OTA（SETTINGS → FIRMWARE → CHECK → UPDATE NOW）や SD カードだけで本体更新できます。初回書き込みも、PC の Chrome / Edge からブラウザだけで行えます（`flash-tool.html`、esptool-js）。
 microSD カードを挿すと設定を自動でバックアップし、新しい版にしても設定が自動で戻ります。1分ごとの記録（CSV）も残します。
 
@@ -92,9 +92,7 @@ Display Plus は **M5Stack Tab5**（型番 **M5STACK-C145**）で動きます。
 
 上記以外でも、同じ通信方式（暗号化前の旧世代機を含む）なら動く可能性がありますが未確認です。
 
-同時に接続できる号機は、Tab5 の無線チップ（ESP32-C6）が純正ファームなら **3台**、改良ファーム 2.13.50（SETTINGS → FIRMWARE の C6 RADIO 画面から書き込み）なら **5台** です。CoreS3 子機を足すとさらに **5台** 増えます（最大10台）。
-
-以前の 8台版（2.13.80）は、C6 の Wi-Fi 用のメモリが足りなくなり更新がとても遅くなるため、配布をやめました。8台版を入れた人は、C6 RADIO 画面で 2.13.50 を書き込んでください。
+同時に接続できる号機は、Tab5 の無線チップ（ESP32-C6）のファームで変わります。標準版なら **3台**、8台版なら **8台** です。どちらも SETTINGS → FIRMWARE の C6 RADIO 画面から書き込めて、いつでも切り替えられます。CoreS3 子機を足すとさらに **5台** 増えます（最大13台）。
 
 ## Windows アプリ：DisplayPlusCollector（記録の収集・グラフ・ファームの書き込み）
 
@@ -108,7 +106,7 @@ Display Plus は **M5Stack Tab5**（型番 **M5STACK-C145**）で動きます。
 
 ## 4台以上つなぐ：CoreS3 子機
 
-M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使える号機が子機の分 **5台** 増えます（Tab5 直結は C6 純正ファームで 3、改良ファームで 5。合計で最大10台）。
+M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使える号機が子機の分 **5台** 増えます（Tab5 直結は C6 の標準版で 3、8台版で 8。合計で最大13台）。
 設定はすべて Tab5 で行います。同時接続の安定性は確認中です。
 
 
@@ -124,20 +122,46 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 - CoreS3 SE は対応見込みです（未確認）。
 - PC から書き込む方法とソースは [Display_Plus_Sub_Unit_CoreS3](https://github.com/xcygnus764/Display_Plus_Sub_Unit_CoreS3) にあります。
 
-## iPhone のテザリングを触らずに起こす（ハンズフリー）
+## iPhone のテザリングを触らずに起こす（サイレントSiri／ボイスSiri）
 
-2026-12-25 のリリース版から。USB の Bluetooth ドングルを Tab5 の USB-A に挿すと、Tab5 が Bluetooth のハンズフリー機器として iPhone の Siri を呼び、
-「インターネット共有をオンにして」と**無音で**頼みます。iPhone はロックしたままで構いません。
+USB の Bluetooth ドングルを Tab5 の USB-A に挿すと、Tab5 が iPhone の Siri に「インターネット共有をオンにして」と頼めます。
+頼み方は2通りあり、どちらも「設定 → ネットワーク」の中にあります。
+
+| | サイレントSiri | ボイスSiri |
+|---|---|---|
+| 頼み方 | Bluetooth で**無音** | Bluetooth スピーカーから**声を流す** |
+| 使う場面 | ふだん。iPhone はロックしたままでよい | CarPlay 中など、サイレントSiri で頼めないとき |
+| 必要なもの | ドングル | ドングルと Bluetooth スピーカー、自分の声の「ヘイSiri」 |
+
+### サイレントSiri
 
 1. 「設定 → ネットワーク → Wi-Fi・テザリング」の「スマホの Wi-Fi」に、iPhone の Wi-Fi とパスワードを登録
-2. 同じ画面の「ハンズフリーと Siri」で「ドングルをハンズフリー機器にする」をオン
+2. 「設定 → ネットワーク → サイレントSiri」で「サイレントSiriを使う」をオン
 3. 「iPhone とのペアリング」を開き、iPhone の Bluetooth 画面を開いたまま、Tab5 の一覧で iPhone を選ぶ
 4. 「共有をオン」で試し、うまくいったら「自動で Siri を呼ぶ」「家に着いたら共有をオフ」をオン
+
+### BTスピーカーとボイスSiri
+
+CarPlay 中は、車が iPhone の音を受け持つため、サイレントSiri では頼めません。代わりに、Bluetooth スピーカーから「ヘイSiri」を流して iPhone 自身のマイクに聞かせます。
+
+1. 「設定 → ネットワーク → BTスピーカーとボイスSiri」を開く
+2. 「スピーカー」→「スピーカーを探す」で、ペアリング待ちにしたスピーカーを選ぶ
+3. 「『ヘイSiri』の録音」で、iPhone に声を登録した本人が「ヘイSiri」とだけ録音する（続きの「インターネット共有をオンにして」は機械の声が話します）
+4. スピーカーと iPhone を近くに置き、「今すぐ流す」で Siri が反応するか試す
+5. 「CarPlay中に自動で共有オン」をオン。サイレントSiri で頼めなかったときだけ、自動で流します（続けて最大3回）
+
+- 自動で流すには、「サイレントSiri」のページの「サイレントSiriを使う」と「自動で Siri を呼ぶ」もオンにしてください。
+- 「音声案内もスピーカーから」をオンにすると、音声案内も Bluetooth スピーカーから流れます。つながっていないときは Tab5 から話します。
+- 「スピーカーを眠らせない」は、つないだまま約2分ごとにごく小さい音を流し、節電で電源が切れるのを防ぎます。スピーカーの電池は減ります。スピーカーによっては、それでも切れることがあります。
+- 録音は SD カードの `VOICE` フォルダーにだけ残り、ログや設定のバックアップには入りません。
+- 音量はスピーカー側で調整してください。大きすぎて音が割れると、Siri に通りにくくなります。
+
+### 共通の注意
 
 - ドングルは **エレコム LBT-UAN06C2** で確認しています。iPhone は、ロック中の Siri を許可しておいてください。
 - 自動のオン・オフは試験中の機能です。通話中は頼みません。
 - 自宅で「オフにして」と頼んだあとは、本当に切れたかを確かめます。まだオンなら最大 3 回頼み直し、結果（オフ確認／まだオン／不明）を `EVENTS.TXT` に残します。
-- 音声は Open JTalk と HTS Voice "Mei"（CC BY 3.0）で作りました。詳しくは [`ota/voice/README.md`](ota/voice/README.md)。
+- 機械の声は Open JTalk と HTS Voice "Mei"（CC BY 3.0）で作りました。詳しくは [`ota/voice/README.md`](ota/voice/README.md)。
 
 ## どのガイドを読めばいい？
 
@@ -186,7 +210,7 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 | `BLUETTI-Tab5-advanced-guide.pdf` | 上級者向けガイド（開発環境・ビルド・配布ファイルの作り方を含む） |
 | `BLUETTI-Tab5-voice-guide.pdf` | 音声ガイド（音声入力・音声案内：キーの作り方・話し方・コマンド） |
 | `BLUETTI-Tab5-log-guide.pdf` | ログの取り方ガイド（レジスタ調査・操作履歴・再起動履歴の取り出し方） |
-| `BLUETTI-Tab5-settings-guide.pdf` | 設定ガイド（設定メニュー構成と各項目の説明・全サブメニュー） |
+| `BLUETTI-Tab5-settings-guide.pdf` | 設定ガイド（設定メニュー構成と各項目の説明・全サブメニュー。`scripts/make_settings_guide.py` で生成） |
 | `main/main.cpp` | 本体プログラム（画面・タッチ・電力量・統計・設定・SD・音） |
 | `main/bluetti_crypto.*` | BLUETTI の V2 暗号ハンドシェイク |
 | `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き |
@@ -212,7 +236,7 @@ idf.py -p COMxx flash monitor
 
 ビルドのたびに EasyLoader 用の `build/bluetti-tab5-merged.bin` が自動生成されます。
 
-OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソフトウェア AES）、Memory allocation strategy を External SPIRAM にします（内部 RAM 不足で TLS が失敗するのを防ぐため。`sdkconfig.defaults` に記録済み）。新しい版の配信は、`FW_VERSION`（`main/bluetti_ota.cpp`）を上げてビルドし、`build/bluetti-tab5.bin` を `ota/<channel>/` に置いて `latest.txt` を更新します。詳しくは上級者向けガイドを参照してください。
+OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソフトウェア AES）、Memory allocation strategy を External SPIRAM にします（内部 RAM 不足で TLS が失敗するのを防ぐため。`sdkconfig.defaults` に記録済み）。版の番号はビルドのたびに自動で付きます。新しい版の配信は、ビルドした `build/bluetti-tab5.bin` を `ota/<channel>/` に置いて `latest.txt` を更新します。詳しくは上級者向けガイドを参照してください。
 
 ## 注意
 
@@ -220,12 +244,11 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 - M5Stack Tab5 の電池は **NP-F550**（2S Li-ion 7.4V / 2000mAh、着脱式）です。本体のみ版（C145）は別途購入が必要。動作温度は 0〜40℃ で、夏の高温になる車内などに放置しないでください（発火・膨張のおそれ）。使わないときは電池を外して涼しい場所で保管してください。
 - 電力量・残量の値は、数秒ごとの読み取りから計算した目安です。
 - デコンパイルした BLUETTI アプリのソースはコミットしていません（レジスタ番号・意味のみ参照）。
-- 本体画面のラベルは英語です（LVGL の CJK フォント未搭載のため）。Web ページは日本語です。
 
 ## クレジット
 
 - 通信と暗号化の処理は [nicpottier/bluetti-esp32-controller](https://github.com/nicpottier/bluetti-esp32-controller)（MIT License）を移植した CoreS3 版からの移植です。
 - 画面・タッチ・音・SD・RTC・電池は espp の M5Stack Tab5 BSP、BLE は NimBLE、Wi-Fi / BLE トランスポートは esp-hosted / esp_wifi_remote を使っています。
 - 書き込みソフトは M5Stack の EasyLoader Packer（esptool 内蔵）で作成しています。
-- 画面フォント：Montserrat（SIL Open Font License）。ガイド PDF は `scripts/make_guides.py` で生成（フォントは IPAゴシック、IPA フォントライセンス）。
+- 画面フォント：Montserrat、M PLUS 1p（どちらも SIL Open Font License）。音声案内：VOICEVOX:ずんだもん。ガイド PDF は `scripts/make_guides.py` で生成（フォントは IPAゴシック、IPA フォントライセンス）。
 - ブラウザ書き込み（`flash-tool.html`）は esptool-js を使用。

@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2026-12-28.163715（SDブート対応）"
+FW_LINE_VER = "fw 2026-12-30.195302（リリース版）"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -508,7 +508,7 @@ ADVANCED = [
    'AORA10・AORA30mini・AORA30 V2・AORA80・AORA100・AORA100mini・AORA100 V2・AORA200 V2（Elite 200 V2）・AORA300（Elite 300）・AC2A・AC50B・AC60・AC60P・AC70・AC200L・AC240・Apex 300・EB3A・Handsfree 1 / 2・Pioneer Na と走行充電器 Charger 1・Charger 2 に対応し（AC180 は未確認、FridgePower は非対応）、暗号化前の旧世代機にも自動で対応します。',
    '残量（%）、AC と DC の入力・出力（W）、残り電力量（Wh）を大きく表示します。',
    'AC 出力と DC 出力をタッチでオン／オフできます（DC のオフは誤操作防止のため5秒長押し）。',
-   '最大 10号機 まで同時接続します（C6 純正ファームで3台、C6 改良ファーム 2.13.50 で5台、CoreS3 子機でさらに5台。18章）。',
+   '最大 13台 まで同時接続します（C6 の標準版ファームで3台、8台版で8台、CoreS3 子機でさらに5台。18章）。',
    '充電／放電／待機の状態、本体が計算した「あと何時間」（LEFT／FULL）を表示します。',
    '直近1時間・満充電からの合計・電池側の電圧とWを、中段パネルのタップで切り替えます。',
    'セルごとの電圧をバーで並べる CELL 画面で、電池の状態（ばらつき）を確認できます。',
@@ -654,6 +654,12 @@ ADVANCED = [
    ['明るさ0〜明るさ10', '外部照明の明るさ（Grove - MOSFET 接続時のみ）。'],
  ], [46, 128]),
  ('c', '命令の URL', 'http://bluetti.local/api/voice?text=… で話した言葉で操作。/api/ac?on=1、/api/dc?on=0&confirm=1、/api/next、/api/show?st=2、/api/say、/api/status も使えます。末尾に &st=2 を付けるとその号機を操作します。'),
+ ('p', 'USB の Bluetooth ドングル（Realtek 系、エレコム LBT-UAN06C2 で確認）を USB-A に挿すと、クラシック Bluetooth を Tab5 自身のスタックで扱います。1つのドングルで iPhone とスピーカーに同時につなぎます。'),
+ ('t', ['機能', '仕組みと主なファイル'], [
+   ['サイレントSiri', 'HFP でつないで Siri を呼び、SCO で「インターネット共有をオン／オフにして」を送ります（bt_pan.h・bt_hfp.h・bt_sco.h・bluetti_dongle.cpp）。'],
+   ['ボイスSiri', 'CarPlay 中などで iPhone が SCO を断ったとき、A2DP（SBC）でスピーカーへ「ヘイSiri」の録音と機械の声を続けて流します（bt_a2dp.h・bluetti_carvoice.cpp、判断は car_logic.h）。録音は SD の VOICE/CAR1.PCM（48 kHz・16 bit・モノラル）。'],
+   ['スピーカーを眠らせない', '接続を保ち、約2分ごとに4秒、ごく小さい雑音を流します。声の前にも3秒（音声案内は1.5秒）流して、頭が切れるのを防ぎます。'],
+ ], [42, 132]),
 
  ('h', '14. SD カード（自動バックアップと記録）'),
  ('p', 'microSD カード（32GB 以下・FAT32）を挿すと、設定と電力量を自動保存し、1分ごとの記録も残します。'),
@@ -674,7 +680,7 @@ ADVANCED = [
  ('b', [
    'アプリ領域は1つ（partitions.csv の ota_0 = body）だけで、第2スロットはありません。そのため OTA は動作中の自分自身を上書きできません。UPDATE NOW は新しい版をダウンロードして /sdcard/DP/BODY.BIN に保存し、同じフォルダに AUTO という目印を置いてから otadata を消して再起動します。',
    '再起動すると、otadata が無効なのでブートローダは factory スロット（アップデーター）を起動します。アップデーターは AUTO を見つけると BODY.BIN を自動で ota_0 に書き込んで検証し、新しい版を起動します（SD 更新の経路を再利用）。手で置いた BODY.BIN（AUTO 無し）は、アップデーターの UPDATE FROM SD ボタンで適用します。',
-   '版は「日付.時刻」（例 2026-12-28.163715、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
+   '版は「日付.時刻」（例 2026-12-30.195302、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
    'CHECK は ota/<channel>/latest.txt を読み、現在より新しいときだけ更新を提案します。beta は builds/<版>.bin を直接取得（キャッシュ回避）、release は bluetti-tab5.bin を取得します。',
  ]),
  ('p', '新しい版を配信する手順'),
@@ -712,11 +718,11 @@ ADVANCED = [
  ], [50, 124]),
  ('p', 'CELL 画面は、中段パネルを CELL 表示にして出る「CELL >」ボタンから開きます。各セルの電圧をバーで並べ、パック電圧（セルの合計）と最も高い／低いセルを表示します。セル情報を返さない機種では値が出ません。拡張バッテリーをつないだ号機では上部に「PACK 1 / 2 / 3」ボタンが出て、タップすると内蔵・拡張それぞれのセルと型番（B300K など）に切り替わります（切替に約10秒）。'),
 
- ('h', '18. 台数を増やす（C6 改良ファーム・CoreS3 子機）'),
- ('p', 'Tab5 の Bluetooth は内蔵の ESP32-C6 が受け持ちます。純正ファームの同時接続は3台です。'),
+ ('h', '18. 台数を増やす（C6 の8台版・CoreS3 子機）'),
+ ('p', 'Tab5 の Bluetooth は内蔵の ESP32-C6 が受け持ちます。標準版ファームの同時接続は3台です。'),
  ('t', ['構成', '台数', '方法'], [
-   ['C6 純正', '3', 'そのまま。'],
-   ['C6 改良ファーム', '5', 'SETUP → FIRMWARE → C6 RADIO → CHECK → WRITE。esp-hosted 2.13 系の slave、BLE 5リンク・バッファは純正のまま（版 2.13.50、ota/c6/latest.txt）。Tab5 は版の末尾（50 → 5）から台数を決めます。STANDARD (3) で 3リンクの 2.13.31（std.txt）に戻せます。8リンクの 2.13.80 は、ACL / MSYS バッファを増やしたぶん C6 の Wi-Fi 用 RAM が足りなくなり、OTA が約 12 KB/s まで落ちたため配布をやめました。'],
+   ['C6 標準版', '3', '純正のまま、または C6 RADIO 画面の「標準版 (3)」（2.13.31、ota/c6/std.txt）。'],
+   ['C6 8台版', '8', 'SETUP → FIRMWARE → C6 RADIO → CHECK → 「8台版 (8)」。esp-hosted 2.13 系の slave、BLE 8リンク（2.13.84、ota/c6/latest.txt）。書き込み後に Tab5 が再起動します。標準版にはいつでも戻せます。'],
    ['＋ CoreS3 子機', '＋5', 'CoreS3 を Tab5 の USB-A へ。DEVICE → CORES3 → WRITE V3 で子機ファームを書き込み（PC 不要）。号機番号は Tab5 側で 0〜7 の通信路に割り当てます。'],
  ], [36, 14, 124]),
  ('b', [
@@ -734,7 +740,7 @@ ADVANCED = [
    ['REMAIN が 0 のまま', '数秒待つと本体の％が読めます。続くときは機種名と CAP を確認してください。'],
    ['タッチが効かない / 画面が固まった', '側面の電源ボタンで消して点け直す。数十秒で自動再起動することもあります。'],
    ['Siri が「接続できません」', 'テザリングと IP を確認し、bluetti.local をその IP に変えて試します。'],
-   ['5台目以降がつながらない', 'ステータスバーの「B ○/8」で C6 改良ファームを確認（18章）。接続ログ http://bluetti.local/connlog で原因を見ます。'],
+   ['4台目以降がつながらない', 'ステータスバーの「B ○/8」で C6 が8台版かを確認（18章）。接続ログ http://bluetti.local/connlog で原因を見ます。'],
    ['CoreS3 子機が見つからない', 'CoreS3 のリセットを緑の LED まで約3秒長押しして、もう一度 WRITE V3。'],
  ], [50, 124]),
 
@@ -752,7 +758,7 @@ ADVANCED = [
    '通信・暗号・レジスタの扱いは CoreS3 版からの移植です（元は nicpottier/bluetti-esp32-controller、MIT）。',
    '画面・タッチ・音・SD・RTC・電池は espp の M5Stack Tab5 BSP、BLE は NimBLE、Wi-Fi は esp-hosted / esp_wifi_remote、OTA は esp_http_client（ダウンロード）＋ esp_ota（アップデーターでの書き込み）。アップデーターの USB カードリーダーは espp UsbDevice（TinyUSB MSC）。',
    'ブラウザ書き込みは esptool-js（flash-tool.html）、配布用 .exe は M5Stack の EasyLoader Packer（esptool 内蔵）で作成。',
-   '画面フォント：Montserrat（SIL OFL）。本体のラベルは英語（LVGL の CJK フォント未搭載のため）。Web ページ・本ガイドは日本語です。',
+   '画面フォント：Montserrat、M PLUS 1p（どちらも SIL OFL）。',
  ]),
 ]
 
@@ -915,6 +921,8 @@ def main():
     make_easy_visual.main()
     import make_voice_guide
     make_voice_guide.main()  # voice guide (with pictures)
+    import make_settings_guide
+    make_settings_guide.main()
     build_guide(
         os.path.join(ROOT, 'BLUETTI-Tab5-log-guide.pdf'),
         'ログの取り方ガイド', 'ログの取り方ガイド',

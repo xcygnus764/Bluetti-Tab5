@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2026-12-28.163715（リリース版・SDブート対応）"
+FW_VER = "fw 2026-12-30.195302（リリース版）"
 
 # ---- device colours (main.cpp) ----
 BG, SIDE, TILE, TILE_BD = '#0b0f17', '#0d151d', '#111c26', '#24323f'
@@ -232,8 +232,8 @@ def firmware():
     sc.status()
     sc.sidebar(1, 'SETUP')
     sc.text(250, 56, 'FIRMWARE UPDATE', 48, CYAN)
-    sc.text(250, 140, 'Current: 2026-12-28.163715   (release channel)', 28, LIGHT)
-    sc.text(250, 210, 'Update available: 2026-12-28.170000', 28, GREEN)
+    sc.text(250, 140, 'Current: 2026-12-29.184914   (release channel)', 28, LIGHT)
+    sc.text(250, 210, 'Update available: 2026-12-30.195302', 28, GREEN)
     sc.btn(250, 340, 300, 90, 'CHECK', CYAN, 28, '#0C141B')
     sc.btn(580, 340, 360, 90, 'UPDATE NOW', GREEN, 28, '#06261B')
     sc.text(250, 470, 'Downloads the new firmware, saves it to the SD card, then restarts into', 15, DIM)
@@ -263,16 +263,41 @@ def c6radio():
     sc.status('B 0/3   S 0/5')
     sc.sidebar(1, 'SETUP')
     sc.text(250, 56, 'C6 RADIO', 48, CYAN)
-    sc.text(250, 140, 'Now: factory   Bluetooth links: 3', 28, LIGHT)
-    sc.text(860, 140, 'GitHub: 2.13.80', 28, LIGHT)
-    sc.text(250, 205, 'Ready to write 2.13.80.', 28, GREEN)
-    sc.btn(250, 300, 300, 90, 'CHECK', CYAN, 28, '#0C141B')
-    sc.btn(580, 300, 420, 90, 'WRITE 2.13.80', GREEN, 28, '#0C141B')
-    for i, t in enumerate(['The C6 chip carries Wi-Fi and Bluetooth. Factory firmware: 3 units, this one: 8.',
-                           'Registered units and settings stay. Units reconnect after the restart.']):
+    sc.text(250, 140, 'Now: 2.13.31   Bluetooth links: 3', 28, LIGHT)
+    sc.text(860, 140, 'GitHub: 2.13.84', 28, LIGHT)
+    sc.text(250, 205, 'Ready to write 2.13.84.', 28, GREEN)
+    sc.btn(250, 300, 170, 90, 'CHECK', CYAN, 28, '#0C141B')
+    for x, w, t, c in ((430, 230, '標準版 (3)', SKY), (680, 250, '8台版 (8)', GREEN)):
+        sc.rect(x, 300, w, 90, '#0C141B', c, sw=2)
+        sc.text(x + w / 2, 331, t, 28, c, 'middle', font=G.FONT)
+    for i, t in enumerate(['The C6 chip carries Wi-Fi and Bluetooth. Standard = 3 units, 8-unit = 8.',
+                           'Switch between them anytime. Units reconnect after the restart.']):
         sc.text(250, 430 + i * 34, t, 18, DIM)
     sc.btn(250, 610, 240, 64, '< BACK', SKY, 28, '#0C141B', 1)
-    sc.mark(232, 345, 1); sc.mark(1018, 345, 2); sc.mark(1180, 76, 3); sc.mark(232, 158, 4)
+    sc.mark(232, 345, 1); sc.mark(948, 345, 2); sc.mark(1180, 76, 3); sc.mark(232, 158, 4)
+    return sc
+
+
+def voicesiri():
+    """SETTINGS > NETWORK > BTスピーカーとボイスSiri"""
+    J = G.FONT
+    sc = Screen()
+    sc.status()
+    sc.sidebar(1, 'SETUP')
+    sc.text(250, 56, 'BTスピーカーとボイスSiri', 40, CYAN, font=J)
+    rows = [('スピーカー', 'つないだスピーカーの名前', '接続中', GREEN),
+            ('「ヘイSiri」の録音', '自分の声で録音します。続きは機械の声が話します', '録音済み', GREEN),
+            ('CarPlay中に自動で共有オン', 'Siriに頼めなかったとき、録音をスピーカーから流します', 'オン', GREEN),
+            ('今すぐ流す', '録音をBluetoothスピーカーから流します', '', SKY),
+            ('音声案内もスピーカーから', '「ACオン」などの声。つながっていないときはTab5から', 'オン', GREEN),
+            ('スピーカーを眠らせない', '2分ごとにごく小さい音を流します。スピーカーの電池は減ります', 'オン', GREEN)]
+    for i, (t, x, v, c) in enumerate(rows):
+        y = 118 + i * 98
+        sc.rect(250, y, 990, 88, '#0C141B', TILE_BD)
+        sc.text(274, y + 12, t, 28, LIGHT, font=J)
+        sc.text(274, y + 54, x, 19, '#9DB6C3', font=J)
+        if v: sc.text(1200, y + 28, v, 28, c, 'end', font=J)
+        sc.mark(232, y + 44, i + 1)
     return sc
 
 
@@ -349,7 +374,7 @@ def body():
     h('1. Display Plus でできること')
     b(['BLUETTI のポータブル電源に Bluetooth で直接つなぎ、残量・入出力・残り時間を大きく表示します。',
        'AC / DC 出力をタッチで切り替えます。Wi-Fi につなぐと Siri やスマホのブラウザからも操作できます。',
-       '1台の Tab5 で最大13台まで（純正のままなら3台、C6 の改良ファームで8台、CoreS3 子機でさらに5台）。',
+       '1台の Tab5 で最大13台まで（標準のままなら3台、無線ファームを8台版にすると8台、CoreS3 子機でさらに5台）。',
        '新しい版は Tab5 だけで更新できます（PC 不要）。'])
     raw(lambda: [Spacer(0, 2), Paragraph('対応機種（○ 対応 ／ △ 未確認 ／ × 非対応）', G.S['body']), model_table(), Spacer(0, 6)])
 
@@ -426,9 +451,9 @@ def body():
     p('① Tab5 だけで8台にする（C6 RADIO）')
     raw(lambda: [pic(c6radio()),
                  marks_list([(1, 'CHECK：書き込める版を GitHub に確かめます（Wi-Fi 接続が必要）。'),
-                             (2, 'WRITE：確認画面で YES, WRITE を押すと書き込みます。終わると Tab5 が自動で再起動します（数分）。途中で電源を切らないでください。'),
+                             (2, '「8台版 (8)」を押し、確認画面で YES, WRITE を押すと書き込みます。元に戻すときは「標準版 (3)」。終わると Tab5 が自動で再起動します（数分）。途中で電源を切らないでください。'),
                              (3, '書き込み後はステータスバーの「B ○/3」が「B ○/8」に変わります。'),
-                             (4, '今の無線チップの版と、つなげる台数（純正は 3、書き換え後は 8）。')])])
+                             (4, '今の無線チップの版と、つなげる台数（標準版は 3、8台版は 8）。')])])
     p('② CoreS3 子機でさらに5台（最大13台）')
     raw(lambda: [cores3(), Spacer(0, 4)])
     b(['M5Stack CoreS3 を、Tab5 の USB-A 端子にデータ通信対応の USB A-C ケーブルでつなぎます。',
@@ -464,12 +489,13 @@ def body():
     p('① 声で操作する（本体のマイク）')
     b(['Tab5 本体のマイクに話しかけて操作できます。使うには音声認識サービスのキーが必要です（Groq は無料・カード不要。OpenAI も使えます）。',
        'SETUP の「VOICE COMMAND（マイク）」画面に出る QR か、同じ Wi-Fi のスマホで http://（Tab5 の IP アドレス）/mic を開いてキーを入れます（最大3枚まで登録でき、無料枠の上限になると自動で次のキーに切り替わります）。',
-       '話し方は2通りです。画面左下の SPEAK を押して話す／「CALL BY NAME」をオンにして、ウェイクワード（初期は「アイリス」）を呼んでから話す（ハンズフリー）。',
+       '話し方は2通りです。画面左下の SPEAK を押して話す／「CALL BY NAME」をオンにして、ウェイクワード（初期は「アイリス」）を呼んでから話す（ボタンを押さずに使えます）。',
        '例：「1号機のACを切って」「2号機のDCをオン」「全部のACをオフ」「残量は」「明るさ5」「照明を消して」「気温」「今何時」「テザリングをオン」「iPhoneはどこ」。'])
     c('しゃべった声はどこへ行く？', 'ウェイクワード（名前）の聞き取りは Tab5 の中だけで行い、外には出ません。SPEAK や名前のあとに話した「指示の文」だけが音声認識サービスに送られ、保存もされません。')
     p('② 音声案内（読み上げ）')
     b(['操作の結果を日本語の声（VOICEVOX：ずんだもん）で読み上げます。VOICE COMMAND 画面の「音声案内」でオン／オフできます。',
-       '音量は SETUP の「音声案内の音量」で、操作音（ビープ）とは別に調整できます。'])
+       '音量は SETUP の「音声案内の音量」で、操作音（ビープ）とは別に調整できます。',
+       'Bluetooth スピーカーから流すこともできます（下の ⑥）。'])
     p('③ ブラウザ（bluetti.local）。同じ Wi-Fi のスマホ・PC で http://bluetti.local/ を開くと、操作ページと設定（/settings）・統計（/stats、12章）・SD（/sd）・Siri 追加（/shortcuts）のリンクがあります。')
     p('④ Siri（「電源」ショートカット）。Safari で http://bluetti.local/shortcuts を開き「電源 を追加」を押すか、本体 SETUP 画面の QR を iPhone のカメラで読みます。追加後は Siri に次のように話します。')
     B.append(('t', ['話す言葉', '動作'], [
@@ -478,6 +504,19 @@ def body():
         ['AC オン／AC オフ、DC オン／DC オフ', '表示中の号機の AC / DC を切り替え。'],
         ['明るさ0〜明るさ10', '外部照明の明るさ（0 で消灯）。Grove - MOSFET 接続時のみ。'],
     ], [46, 128]))
+    p('⑤ iPhone のインターネット共有を、触らずにオンにする（サイレントSiri）。USB の Bluetooth ドングル（エレコム LBT-UAN06C2 で確認）を Tab5 の USB-A に挿して使います。声は出ません。')
+    b(['設定 → ネットワーク → Wi-Fi・テザリング →「スマホの Wi-Fi」に、iPhone の Wi-Fi とパスワードを登録します。',
+       '設定 → ネットワーク → サイレントSiri で「サイレントSiriを使う」をオンにし、「iPhone とのペアリング」で iPhone を選びます（iPhone は Bluetooth の画面を開いておきます）。',
+       '「共有をオン」で試します。うまくいったら「自動で Siri を呼ぶ」をオンにします。iPhone はロックしたままで使えます（iPhone の設定で、ロック中の Siri を許可しておいてください）。'])
+    h('⑥ CarPlay 中も使う（BTスピーカーとボイスSiri）', 165 * mm)
+    p('CarPlay 中はサイレントSiri で頼めません。代わりに、Bluetooth スピーカーから「ヘイSiri」を流して iPhone に聞かせます。設定 → ネットワーク → BTスピーカーとボイスSiri を開きます。')
+    raw(lambda: [pic(voicesiri(), '図はイメージです。'),
+                 marks_list([(1, 'スピーカー：ペアリング待ちにしたスピーカーを探して登録します（最初の1回）。'),
+                             (2, '「ヘイSiri」の録音：iPhone に声を登録した本人が「ヘイSiri」とだけ録音します。録音は SD カードにだけ残ります。'),
+                             (3, 'サイレントSiri で頼めなかったときだけ、自動で流します（続けて最大3回）。サイレントSiri のページの「サイレントSiriを使う」「自動で Siri を呼ぶ」もオンにしておきます。'),
+                             (4, '押すとすぐ流します。スピーカーの電源を入れ、iPhone の近くに置いて試してください。音は約3秒後に出ます。'),
+                             (5, '音声案内を、このスピーカーから流します。'),
+                             (6, '節電で電源が切れるのを防ぎます。機種によっては、それでも切れることがあります。車では給電したまま使うのが確実です。')])])
     h('11. 音・明るさ')
     B.extend(old('音と音量'))
     p('明るさは、ステータスバーを左右にスライドして変えられます（指を離すと保存）。SETUP でも設定できます。')
@@ -497,11 +536,12 @@ def body():
     B.append(('t', ['こんなとき', 'やること'], [
         ['号機が NEARBY に出ない', '公式アプリの接続を解除する。号機を Tab5 に近づけて RESCAN。'],
         ['CONNECTING のまま', '数十秒待つ（自動でやり直します）。直らなければ号機の電源を入れ直す。'],
-        ['5台目からつながらない', 'C6 RADIO で無線チップを書き換えたか、ステータスバーの「B ○/8」で確認。'],
+        ['4台目からつながらない', 'C6 RADIO で無線チップを8台版にしたか、ステータスバーの「B ○/8」で確認。'],
         ['子機が見つからない', 'CoreS3 のリセットボタンを緑のランプが付くまで約3秒長押しして、もう一度 WRITE V3。'],
         ['更新に失敗した', 'もう一度 UPDATE NOW。だめなら PC から書き込みページ（flash-tool.html）で書き直す（設定は残ります）。'],
         ['アイリスが反応しない', '大きな更新のあとは、ウェイクワード（アイリス）をもう一度登録してください（最初に設定したときと同じ手順です）。'],
         ['登録した号機を消したい', '号機の設定（6章）で FORGET。'],
+        ['ボイスSiri に Siri が反応しない', 'スピーカーを iPhone に近づける。音が割れない音量にする。静かな場所で「ヘイSiri」を録音し直す。iPhone は伏せずに置く。'],
         ['画面が固まった', '数十秒で自動的に再起動します。直らなければ電源を入れ直してください。'],
         ['Siri が「接続できません」', 'ステータスバーに IP が出ているか確認し、URL の bluetti.local をその IP に変えて試します。'],
     ], [52, 122]))

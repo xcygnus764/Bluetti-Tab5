@@ -21,6 +21,9 @@
   header nav{margin-left:auto;display:flex;gap:20px;font-size:15px}
   header nav a{color:var(--dim)}
   header nav a:hover{color:var(--tx)}
+  header nav a,header .logo{white-space:nowrap}
+  @media(max-width:640px){header .wrap{height:auto;flex-wrap:wrap;gap:4px 14px;padding-top:9px;padding-bottom:9px}header nav{margin-left:0;width:100%;gap:0;justify-content:space-between;font-size:14px}}
+  html{scroll-padding-top:90px}
   .hero{padding:64px 0 40px;text-align:center}
   .hero h1{font-size:44px;font-weight:700;line-height:1.25;letter-spacing:.5px}
   .hero h1 .c{color:var(--cyan)}
@@ -90,6 +93,8 @@
     <div class="card"><h3>最大13台を同時管理</h3><p>そのままで3台、無線ファームを8台版にすると8台、CoreS3 子機を足すと13台まで。1台の画面で残量・入出力・電力量を切り替え表示。愛称（全角10文字）も付けられます。</p></div>
     <div class="card"><h3>タッチ / 音声で操作</h3><p>AC・DC 出力や LED をワンタップ。音声操作は「アイリス」から。Wi-Fi につなげばブラウザからも操作できます。</p></div>
     <div class="card"><h3>自動ルール</h3><p>「1号機が残量20%になったら2号機のACをオン」のような条件→動作を、ブラウザのカード画面で設定できます。</p></div>
+    <div class="card"><h3>Display Plus Home</h3><p>iPad やタブレットのブラウザで、全部の号機の残量・入出力・今日のグラフを大画面で。AC・DC や照明の操作もできます。寄付の合計が3,000円以上の方への、お礼の機能です。</p></div>
+    <div class="card"><h3>Tapo と連携</h3><p>TP-Link の Tapo のプラグや電球を、Tab5 から直接オン・オフ。「残量20%以下で充電器をオン」のような自動ルールや、消費電力（W・kWh）を条件にしたルールも作れます。</p></div>
     <div class="card"><h3>音声ガイド（ずんだもん）</h3><p>状態を音声で読み上げ。Bluetooth スピーカーから流すこともできます。起動時にはオリジナルの起動チャイムも鳴ります。</p></div>
     <div class="card"><h3>サイレントSiri</h3><p>iPhone に触らず、声も出さずに、Siri に頼んでインターネット共有をオンにします。iPhone はロックしたままでOK（Bluetooth ドングルが必要・自動の切り替えは試験中）。</p></div>
     <div class="card"><h3>ボイスSiri（CarPlay 中も）</h3><p>サイレントSiri が使えない CarPlay 中は、Bluetooth スピーカーから自分の声の「ヘイSiri」を流して共有をオンに。自動で切り替わります（試験中）。</p></div>
@@ -104,7 +109,7 @@
   <div class="steps">
     <div class="step"><div class="n">1</div><div><h3>M5Stack Tab5 を用意</h3><p>型番 M5STACK-C145。国内はスイッチサイエンスなどで入手できます（下記）。</p></div></div>
     <div class="step"><div class="n">2</div><div><h3>ブラウザで書き込む</h3><p>Tab5 を PC に USB 接続し、Chrome / Edge で <a href="flash-tool.html">書き込みツール</a> を開いて「通常版」を選ぶだけ。インストール不要。</p></div></div>
-    <div class="step"><div class="n">3</div><div><h3>BLUETTI につなぐ</h3><p>画面の案内に沿って号機を登録すれば、すぐに残量・出力が表示されます。以降の更新は本体内の操作だけで完結。</p></div></div>
+    <div class="step"><div class="n">3</div><div><h3>BLUETTI につなぐ</h3><p>はじめに、ログの自動送信への同意とニックネームの入力があります（<a href="https://github.com/xcygnus764/Bluetti-Tab5#ログの自動送信について">送る内容</a>）。画面の案内に沿って号機を登録すれば、すぐに残量・出力が表示されます。以降の更新は本体内の操作だけで完結。</p></div></div>
   </div>
 </div></section>
 
@@ -134,8 +139,8 @@
       <p>PC からの書き込みと給電に使います。充電専用ではなく、<b>データ通信対応</b>のものを。</p>
     </div>
     <div class="card">
-      <h3>microSD カード <span style="font-size:12px;color:var(--green);border:1px solid var(--green);border-radius:6px;padding:1px 7px;margin-left:4px">推奨</span></h3>
-      <p>32GB 以下。設定の自動バックアップ＆復元、1分ごとの記録（CSV）、統計グラフに使います。挿しておくと安心です。</p>
+      <h3>microSD カード <span style="font-size:12px;color:var(--cyan);border:1px solid var(--cyan);border-radius:6px;padding:1px 7px;margin-left:4px">必須</span></h3>
+      <p>32GB 以下・FAT32。設定の自動バックアップ＆復元、1分ごとの記録（CSV）、統計グラフ、更新に使います。入っていないと、挿すまで案内が出ます。</p>
     </div>
     <div class="card">
       <h3>バッテリー（NP-F550） <span style="font-size:12px;color:var(--amber);border:1px solid var(--amber);border-radius:6px;padding:1px 7px;margin-left:4px;white-space:nowrap">携帯用</span></h3>
@@ -178,7 +183,7 @@
       <p style="color:var(--dim);font-size:13px">使っていただくだけでも大歓迎です。開発継続の励みになります。</p>
       <h3 style="color:var(--amber);margin-top:18px">寄付のお礼</h3>
       <p style="font-size:14.5px"><b>寄付者コード</b>：寄付してくださった方（金額は問いません）に。起動時の寄付画面をオフにできます。</p>
-      <p style="font-size:14.5px"><b>Homeコード</b>：<b>寄付の合計が3,000円以上の方</b>に（2027年1月1日から）。<b>Display Plus Home</b>（iPad やタブレットで見る大画面・ベータ版）が使えます。</p>
+      <p style="font-size:14.5px"><b>Homeコード</b>：<b>寄付の合計が3,000円以上の方</b>に（2027年1月1日から）。<b>Display Plus Home</b>（iPad やタブレットで見る大画面）が使えます。</p>
       <p style="color:var(--dim);font-size:13px">どちらも一度入力すれば、ずっと使えます。残量の確認、AC / DC の操作、Siri、自動ルールなど、そのほかの機能は寄付がなくても使えます。</p>
     </div>
   </div>

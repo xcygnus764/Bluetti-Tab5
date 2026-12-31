@@ -16,7 +16,7 @@ from make_easy_visual import Screen, pic, marks_list, voicesiri
 from reportlab.lib.units import mm
 from reportlab.platypus import Spacer, Paragraph
 
-FW_VER = "fw 2026-12-30.221607（リリース版）"
+FW_VER = "fw 2027-01-01.031138（リリース版）"
 
 CYAN, SKY, LIGHT, DIM, GREEN, AMBER = E.CYAN, E.SKY, E.LIGHT, E.DIM, E.GREEN, E.AMBER
 
@@ -177,7 +177,7 @@ def body():
                              (3, 'CarPlay中に自動で共有オン：サイレントSiri で頼めなかったときだけ、自動で流します（続けて最大3回）。サイレントSiri のページの「サイレントSiriを使う」「自動で Siri を呼ぶ」もオンにしておきます。'),
                              (4, '今すぐ流す：スピーカーを iPhone の近くに置いて、反応するか試します。'),
                              (5, '音声案内もスピーカーから：音声案内の声を、このスピーカーから流します。'),
-                             (6, 'スピーカーを眠らせない：約2分ごとにごく小さい音を流し、節電で電源が切れるのを防ぎます。スピーカーの電池は減ります。')])]))
+                             (6, 'スピーカーを眠らせない：4分ごとに無音を再生し、節電で電源が切れるのを防ぎます。スピーカーの電池は減ります。')])]))
 
     h('9. プライバシー（声とキーの扱い）')
     b(['ウェイクワード（名前）の聞き取りは Tab5 の中だけで行い、外には出ません。名前以外の会話も送られず、残りません。',

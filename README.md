@@ -245,6 +245,13 @@ OTA を使う場合は、menuconfig で mbedTLS の hardware AES をオフ（ソ
 - 電力量・残量の値は、数秒ごとの読み取りから計算した目安です。
 - デコンパイルした BLUETTI アプリのソースはコミットしていません（レジスタ番号・意味のみ参照）。
 
+## ライセンス
+
+- **個人の利用など、非商用なら無料**で使えます。改造や、非商用での再配布もできます（[`LICENSE`](LICENSE)：PolyForm Noncommercial 1.0.0）。
+- **販売など、商用での利用はできません**。希望する場合は、事前に制作者へ相談してください。
+- SNS・ブログ・動画での紹介は自由です。大歓迎です。
+- 流用したソフト・フォントなどは、それぞれ元のライセンスのままです（[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）。
+
 ## クレジット
 
 - 通信と暗号化の処理は [nicpottier/bluetti-esp32-controller](https://github.com/nicpottier/bluetti-esp32-controller)（MIT License）を移植した CoreS3 版からの移植です。

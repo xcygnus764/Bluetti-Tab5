@@ -190,3 +190,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ESP-IDF (Espressif Systems): Apache License 2.0  https://github.com/espressif/esp-idf
+
+==== Apache Mynewt NimBLE
+Apache Mynewt NimBLE
+Copyright 2015-2022 The Apache Software Foundation
+Modifications Copyright 2017-2022 Espressif Systems (Shanghai) CO., LTD.
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Portions of this software were developed at
+Runtime Inc, copyright 2015.
+Apache License 2.0

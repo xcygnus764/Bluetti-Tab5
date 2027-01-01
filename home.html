@@ -80,14 +80,17 @@
 </div></section>
 <section id="start"><div class="wrap">
   <h2><span class="c">自宅で</span>見る</h2><p class="sub">最初に1回だけ。</p><div class="steps">
-  <div class="step"><div class="n">1</div><div><h3>Tab5 を最新版にする</h3><p>2027-01-01.114317 以降にします。</p></div></div>
+  <div class="step"><div class="n">1</div><div><h3>Tab5 を最新版にする</h3><p>2027-01-01.194247 以降にします。</p></div></div>
   <div class="step"><div class="n">2</div><div><h3>Homeコードを入れる</h3><p>Tab5 の <b>設定 → ネットワーク → Display Plus Home</b> を開き、「コードを入力する」を押します。コードは開発者からお渡ししています。</p></div></div>
   <div class="step"><div class="n">3</div><div><h3>QR を読む</h3><p>スマホやタブレットを <b>Tab5 と同じ Wi-Fi</b> につなぎ、Tab5 に出る QR をカメラで読みます。<b>http://bluetti.local/home</b> を直接開いても同じです。</p></div></div>
   <div class="step"><div class="n">4</div><div><h3>ホーム画面に追加する</h3><p>iPhone・iPad：Safari の共有ボタン →「ホーム画面に追加」。Android：Chrome の右上のメニュー →「ホーム画面に追加」。次からはアイコンを押すだけです。</p></div></div>
   </div></div></section>
 <section id="use"><div class="wrap">
   <h2><span class="c">画面</span>の見方</h2><div class="steps">
-  <div class="step"><div class="n">●</div><div><h3>AC・DC</h3><p><b>オンは押すだけ、オフは長押し</b>です。うっかり切るのを防ぎます。</p></div></div>
+  <div class="step"><div class="n">●</div><div><h3>AC・DC・LED</h3><p><b>AC・DC は、オンは押すだけ、オフは長押し</b>です。うっかり切るのを防ぎます。LED のボタンは、ライトのある機種にだけ出ます。</p></div></div>
+  <div class="step"><div class="n">●</div><div><h3>温度・残り Wh・AC / DC 別の入出力</h3><p>号機ごとに出ます。読めない機種や、CoreS3 子機の先の号機では、一部が出ないことがあります。</p></div></div>
+  <div class="step"><div class="n">●</div><div><h3>自動ルール</h3><p>上の「ルール」で、「残量が20%以下になったら AC を切る」のような自動ルールを見る・作る・変えることができます。自宅の Wi-Fi だけの機能です。</p></div></div>
+  <div class="step"><div class="n">●</div><div><h3>Tab5 の設定</h3><p>右上の ⚙ から、Tab5 の明るさ・音量・タッチの感度・号機の名前を変えたり、更新したりできます。自宅の Wi-Fi だけの機能です。</p></div></div>
   <div class="step"><div class="n">●</div><div><h3>グラフ</h3><p>「今日の残量」を押すと、日・月・年のグラフが開きます。棒を押すとその日の数字が出ます。「表」で一覧も見られます。月・年は、最初の1回だけ過去の記録をまとめる時間がかかります。</p></div></div>
   <div class="step"><div class="n">●</div><div><h3>1台だけ見る</h3><p>号機の枠の上のほうを押すと、グラフと合計がその号機だけになります。</p></div></div>
   <div class="step"><div class="n">●</div><div><h3>セル</h3><p>右上の「セル」で、セルの電圧とばらつきを見られます。出る内容は機種で変わります。拡張パックは、全部そろうまで1分ほどかかります。</p></div></div>
@@ -112,7 +115,7 @@
   <details><summary>自宅で開けない</summary><p>スマホが Tab5 と同じ Wi-Fi につながっているか確かめてください。だめなら、Tab5 の Display Plus Home の画面に出ている http://（数字）/home を開きます。</p></details>
   <details><summary>「Homeコードが必要」と出る</summary><p>Tab5 の 設定 → ネットワーク → Display Plus Home でコードを入れてください。スマホ側では入力できません。</p></details>
   <details><summary>外で真っ白になる</summary><p>自宅で一度アイコンを開き直してください。外にいるときは、Tailscale をオンにして http://display-plus/ を開くと見られます。</p></details>
-  <details><summary>外から開けない</summary><p>スマホの Tailscale がオンか、CoreS3 の画面の「外からの入口」と「Tab5」が両方緑かを確かめてください。</p></details>
+  <details><summary>外から開けない</summary><p>スマホの Tailscale にログインしていてオンになっているか、CoreS3 の画面の「外からの入口」と「Tab5」が両方緑かを確かめてください。</p></details>
   <details><summary>外で AC / DC のボタンがない</summary><p>外からは見るだけです。自宅の Wi-Fi に戻ると、自動で操作できるようになります。</p></details>
   <details><summary>Tab5 が2台以上ある</summary><p>同じ Wi-Fi なら CoreS3 は1台で足ります。http://display-plus/ を開くと、どの Tab5 を見るか選べます。違う Wi-Fi なら、Tab5 ごとに CoreS3 を1台ずつ用意します。</p></details>
   <p class="note">解決しないときは、<a href="index.html#support" style="color:var(--cyan)">LINE オープンチャット</a>へどうぞ。</p>

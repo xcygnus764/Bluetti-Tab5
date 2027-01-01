@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2027-01-01.114317（リリース版）"
+FW_LINE_VER = "fw 2027-01-01.194247（リリース版）"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -686,7 +686,7 @@ ADVANCED = [
  ('b', [
    'アプリ領域は1つ（partitions.csv の ota_0 = body）だけで、第2スロットはありません。そのため OTA は動作中の自分自身を上書きできません。UPDATE NOW は新しい版をダウンロードして /sdcard/DP/BODY.BIN に保存し、同じフォルダに AUTO という目印を置いてから otadata を消して再起動します。',
    '再起動すると、otadata が無効なのでブートローダは factory スロット（アップデーター）を起動します。アップデーターは AUTO を見つけると BODY.BIN を自動で ota_0 に書き込んで検証し、新しい版を起動します（SD 更新の経路を再利用）。手で置いた BODY.BIN（AUTO 無し）は、アップデーターの UPDATE FROM SD ボタンで適用します。',
-   '版は「日付.時刻」（例 2027-01-01.114317、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
+   '版は「日付.時刻」（例 2027-01-01.194247、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
    'CHECK は ota/<channel>/latest.txt を読み、現在より新しいときだけ更新を提案します。beta は builds/<版>.bin を直接取得（キャッシュ回避）、release は bluetti-tab5.bin を取得します。',
  ]),
  ('p', '新しい版を配信する手順'),

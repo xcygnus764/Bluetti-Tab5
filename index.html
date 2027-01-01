@@ -58,6 +58,13 @@
   .pid{font-family:ui-monospace,monospace;font-size:20px;color:var(--amber);background:#0b1420;border:1px solid var(--bd);border-radius:8px;padding:8px 14px}
   footer{border-top:1px solid var(--bd);padding:30px 0;color:var(--dim);font-size:14px;text-align:center}
   footer a{color:var(--dim)}
+  .homes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+  .homes figure{background:var(--panel);border:1px solid var(--bd);border-radius:12px;overflow:hidden}
+  .homes img{width:100%;display:block}.homes figcaption{padding:12px 16px;color:var(--dim);font-size:14px}
+  h3.out{margin:34px 0 14px;font-size:19px;color:var(--cyan)}
+  .outside{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:20px;align-items:start}
+  .outside>img{width:100%;border:1px solid var(--bd);border-radius:18px}
+  @media(max-width:640px){.outside{grid-template-columns:minmax(0,1fr)}.outside>img{max-width:250px;margin:0 auto}}
   .note{color:var(--dim);font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -66,6 +73,7 @@
   <span class="logo">⚡ Display Plus</span>
   <nav>
     <a href="#features">特徴</a>
+    <a href="#home">Home</a>
     <a href="#start">始め方</a>
     <a href="#need">用意するもの</a>
     <a href="#guides">ガイド</a>
@@ -100,6 +108,31 @@
     <div class="card"><h3>ボイスSiri（CarPlay 中も）</h3><p>サイレントSiri が使えない CarPlay 中は、Bluetooth スピーカーから自分の声の「ヘイSiri」を流して共有をオンに。自動で切り替わります（試験中）。</p></div>
     <div class="card"><h3>記録とバックアップ</h3><p>microSD を挿すと設定を自動バックアップ。更新しても設定が自動で戻り、1分ごとの記録（CSV）も残します。</p></div>
     <div class="card"><h3>かんたん更新（OTA）</h3><p>一度書き込めば、以降は Wi-Fi 経由の OTA か SD カードだけで本体を最新版にできます。</p></div>
+  </div>
+</div></section>
+
+<section id="home"><div class="wrap">
+  <h2><span class="c">Display Plus Home</span></h2>
+  <p class="sub">iPad・タブレット・スマホのブラウザで見る大画面。寄付の合計が3,000円以上の方への、お礼の機能です（Homeコードが必要）。</p>
+  <div class="homes">
+    <figure><img src="docs/home-main.jpg" loading="lazy" alt="Display Plus Home の画面"><figcaption>全部の号機の残量・入出力と、今日の電力量。AC・DC、照明、Tapo もここから。</figcaption></figure>
+    <figure><img src="docs/home-month.jpg" loading="lazy" alt="月のグラフ"><figcaption>日・月・年のグラフと一覧表。残量・電力量・温度など。</figcaption></figure>
+    <figure><img src="docs/home-cell.jpg" loading="lazy" alt="セルの電圧"><figcaption>号機と拡張パックのセル電圧と、ばらつき（出る内容は機種で変わります）。</figcaption></figure>
+  </div>
+  <p class="note">画面の数値は見本です。</p>
+  <div class="steps" style="margin-top:22px">
+    <div class="step"><div class="n">1</div><div><h3>Homeコードを入れる</h3><p>Tab5 の 設定 → ネットワーク → Display Plus Home で入力します。最初の1回だけです。</p></div></div>
+    <div class="step"><div class="n">2</div><div><h3>自宅の Wi-Fi で開く</h3><p>Tab5 に出る QR を読むか、<b>http://bluetti.local/home</b> を開いて「ホーム画面に追加」します。</p></div></div>
+  </div>
+  <h3 class="out">外出先からも見る（Display Plus Gate・試作）</h3>
+  <div class="outside">
+    <div class="steps">
+      <div class="step"><div class="n">1</div><div><h3>CoreS3 に書き込む</h3><p>M5Stack CoreS3 を Tab5 の USB-A につなぎ、Display Plus Home の画面の「外からも見る」を押します。PC は不要。CoreS3 の今のプログラムは消えます。</p></div></div>
+      <div class="step"><div class="n">2</div><div><h3>QR を読んでログイン</h3><p>CoreS3 の画面の QR をスマホで読み、Tailscale（無料の VPN）にログインします。Wi-Fi は Tab5 から自動で届きます。ルーターの設定はいりません。</p></div></div>
+      <div class="step"><div class="n">3</div><div><h3>スマホに Tailscale を入れる</h3><p>同じアカウントでオンにします。自宅でも外でも、同じアイコンで開けます。外からは見るだけで、操作はできません。</p></div></div>
+      <p class="note">自宅で一度アイコンを開いてから、外で使ってください。CoreS3 は電源につないだまま、Tab5 の近くに置きます。くわしくは <a href="https://github.com/xcygnus764/Bluetti-Tab5#display-plus-home大画面で見る" style="color:var(--cyan)">README</a> へ。</p>
+    </div>
+    <img src="docs/home-outside.jpg" loading="lazy" alt="外から開いた Home">
   </div>
 </div></section>
 
@@ -146,6 +179,7 @@
       <h3>バッテリー（NP-F550） <span style="font-size:12px;color:var(--amber);border:1px solid var(--amber);border-radius:6px;padding:1px 7px;margin-left:4px;white-space:nowrap">携帯用</span></h3>
       <p>本体のみ版（C145）は電池が付きません。持ち歩くなら NP-F550（2S Li-ion 7.4V）互換を別途用意。ソニーの NP-F 型ビデオ用電池（7.2〜7.4V）と同じです。<b>USB-C 給電だけでも動作</b>します（Kit版 K145 は付属）。<a href="https://www.amazon.co.jp/dp/B006OHPQA2">互換バッテリーの例（Amazon）</a></p>
     </div>
+    <div class="card"><h3>M5Stack CoreS3 <span style="font-size:12px;color:var(--dim);border:1px solid var(--bd);border-radius:6px;padding:1px 7px;margin-left:4px">任意</span></h3><p>外出先から Display Plus Home を見るとき（Display Plus Gate）や、号機を9台以上つなぐとき（子機）に使います。1台で両方はできません。データ通信対応の USB A–C ケーブルも必要です。</p></div>
     <div class="card">
       <h3>Bluetooth ドングル <span style="font-size:12px;color:var(--dim);border:1px solid var(--bd);border-radius:6px;padding:1px 7px;margin-left:4px">任意</span></h3>
       <p>Tab5 の USB-A に挿すと、iPhone の Siri に頼んでインターネット共有を切り替えられます（サイレントSiri／ボイスSiri）。Bluetooth スピーカーをつなぐのにも使います。確認済み：<b>エレコム LBT-UAN06C2</b>。無くても本体の操作・音声（アイリス）は使えます。</p>

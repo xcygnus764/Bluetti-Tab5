@@ -101,6 +101,23 @@ def marks_list(items):
     return t
 
 
+def photo(name, width, caption=None):
+    from reportlab.platypus import Image
+    from reportlab.lib.utils import ImageReader
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs', name)
+    w, h = ImageReader(f).getSize()
+    out = [Image(f, width * mm, width * mm * h / w)]
+    if caption:
+        out.append(Paragraph(G.esc(caption), G.S['foot']))
+    return KeepTogether(out + [Spacer(0, 6)]) if caption else out[0]
+
+
+def photo2(a, b, caption):
+    t = Table([[photo(a, 84), photo(b, 84)]], colWidths=[G.CONTENT_W / 2] * 2)
+    t.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 4)]))
+    return KeepTogether([t, Paragraph(G.esc(caption), G.S['foot']), Spacer(0, 6)])
+
+
 # =========================================================================
 #  pictures
 # =========================================================================
@@ -467,7 +484,7 @@ def body():
     p('② CoreS3 子機でさらに5台（最大13台）')
     raw(lambda: [cores3(), Spacer(0, 4)])
     b(['M5Stack CoreS3 を、Tab5 の USB-A 端子にデータ通信対応の USB A-C ケーブルでつなぎます。',
-       'Tab5 を Wi-Fi につなぎ、DEVICE 画面下の CORES3 の欄 → WRITE V3 → YES, WRITE。「Done. The sub unit is running.」で完了（PC 不要）。',
+       'Tab5 を Wi-Fi につなぎ、DEVICE 画面下の CORES3 の欄 →「v3 を書く」→「書き込む」。「Done. The sub unit is running.」で完了（PC 不要）。',
        '以後、号機は自動で Tab5 と CoreS3 に振り分けられます。決めたいときは 5章の ADD か 6章のつなぐ側で選びます。'])
 
     # sections carried over from the text guide (make_guides.EASY), renumbered
@@ -542,12 +559,31 @@ def body():
     h('14. 充電・放電などの詳細設定（AORA 機種）')
     B.extend(old('充電・放電などの詳細設定（AORA 機種）'))
     p('号機の設定（6章）の CHARGE SETTINGS から開きます。')
-    h('15. 困ったとき')
+    h('15. Display Plus Home（大画面で見る）', 150 * mm)
+    p('iPad・タブレット・スマホのブラウザで見る大画面です。寄付の合計が3,000円以上の方への、お礼の機能です（Homeコードが必要）。')
+    raw(lambda: [photo('home-main.jpg', 118, '画面の数値は見本です。')])
+    b(['はじめに：Tab5 の 設定 → ネットワーク → Display Plus Home で「コードを入力する」を押し、Homeコードを入れます（1回だけ）。',
+       '開き方：Tab5 と同じ Wi-Fi につなぎ、Tab5 に出る QR を読むか http://bluetti.local/home を開いて「ホーム画面に追加」します。',
+       '「今日の残量」を押すと、日・月・年のグラフと一覧表を見られます。号機の枠を押すと、その号機だけのグラフになります。',
+       '右上の「セル」で、号機と拡張パックのセル電圧と、最高・最低の差を見られます（出る内容は機種で変わります）。',
+       'AC / DC は、オンは押すだけ、オフは長押しです。照明と Tapo もここから操作できます。'])
+    raw(lambda: [photo2('home-month.jpg', 'home-cell.jpg', '左：月のグラフ　右：セルの電圧')])
+    h('外出先からも見る（Display Plus Gate・試作）', 110 * mm)
+    p('自宅に M5Stack CoreS3 を1台置くと、外出先からも同じアイコンで見られます。ルーターの設定はいりません。外からは見るだけで、操作はできません。')
+    b(['① CoreS3 を Tab5 の USB-A にデータ通信対応のケーブルでつなぎます（USB ドングルは外します）。',
+       '② Display Plus Home の画面の「外からも見る」→「書き込む」を押します。CoreS3 の今のプログラムは消えます。',
+       '③ CoreS3 の画面の QR をスマホで読み、Tailscale（無料の VPN）にログインします。Wi-Fi は Tab5 から自動で届きます。この QR は人に見せないでください。',
+       '④ 見る側の iPad やスマホに Tailscale アプリを入れ、同じアカウントでオンにします。',
+       '⑤ 自宅で一度 Home のアイコンを開きます。次からは、自宅でも外でも同じアイコンで開けます。'])
+    b(['CoreS3 は電源につないだまま、Tab5 の Bluetooth が届く場所に置きます。',
+       'Tailscale の管理画面で display-plus の「Disable key expiry」を選ぶと、ログインが切れません。',
+       '外で白い画面になるときは、自宅で一度アイコンを開き直すか、http://display-plus/ を開いてください。'])
+    h('16. 困ったとき')
     B.append(('t', ['こんなとき', 'やること'], [
         ['号機が NEARBY に出ない', '公式アプリの接続を解除する。号機を Tab5 に近づけて RESCAN。'],
         ['CONNECTING のまま', '数十秒待つ（自動でやり直します）。直らなければ号機の電源を入れ直す。'],
         ['4台目からつながらない', 'C6 RADIO で無線チップを8台版にしたか、ステータスバーの「B ○/8」で確認。'],
-        ['子機が見つからない', 'CoreS3 のリセットボタンを緑のランプが付くまで約3秒長押しして、もう一度 WRITE V3。'],
+        ['子機が見つからない', 'CoreS3 のリセットボタンを緑のランプが付くまで約3秒長押しして、もう一度「v3 を書く」。'],
         ['更新に失敗した', 'もう一度 UPDATE NOW。だめなら PC から書き込みページ（flash-tool.html）で書き直す（設定は残ります）。'],
         ['アイリスが反応しない', '大きな更新のあとは、ウェイクワード（アイリス）をもう一度登録してください（最初に設定したときと同じ手順です）。'],
         ['登録した号機を消したい', '号機の設定（6章）で FORGET。'],
@@ -555,7 +591,7 @@ def body():
         ['画面が固まった', '数十秒で自動的に再起動します。直らなければ電源を入れ直してください。'],
         ['Siri が「接続できません」', 'ステータスバーに IP が出ているか確認し、URL の bluetti.local をその IP に変えて試します。'],
     ], [52, 122]))
-    h('16. 注意事項とクレジット')
+    h('17. 注意事項とクレジット', 40 * mm)
     B.extend(old('注意事項とクレジット'))
     return B
 

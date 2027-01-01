@@ -115,6 +115,12 @@ Display Plus は **M5Stack Tab5**（型番 **M5STACK-C145**）で動きます。
 
 iPad・タブレット・スマホのブラウザで開く大画面です。**Homeコード**（寄付の合計が3,000円以上の方へのお礼）が必要です。
 
+| メイン | 月のグラフ | セル |
+|---|---|---|
+| ![Home](docs/home-main.jpg) | ![月のグラフ](docs/home-month.jpg) | ![セルの電圧](docs/home-cell.jpg) |
+
+（数値は見本です）
+
 - **開き方**：Tab5 と同じ Wi-Fi につなぎ、`http://bluetti.local/home` を開いて「ホーム画面に追加」します（Tab5 の 設定 → ネットワーク → Display Plus Home に QR があります）。
 - **できること**：全部の号機の残量・入出力・今日の電力量。AC / DC、照明、Tapo の操作。
 - **グラフ**：「今日の残量」を押すと、日・月・年のグラフと一覧表を見られます（残量・入出力・電力量・温度・電圧・電流）。
@@ -130,6 +136,7 @@ iPad・タブレット・スマホのブラウザで開く大画面です。**Ho
 
 - 外からは**見るだけ**です。AC / DC などの操作はできません。自宅では今までどおり操作できます。
 - 先に自宅で一度 `http://bluetti.local/home` のアイコンを開いておいてください。
+- Tab5 が2台以上あるとき：同じ Wi-Fi なら Gate は1台で足ります（`http://display-plus/` を開くと、どの Tab5 を見るか選べます）。違う Wi-Fi なら、Tab5 ごとに Gate を1台ずつ用意します。
 - Tailscale のアカウントは、使う人ごとに作ってください。管理画面で `display-plus` の「Disable key expiry」を選ぶと、ログインが切れません。
 - CoreS3 は電源につないだまま、Tab5 の Bluetooth が届く場所に置きます。
 - VPN の部分は有志のソフト [MicroLink](https://github.com/CamM2325/microlink) で、Tailscale 公式ではありません。
@@ -144,7 +151,7 @@ M5Stack CoreS3 を Tab5 の USB-A につなぐと子機になり、同時に使�
 
 1. CoreS3 を Tab5 の USB-A に、**データ通信対応の** USB A–C ケーブルでつなぐ
 2. Tab5 を Wi-Fi につなぎ、DEVICE 画面の下の **CORES3** の欄を押す
-3. **WRITE V3** → **YES, WRITE** を押す（CoreS3 に入っている今のプログラムは消えます）
+3. 「v3 を書く」→「書き込む」を押す（CoreS3 に入っている今のプログラムは消えます）。違うプログラムが出ているときは「ほかのプログラム」を押して「CoreS3：子機」を選びます
 4. `Done. The sub unit is running.` と出たら完了
 
 - `CoreS3 not found` と出たら、CoreS3 のリセットボタンを緑の LED がつくまで約3秒長押しして、もう一度書き込みます。
@@ -246,7 +253,7 @@ CarPlay 中は、車が iPhone の音を受け持つため、サイレントSiri
 | `main/bluetti_ble.*` | BLE 接続・Modbus レジスタ読み書き・V2 設定の読み書き |
 | `main/bluetti_ota.*` | OTA（版の確認・ダウンロード・SD へ保存してアップデーターで適用） |
 | `main/bluetti_relay.*` / `relay_proto.h` | CoreS3 子機との USB 通信 |
-| `main/bluetti_subfw.*` / `rom_flash.h` / `ota/cores3/` | Tab5 から CoreS3 への子機プログラムの書き込みと、その配信ファイル |
+| `main/bluetti_subfw.*` / `rom_flash.h` / `ota/cores3/` / `ota/cores3-gate/` | Tab5 から CoreS3 への書き込み（子機・Display Plus Gate など）と、その配信ファイル |
 | `main/bluetti_web.*` | Wi-Fi 時の HTTP サーバー・Siri API・QR |
 | `main/bluetti_sound.*` / `bluetti_backup.*` / `bluetti_wifi.*` | 音／SD バックアップ・復元／Wi-Fi・NTP |
 | `flash-tool.html` / `manifest-*.json` / `ota/` | ブラウザ書き込みページと OTA 配信ファイル |

@@ -16,7 +16,7 @@ from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Rect, String, Circle, Line, Group
 from reportlab.platypus import Spacer, Paragraph, KeepTogether, Table, TableStyle
 
-FW_VER = "fw 2027-01-01.031138（リリース版）"
+FW_VER = "fw 2027-01-01.114317（リリース版）"
 
 # ---- device colours (main.cpp) ----
 BG, SIDE, TILE, TILE_BD = '#0b0f17', '#0d151d', '#111c26', '#24323f'
@@ -233,7 +233,7 @@ def firmware():
     sc.sidebar(1, 'SETUP')
     sc.text(250, 56, 'FIRMWARE UPDATE', 48, CYAN)
     sc.text(250, 140, 'Current: 2026-12-29.184914   (release channel)', 28, LIGHT)
-    sc.text(250, 210, 'Update available: 2027-01-01.031138', 28, GREEN)
+    sc.text(250, 210, 'Update available: 2027-01-01.114317', 28, GREEN)
     sc.btn(250, 340, 300, 90, 'CHECK', CYAN, 28, '#0C141B')
     sc.btn(580, 340, 360, 90, 'UPDATE NOW', GREEN, 28, '#06261B')
     sc.text(250, 470, 'Downloads the new firmware, saves it to the SD card, then restarts into', 15, DIM)
@@ -383,7 +383,7 @@ def body():
        'Wi-Fi に「モバイルルーター」を登録できます。自動の順番は、自宅 → モバイルルーター → スマホです。',
        'タッチの反応を、触れる強さで決められます（設定 → 画面と音 → タッチの感度）。一覧のスクロールも滑らかになりました。',
        'Bluetooth スピーカーの音量を Tab5 で見て変えられます。自動で電源が切れるのを防ぐ設定も増えました。',
-       'Display Plus Home：iPad やタブレットのブラウザで、全部の号機の残量・入出力・今日のグラフを大画面で見て操作できます。寄付の合計が3,000円以上の方への、お礼の機能です（設定 → ネットワーク → Display Plus Home）。',
+       'Display Plus Home：iPad やタブレットのブラウザで、全部の号機の残量・入出力、日・月・年のグラフ、セルの電圧を大画面で見て、AC・DC などを操作できます。CoreS3 に Display Plus Gate（試作）を書き込むと、外出先からも見られます（見るだけ）。寄付の合計が3,000円以上の方への、お礼の機能です（設定 → ネットワーク → Display Plus Home）。',
        'ログの自動送信：週に1回と、異常な再起動のあとに、ログを開発者（のんちゃん）の Discord へ送ります。はじめて使うときは同意とニックネームが必要です。以前から使っている方は「あとで」を選べて、参加しなくても今までどおり使えます。Wi-Fi の名前とパスワード、天気用の場所、録音した声は送りません。製造番号と Bluetooth のアドレスは、一部を伏せて送ります。',
        '1週間以上インターネットにつながっていないと、接続をお願いする案内が出ます。'])
 

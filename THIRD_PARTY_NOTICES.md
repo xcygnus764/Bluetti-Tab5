@@ -517,3 +517,7 @@ Apache License
    limitations under the License.
 ```
 
+
+## Display Plus Gate（CoreS3 用、`ota/cores3-gate/`）
+
+MicroLink（MIT License、Cameron Malone）、wireguard-lwip（BSD-3-Clause）、M5GFX / M5Unified（MIT License、M5Stack）、Apache NimBLE（Apache License 2.0）、ESP-IDF（Apache License 2.0）を含みます。全文は [`ota/cores3-gate/LICENSES.txt`](ota/cores3-gate/LICENSES.txt) にあります。

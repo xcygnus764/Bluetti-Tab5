@@ -35,7 +35,7 @@ pdfmetrics.registerFontFamily('JP', normal='JP', bold='JP', italic='JP', boldIta
 FONT = 'JP'
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FW_LINE_VER = "fw 2027-01-01.031138（リリース版）"
+FW_LINE_VER = "fw 2027-01-01.114317（リリース版）"
 
 # ---- palette ----
 INK     = colors.HexColor('#1f2a37')
@@ -399,9 +399,8 @@ EASY = [
  ('p', 'ブラウザ（bluetti.local）。同じ Wi-Fi のスマホ・PC で http://bluetti.local/ を開くと、操作ページと次のリンクがあります。'),
  ('t', ['リンク', '内容'], [
    ['/settings', '定格容量・待機電力・表示・明るさ・Wi-Fi をまとめて設定。'],
-   ['/api/info', 'PC 向けのデータ窓口：版・CSV の列・登録号機の一覧（JSON）。'],
-   ['/api/days', 'PC 向け：SD にある日ごとの記録の一覧と大きさ（JSON）。'],
-   ['/api/csv?d=YYYYMMDD&from=N', 'PC 向け：その日の CSV を N バイト目から返す（前回の続きだけ取れる）。X-File-Size に全体の大きさ。Windows アプリ DisplayPlusCollector.exe（tools/collector）で PC のフォルダに自動で集められます。'],
+   ['/api/days', 'Display Plus Home 用：SD にある日ごとの記録の一覧と大きさ（JSON）。Homeコードを入れた Tab5 だけが答えます。'],
+   ['/api/csv?d=YYYYMMDD&from=N', 'Display Plus Home 用：その日の CSV を N バイト目から返す。X-File-Size に全体の大きさ。Homeコードを入れた Tab5 だけが答えます。'],
    ['/stats', 'SD の記録から作るグラフと集計（日・月・年）。'],
    ['/sd', 'SD の状態、記録ファイルのダウンロード、バックアップ・復元（12章）。'],
    ['/shortcuts', 'Siri 用ショートカット「電源」をワンタップで追加（QR コードも表示）。'],
@@ -422,7 +421,6 @@ EASY = [
    ['DATA/年/月/YYYYMMDD.CSV', '1分ごとの記録：時刻・号機・残量・AC/DC 入出力 W・残り Wh・電池電圧/電流・温度など。年と月のフォルダに分かれます（例 DATA/2026/12/20261221.CSV）。Excel で開けます。'],
    ['LOGS/BOOT.TXT・EVENTS.TXT など', '起動・操作の履歴、通信の記録、レジスタ調査。'],
    ['SCREEN/SCRnnn.BMP', 'スクリーンショット。'],
-   ['PC/DPCOLL.EXE', 'Windows アプリ DisplayPlusCollector。Wi-Fi につながると Tab5 が自動でダウンロードし、12時間ごとに新しい版を確認します（MD5 で確認）。SD を PC に挿してコピーすれば使えます。'],
  ], [42, 132]),
  ('p', '以前の版で SD の一番上に置かれていたファイルは、この版で最初に起動したときに自動でそれぞれのフォルダへ移ります。'),
  ('c', 'ファイル名について', 'ESP-IDF の FAT は短い名前（8.3 形式・大文字）で保存されます（例 20261212.CSV）。'),
@@ -523,7 +521,7 @@ ADVANCED = [
    'Wi-Fi に「モバイルルーター」を登録できます。自動の順番は、自宅 → モバイルルーター → スマホです。',
    'タッチの反応を、触れる強さで決められます（設定 → 画面と音 → タッチの感度）。一覧のスクロールも滑らかになりました。',
    'Bluetooth スピーカーの音量を Tab5 で見て変えられます。自動で電源が切れるのを防ぐ設定も増えました。',
-   'Display Plus Home：iPad やタブレットのブラウザで、全部の号機の残量・入出力・今日のグラフを大画面で見て操作できます。寄付の合計が3,000円以上の方への、お礼の機能です（設定 → ネットワーク → Display Plus Home）。',
+   'Display Plus Home：iPad やタブレットのブラウザで、全部の号機の残量・入出力、日・月・年のグラフ、セルの電圧を大画面で見て、AC・DC などを操作できます。CoreS3 に Display Plus Gate（試作）を書き込むと、外出先からも見られます（見るだけ）。寄付の合計が3,000円以上の方への、お礼の機能です（設定 → ネットワーク → Display Plus Home）。',
    'ログの自動送信：週に1回と、異常な再起動のあとに、ログを開発者（のんちゃん）の Discord へ送ります。はじめて使うときは同意とニックネームが必要です。以前から使っている方は「あとで」を選べて、参加しなくても今までどおり使えます。Wi-Fi の名前とパスワード、天気用の場所、録音した声は送りません。製造番号と Bluetooth のアドレスは、一部を伏せて送ります。',
    '1週間以上インターネットにつながっていないと、接続をお願いする案内が出ます。',
  ]),
@@ -675,7 +673,6 @@ ADVANCED = [
    ['DATA/年/月/YYYYMMDD.CSV', '1分ごと：時刻・号機・残量・AC/DC 入出力 W・残り Wh・電池電圧/電流・温度など。'],
    ['LOGS/BOOT.TXT ほか', '起動時の書き込みテストと再起動の履歴、操作の履歴、通信の記録、レジスタ調査。'],
    ['SCREEN/SCRnnn.BMP', 'スクリーンショット（24bit BMP）。'],
-   ['PC/DPCOLL.EXE・DPCOLL.TXT', 'Windows アプリと版・大きさ・MD5。Wi-Fi 接続の2分後と12時間ごとに tools/DisplayPlusCollector.txt を見て、違えばダウンロードして MD5 を確かめます（OTA・C6 の書き込み中は待ちます）。SD 画面の「PC APP (WINDOWS)」で今すぐ取得。'],
  ], [42, 132]),
  ('p', 'フォルダは起動時に作られ、旧版で SD 直下にあったファイル（*.CSV・BOOT.TXT・SCR*.BMP など）は自動でそれぞれのフォルダへ移します（main/bluetti_sdpath.h）。'),
  ('p', 'EasyLoader の .exe は NVS を全消去しますが SD は消えません。起動時、本体に無い設定だけ SD から補います（restored … のログ）。SETUP の BACKUP NOW / RESTORE で手動保存・復元、http://bluetti.local/sd で記録のダウンロードもできます。'),
@@ -687,7 +684,7 @@ ADVANCED = [
  ('b', [
    'アプリ領域は1つ（partitions.csv の ota_0 = body）だけで、第2スロットはありません。そのため OTA は動作中の自分自身を上書きできません。UPDATE NOW は新しい版をダウンロードして /sdcard/DP/BODY.BIN に保存し、同じフォルダに AUTO という目印を置いてから otadata を消して再起動します。',
    '再起動すると、otadata が無効なのでブートローダは factory スロット（アップデーター）を起動します。アップデーターは AUTO を見つけると BODY.BIN を自動で ota_0 に書き込んで検証し、新しい版を起動します（SD 更新の経路を再利用）。手で置いた BODY.BIN（AUTO 無し）は、アップデーターの UPDATE FROM SD ボタンで適用します。',
-   '版は「日付.時刻」（例 2027-01-01.031138、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
+   '版は「日付.時刻」（例 2027-01-01.114317、ビルド時に自動生成）。配信元は beta / release の2チャンネルで、本体のビルドに FW_CHANNEL（bluetti_ota.cpp、build_flags.h の BLUETTI_RELEASE）として埋め込まれます。',
    'CHECK は ota/<channel>/latest.txt を読み、現在より新しいときだけ更新を提案します。beta は builds/<版>.bin を直接取得（キャッシュ回避）、release は bluetti-tab5.bin を取得します。',
  ]),
  ('p', '新しい版を配信する手順'),

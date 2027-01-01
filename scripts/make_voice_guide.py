@@ -16,7 +16,7 @@ from make_easy_visual import Screen, pic, marks_list, voicesiri
 from reportlab.lib.units import mm
 from reportlab.platypus import Spacer, Paragraph
 
-FW_VER = "fw 2027-01-01.031138（リリース版）"
+FW_VER = "fw 2027-01-01.114317（リリース版）"
 
 CYAN, SKY, LIGHT, DIM, GREEN, AMBER = E.CYAN, E.SKY, E.LIGHT, E.DIM, E.GREEN, E.AMBER
 

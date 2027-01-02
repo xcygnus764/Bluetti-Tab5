@@ -44,7 +44,7 @@ Tapo のプラグや電球も Tab5 から直接操作でき、消費電力（W�
 - **送るもの**：ニックネーム、ソフトの版、BLUETTI の機種・電力・本体内の値、操作・再起動・通信の履歴（日時つき）、近くの BLUETTI などの名前と電波の強さ、車の記録（つないだときだけ）
 - **送らないもの**：Wi-Fi の名前とパスワード、天気用の場所、録音した声。製造番号と Bluetooth のアドレスは、一部を伏せて送ります
 
-CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)）の Tab5 移植版です。画面は横向き 1280×720、電力量の計算方式は CoreS3 版と同じです。
+CoreS3 版（[`bluetti-cores3`](https://github.com/xcygnus764/bluetti-cores3)、今の名前は **Display Nano**）の Tab5 移植版です。CoreS3 1台だけで使いたい方は [Display Nano のページ](https://xcygnus764.github.io/Bluetti-Tab5/nano.html) へ。画面は横向き 1280×720、電力量の計算方式は CoreS3 版と同じです。
 
 ## Tab5 の入手先
 

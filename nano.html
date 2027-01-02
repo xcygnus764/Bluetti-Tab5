@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Display Nano — M5Stack CoreS3 で BLUETTI を見る・操作する</title><meta name="description" content="手のひらサイズの M5Stack CoreS3 1台で、BLUETTI のポータブル電源を見る・操作する Display Nano。">
+<style>
+  :root{--bg:#0A0E16;--panel:#111826;--bd:#24505f;--cyan:#2DF0DF;--amber:#F5B53A;--tx:#e6f2f0;--dim:#8fb0bd;--green:#3ef0a8}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;line-height:1.7}
+  a{color:var(--cyan);text-decoration:none}
+  .wrap{max-width:980px;margin:0 auto;padding:0 20px}
+  .btn{display:inline-block;padding:13px 26px;border-radius:12px;font-weight:600;font-size:16px;border:2px solid var(--cyan);color:var(--cyan);background:#06202a;transition:.15s}
+  .btn:hover{background:#0b3340}
+  .btn.amber{border-color:var(--amber);color:var(--amber);background:#241a06}
+  .btn.amber:hover{background:#352808}
+  header{border-bottom:1px solid var(--bd);position:sticky;top:0;background:rgba(10,14,22,.9);backdrop-filter:blur(6px);z-index:10}
+  header .wrap{display:flex;align-items:center;gap:14px;height:60px}
+  header .logo{font-size:20px;font-weight:700;color:var(--cyan);letter-spacing:.5px}
+  header nav{margin-left:auto;display:flex;gap:20px;font-size:15px}
+  header nav a{color:var(--dim)}
+  header nav a:hover{color:var(--tx)}
+  header nav a,header .logo{white-space:nowrap}
+  @media(max-width:640px){header .wrap{height:auto;flex-wrap:wrap;gap:4px 14px;padding-top:9px;padding-bottom:9px}header nav{margin-left:0;width:100%;gap:0;justify-content:space-between;font-size:14px}}
+  html{scroll-padding-top:90px}
+  .hero{padding:64px 0 40px;text-align:center}
+  .hero h1{font-size:44px;font-weight:700;line-height:1.25;letter-spacing:.5px}
+  .hero h1 .c{color:var(--cyan)}
+  .hero p.lead{color:var(--dim);font-size:18px;margin:18px auto 0;max-width:720px}
+  .hero .cta{margin-top:30px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .shot{margin:40px auto 0;max-width:900px;border:1px solid var(--bd);border-radius:14px;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+  .shot img{width:100%;display:block}
+  section{padding:52px 0;border-top:1px solid #16222e}
+  h2{font-size:28px;font-weight:700;margin-bottom:8px}
+  h2 .c{color:var(--cyan)}
+  .sub{color:var(--dim);margin-bottom:28px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:20px}
+  .card h3{font-size:17px;color:var(--cyan);margin-bottom:8px}
+  .card p{color:var(--dim);font-size:14.5px}
+  .steps{counter-reset:s;display:grid;gap:16px}
+  .step{display:flex;gap:16px;background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:18px 20px}
+  .step .n{flex:0 0 40px;height:40px;border-radius:50%;background:#06202a;border:2px solid var(--cyan);color:var(--cyan);display:flex;align-items:center;justify-content:center;font-weight:700}
+  .step h3{font-size:17px;margin-bottom:4px}
+  .step p{color:var(--dim);font-size:14.5px}
+  .guides{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+  .guide{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:14px 16px}
+  .guide .ic{color:var(--amber);font-size:22px}
+  .guide b{font-size:15px}.guide span{display:block;color:var(--dim);font-size:13px}
+  table.buy{width:100%;border-collapse:collapse;font-size:15px}
+  table.buy td{border:1px solid var(--bd);padding:12px 14px}
+  table.buy td:first-child{white-space:nowrap;color:var(--cyan)}
+  .support{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:640px){.support{grid-template-columns:1fr}.hero h1{font-size:32px}}
+  .support .card{display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+  .qr{width:180px;border-radius:10px;border:1px solid var(--bd)}
+  .pid{font-family:ui-monospace,monospace;font-size:20px;color:var(--amber);background:#0b1420;border:1px solid var(--bd);border-radius:8px;padding:8px 14px}
+  footer{border-top:1px solid var(--bd);padding:30px 0;color:var(--dim);font-size:14px;text-align:center}
+  footer a{color:var(--dim)}
+  .homes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+  .homes figure{background:var(--panel);border:1px solid var(--bd);border-radius:12px;overflow:hidden}
+  .homes img{width:100%;display:block}.homes figcaption{padding:12px 16px;color:var(--dim);font-size:14px}
+  h3.out{margin:34px 0 14px;font-size:19px;color:var(--cyan)}
+  .outside{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:20px;align-items:start}
+  .outside>img{width:100%;border:1px solid var(--bd);border-radius:18px}
+  @media(max-width:640px){.outside{grid-template-columns:minmax(0,1fr)}.outside>img{max-width:250px;margin:0 auto}}
+  .note{color:var(--dim);font-size:13px;margin-top:10px}
+  table.q{width:100%;border-collapse:collapse;font-size:15px}table.q th,table.q td{border:1px solid var(--bd);padding:11px 12px;text-align:left;vertical-align:top}table.q th{color:var(--cyan);font-weight:600}
+  details{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:14px 18px;margin-bottom:10px}summary{cursor:pointer;font-weight:600}details p{color:var(--dim);font-size:15px;margin-top:8px}
+  .step p b{color:var(--ink,#e6f2f0)}.big{display:block;margin:0 auto;max-width:900px;width:100%;border:1px solid var(--bd);border-radius:14px}
+  .beta{display:inline-block;border:1px solid var(--amber);color:var(--amber);border-radius:8px;padding:2px 12px;font-size:14px;margin-bottom:14px}.tw{overflow-x:auto}.half{max-width:420px}</style></head><body>
+<header><div class="wrap"><span class="logo">⚡ Display Nano</span><nav><a href="#features">できること</a><a href="#start">始め方</a><a href="#use">使い方</a><a href="#diff">違い</a><a href="#faq">Q&amp;A</a><a href="index.html">Display Plus</a></nav></div></header>
+<div class="wrap"><div class="hero"><span class="beta">ベータ（テスト中）</span><h1>手のひらの <span class="c">Display Nano</span></h1><p class="lead">M5Stack CoreS3 1台で、BLUETTI のポータブル電源を見る・操作する。Tab5 も USB ドングルもいりません。</p>
+<div class="cta"><a class="btn" href="#start">始め方を見る</a><a class="btn amber" href="Display-Nano-guide.pdf">かんたんガイド（PDF）</a></div>
+<div class="shot"><img src="docs/nano-screens.jpg" alt="Display Nano の画面"></div><p class="note">左から、起動画面、号機の画面、ライトのある号機、Charger 2。数値は見本です。</p></div></div>
+<section id="features"><div class="wrap"><h2><span class="c">できる</span>こと</h2><p class="sub">小さくても、よく使う機能はひととおり。</p><div class="grid">
+<div class="card"><h3>最大8台を同時に</h3><p>Bluetooth で直接つなぎます。号機名か % をタップするだけで、次の号機に切り替わります。</p></div><div class="card"><h3>残量・入出力・残り時間</h3><p>残量を大きく表示。残り時間と Wh、AC・DC 別の入出力、電池の温度も。</p></div><div class="card"><h3>タッチで操作</h3><p>AC・DC・本体の LED を切り替え。DC のオフは5秒長押しで、うっかり切るのを防ぎます。</p></div><div class="card"><h3>登録はスマホで</h3><p>CoreS3 に出る QR を読むだけ。号機も Wi-Fi も、スマホの画面で登録できます。アプリは不要です。</p></div><div class="card"><h3>Display Nano Home</h3><p>スマホやタブレットの大画面で、全部の号機を見る・操作する。日・月・年のグラフとセルの電圧も。寄付の合計が3,000円以上の方への、お礼の機能です。</p></div><div class="card"><h3>自動ルール</h3><p>「残量が20%以下になったら AC を切る」のようなルールを、最大24個。Home の画面で作ります。</p></div><div class="card"><h3>Tapo と連携</h3><p>TP-Link の Tapo のプラグを、Home やルールからオン・オフ。電力を条件にしたルールも作れます。</p></div><div class="card"><h3>更新は Wi-Fi で</h3><p>新しい版が出ると「更新あり」でお知らせ。Home から更新できます。勝手に更新されることはありません。</p></div>
+</div><div class="homes" style="margin-top:18px"><figure><img src="docs/nano-home.jpg" loading="lazy" alt="Display Nano Home"><figcaption>Display Nano Home。数値は見本です。</figcaption></figure><figure><img src="docs/nano-rules.jpg" loading="lazy" alt="自動ルール"><figcaption>自動ルール。Tapo のプラグも使えます。</figcaption></figure></div></div></section>
+<section id="start"><div class="wrap"><h2><span class="c">始め方</span></h2><p class="sub">用意するもの：M5Stack CoreS3、データ通信対応の USB-C ケーブル、microSD カード（32GB 以下。グラフの記録に使います）。</p><div class="steps">
+<div class="step"><div class="n">1</div><div><h3>書き込む</h3><p>今はテスターの方に配っています。PC の Chrome / Edge で <a href="flash-tool.html">書き込みツール</a> を開き、合言葉を入れて「Display Nano（CoreS3）」を選びます。Tab5 をお持ちなら、CoreS3 を Tab5 の USB-A につないで、DEVICE 画面の CORES3 →「ほかのプログラム」→「CoreS3：単体版」でも書き込めます。今のプログラムは消えます。</p></div></div><div class="step"><div class="n">2</div><div><h3>1つめの QR を読む</h3><p>電源を入れると QR が出ます。スマホのカメラで読んで、CoreS3 の Wi-Fi（DisplayNano-…）につなぎます。</p></div></div><div class="step"><div class="n">3</div><div><h3>2つめの QR で登録ページを開く</h3><p>つながると QR が自動で変わります。「近くの号機」から自分の号機を登録します。</p></div></div><div class="step"><div class="n">4</div><div><h3>Wi-Fi を登録する</h3><p>自宅・スマホ・モバイルルーターの3つまで。使う順番も選べます。保存して「この Wi-Fi 設定でつなぐ」を押せば完了です。</p></div></div>
+</div><div class="homes" style="margin-top:18px;align-items:start"><figure><img src="docs/nano-qr.jpg" loading="lazy" alt="登録の QR"><figcaption>登録のときに出る QR（見本）。自分の CoreS3 の QR を読んでください。</figcaption></figure><figure class="half"><img src="docs/nano-reg.jpg" loading="lazy" alt="スマホの登録ページ"><figcaption>スマホで開く登録ページ。</figcaption></figure></div>
+<p class="note">前から CoreS3 版を使っている方は、http://bluetti-cores3.local/update から更新すると、登録や設定が残ります。画面は縦向きに変わります（設定で横向きに戻せます）。</p></div></section>
+<section id="use"><div class="wrap"><h2><span class="c">画面</span>の使い方</h2><p class="sub">USB-C を上にして、縦に置きます。</p><div class="tw"><table class="q"><tr><th>押す場所</th><th>動き</th></tr><tr><td>号機名・%</td><td>タップ：次の号機　／　2秒長押し：登録の QR</td></tr><tr><td>残り時間の枠</td><td>タップするたびに、時計・電池の電圧・1時間の入出力・合計に切り替え</td></tr><tr><td>AC</td><td>タップでオン・オフ</td></tr><tr><td>DC</td><td>タップでオン、5秒長押しでオフ</td></tr><tr><td>LED</td><td>ライトのある機種だけ。消灯 → 白 → 暖色 → SOS</td></tr><tr><td>本体横の電源ボタン</td><td>画面を消す・点ける</td></tr></table></div>
+<p class="note">Home は http://bluetti-cores3.local/home で開きます。Homeコードは Tab5 の Display Plus Home と同じものです。</p></div></section>
+<section id="diff"><div class="wrap"><h2>Display Plus（Tab5）との<span class="c">違い</span></h2><p class="sub">全部入りの Plus、小さくて手軽な Nano。</p><div class="tw"><table class="q"><tr><th></th><th>Display Plus（Tab5）</th><th>Display Nano（CoreS3）</th></tr><tr><td>画面</td><td>5インチ・横向き</td><td>2インチ・縦向き</td></tr><tr><td>同時に使える号機</td><td>最大13台（子機を使うとき）</td><td>最大8台</td></tr><tr><td>Home・統計・セル・ルール・Tapo</td><td>○</td><td>○</td></tr><tr><td>音声で操作・音声ガイド</td><td>○</td><td>−（iPhone のショートカットで Siri から操作できます）</td></tr><tr><td>iPhone のテザリングを自動で呼ぶ</td><td>○（USB ドングル）</td><td>−</td></tr><tr><td>外出先から見る</td><td>○（Display Plus Gate・試作）</td><td>−</td></tr></table></div><p class="note">Display Nano を Tab5 に登録すると、子機のように使えます。その間は、操作も Home も Tab5 側で行います。</p></div></section>
+<section id="faq"><div class="wrap"><h2><span class="c">困った</span>とき</h2>
+<details><summary>号機が出てこない</summary><p>BLUETTI アプリやほかの機器とつながっていると見つかりません。接続を切ってから、もう一度見てください。</p></details><details><summary>画面が上下逆になる</summary><p>登録ページのいちばん下の「そのほかの設定」→「画面の向き」で変えられます。</p></details><details><summary>.local のページが開かない</summary><p>スマホが同じ Wi-Fi につながっているか確かめてください。だめなら、QR の下に出る数字を使って http://（数字）/reg を開きます。</p></details><details><summary>Wi-Fi につながらない</summary><p>2.4GHz の Wi-Fi だけに対応しています。iPhone のテザリングは「互換性を優先」をオンにしてください。</p></details><details><summary>グラフが出ない</summary><p>microSD カードを挿してください。記録は挿したときから始まります。</p></details><details><summary>CoreS3 が2台以上ある</summary><p>2台めは bluetti-cores3-2.local のように番号がつきます。画面の QR を読めば、その1台が開きます。</p></details><details><summary>動く機種は？</summary><p>CoreS3 で確認済み：AORA10、AORA300（Elite 300）、AC2A、AC60、AC70。ほかの機種は確認中です。Charger 1 / 2 もテスト中です。</p></details>
+<p class="note">解決しないときは、<a href="index.html#support" style="color:var(--cyan)">LINE オープンチャット</a>へどうぞ。</p></div></section>
+<section id="donate"><div class="wrap"><h2><span class="c">寄付</span>（任意）</h2><p class="sub">PayPay ID：<b style="color:var(--amber)">xcygnus7641</b>　使っていただくだけでも大歓迎です。</p><div class="grid"><div class="card"><h3>寄付者コード</h3><p>寄付してくださった方（金額は問いません）に。起動時などの寄付画面が出なくなります。</p></div><div class="card"><h3>Homeコード</h3><p>寄付の合計が3,000円以上の方に。Display Nano Home が使えます。Tab5 と同じコードです。</p></div></div><p class="note">どちらも登録ページのいちばん下に入れます。表示、AC / DC の操作、号機の登録、統計ページは、寄付がなくても使えます。</p></div></section>
+<footer><div class="wrap"><p>Display Nano — Produced by Nonchan</p><p><a href="index.html">Display Plus（Tab5）</a>　·　<a href="Display-Nano-guide.pdf">かんたんガイド</a>　·　<a href="https://github.com/xcygnus764/bluetti-cores3">GitHub</a></p><p style="font-size:13px">非公式ツールです。BLUETTI 社・M5Stack 社とは関係ありません。</p></div></footer>
+</body></html>
